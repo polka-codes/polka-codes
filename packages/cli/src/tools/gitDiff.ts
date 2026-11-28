@@ -4,20 +4,30 @@ import type { CommandProvider, FullToolInfo, ToolHandler, ToolInfo } from '@polk
 import { z } from 'zod'
 import { annotateDiffWithLineNumbers } from './utils/diffLineNumbers'
 
+function booleanOption(defaultValue: boolean) {
+  return z.preprocess((value) => {
+    if (typeof value !== 'string') return value
+    switch (value.toLowerCase()) {
+      case 'true':
+        return true
+      case 'false':
+        return false
+      default:
+        return value
+    }
+  }, z.boolean().default(defaultValue))
+}
+
+export function formatGitDiff(file: string, diff: string, includeLineNumbers: boolean): string {
+  if (!diff.trim()) return 'No diff found.'
+  return `<diff file="${file}">\n${includeLineNumbers ? annotateDiffWithLineNumbers(diff) : diff}\n</diff>`
+}
+
 export const toolInfo = {
   name: 'git_diff',
   description: 'Show changes to one file from the working tree, index, or commit range. Defaults to unstaged changes.',
   parameters: z.object({
-    staged: z
-      .preprocess((val) => {
-        if (typeof val === 'string') {
-          const lower = val.toLowerCase()
-          if (lower === 'false') return false
-          if (lower === 'true') return true
-        }
-        return val
-      }, z.boolean().default(false))
-      .describe('Show staged changes instead of unstaged changes.'),
+    staged: booleanOption(false).describe('Show staged changes instead of unstaged changes.'),
     commitRange: z
       .string()
       .trim()
@@ -27,16 +37,7 @@ export const toolInfo = {
       .describe('Git range, such as "main...HEAD".'),
     file: z.string().regex(/\S/, 'File path must not be blank.').describe('Repository-relative file path.'),
     contextLines: z.coerce.number().int().min(0).default(5).describe('Context lines around each change.'),
-    includeLineNumbers: z
-      .preprocess((val) => {
-        if (typeof val === 'string') {
-          const lower = val.toLowerCase()
-          if (lower === 'false') return false
-          if (lower === 'true') return true
-        }
-        return val
-      }, z.boolean().default(true))
-      .describe('Annotate additions and deletions with line numbers.'),
+    includeLineNumbers: booleanOption(true).describe('Annotate additions and deletions with line numbers.'),
   }),
 } as const satisfies ToolInfo
 
@@ -65,28 +66,7 @@ export const handler: ToolHandler<typeof toolInfo, CommandProvider> = async (pro
   try {
     const result = await provider.executeFile('git', gitArgs)
     if (result.exitCode === 0) {
-      if (!result.stdout.trim()) {
-        return {
-          success: true,
-          message: {
-            type: 'text',
-            value: 'No diff found.',
-          },
-        }
-      }
-
-      let diffOutput = result.stdout
-      if (includeLineNumbers) {
-        diffOutput = annotateDiffWithLineNumbers(diffOutput)
-      }
-
-      return {
-        success: true,
-        message: {
-          type: 'text',
-          value: `<diff file="${file}">\n${diffOutput}\n</diff>`,
-        },
-      }
+      return { success: true, message: { type: 'text', value: formatGitDiff(file, result.stdout, includeLineNumbers) } }
     }
     return {
       success: false,
