@@ -45,7 +45,7 @@ export const reviewWorkflow: WorkflowFn<ReviewWorkflowInput & BaseWorkflowInput,
 ) => {
   const { step, tools, logger } = context
   const { pr, range, context: userContext, files } = input
-  let changeInfo: ReviewToolInput | undefined
+  let changeInfo: ReviewToolInput
   let resolvedCommit: string | undefined
 
   // Get git root to normalize file paths
@@ -94,6 +94,27 @@ export const reviewWorkflow: WorkflowFn<ReviewWorkflowInput & BaseWorkflowInput,
     return filteredFiles
   }
 
+  function getCommitChanges(revision: string, command: 'diff' | 'show' = 'diff') {
+    return step('Getting file changes...', async () => {
+      const args = command === 'show' ? ['show', '--format='] : ['diff']
+      const readDiff = (format: '--name-status' | '--numstat') =>
+        tools.executeCommand({
+          command: 'git',
+          args: ['--no-pager', ...args, format, '-z', '--no-color', '--end-of-options', revision, '--'],
+        })
+
+      const names = await readDiff('--name-status')
+      if (names.exitCode !== 0) throw new Error(`Could not list changes for '${revision}': ${names.stderr.trim()}`)
+      const files = parseGitDiffNameStatus(names.stdout)
+      if (!files.length) return files
+
+      const numstat = await readDiff('--numstat')
+      if (numstat.exitCode !== 0) return files
+      const stats = parseGitDiffNumStat(numstat.stdout)
+      return files.map((file) => ({ ...file, ...stats[file.path] }))
+    })
+  }
+
   if (pr) {
     const ghCheckResult = await tools.executeCommand({ command: 'gh', args: ['--version'] })
     if (ghCheckResult.exitCode !== 0) {
@@ -133,33 +154,7 @@ export const reviewWorkflow: WorkflowFn<ReviewWorkflowInput & BaseWorkflowInput,
     }
 
     const commitMessages = prDetails.commits.map((c: PRCommit) => c.messageBody).join('\n---\n')
-    const allChangedFiles: FileChange[] = await step('Getting file changes...', async () => {
-      const diffResult = await tools.executeCommand({
-        command: 'git',
-        args: ['--no-pager', 'diff', '--name-status', '-z', '--no-color', prCommitRange],
-      })
-      if (diffResult.exitCode !== 0) {
-        logger.warn('Warning: Could not retrieve file changes list')
-        return []
-      }
-      const files = parseGitDiffNameStatus(diffResult.stdout)
-
-      const statResult = await tools.executeCommand({
-        command: 'git',
-        args: ['--no-pager', 'diff', '--numstat', '-z', '--no-color', prCommitRange],
-      })
-      if (statResult.exitCode === 0) {
-        const stats = parseGitDiffNumStat(statResult.stdout)
-        for (const file of files) {
-          if (stats[file.path]) {
-            file.insertions = stats[file.path].insertions
-            file.deletions = stats[file.path].deletions
-          }
-        }
-      }
-      return files
-    })
-
+    const allChangedFiles = await getCommitChanges(prCommitRange)
     const changedFiles = filterAndWarn(allChangedFiles, `PR #${pr}`)
 
     printChangedFiles(logger, changedFiles)
@@ -194,35 +189,7 @@ export const reviewWorkflow: WorkflowFn<ReviewWorkflowInput & BaseWorkflowInput,
       if (commit.exitCode !== 0) throw new Error(`Invalid review commit '${range}': ${commit.stderr.trim()}`)
       resolvedCommit = commit.stdout.trim()
     }
-    const diffSelection = resolvedCommit ? ['show', '--format=', resolvedCommit] : ['diff', range]
-
-    const allRangeChangedFiles = await step('Getting file changes...', async () => {
-      const diffResult = await tools.executeCommand({
-        command: 'git',
-        args: ['--no-pager', ...diffSelection, '--name-status', '-z', '--no-color', '--'],
-      })
-      if (diffResult.exitCode !== 0) {
-        logger.warn('Warning: Could not retrieve file changes list')
-        return []
-      }
-      const files = parseGitDiffNameStatus(diffResult.stdout)
-
-      const statResult = await tools.executeCommand({
-        command: 'git',
-        args: ['--no-pager', ...diffSelection, '--numstat', '-z', '--no-color', '--'],
-      })
-      if (statResult.exitCode === 0) {
-        const stats = parseGitDiffNumStat(statResult.stdout)
-        for (const file of files) {
-          if (stats[file.path]) {
-            file.insertions = stats[file.path].insertions
-            file.deletions = stats[file.path].deletions
-          }
-        }
-      }
-      return files
-    })
-
+    const allRangeChangedFiles = resolvedCommit ? await getCommitChanges(resolvedCommit, 'show') : await getCommitChanges(range)
     const rangeChangedFiles = filterAndWarn(allRangeChangedFiles, `range '${range}'`)
 
     printChangedFiles(logger, rangeChangedFiles)
@@ -348,33 +315,7 @@ export const reviewWorkflow: WorkflowFn<ReviewWorkflowInput & BaseWorkflowInput,
 
       const branchCommitRange = `${defaultBranch}...${currentBranch}`
       logger.info(`Reviewing branch changes (commit range: ${branchCommitRange})`)
-      const allBranchChangedFiles = await step('Getting file changes...', async () => {
-        const diffResult = await tools.executeCommand({
-          command: 'git',
-          args: ['--no-pager', 'diff', '--name-status', '-z', '--no-color', branchCommitRange],
-        })
-        if (diffResult.exitCode !== 0) {
-          logger.warn('Warning: Could not retrieve file changes list')
-          return []
-        }
-        const files = parseGitDiffNameStatus(diffResult.stdout)
-
-        const statResult = await tools.executeCommand({
-          command: 'git',
-          args: ['--no-pager', 'diff', '--numstat', '-z', '--no-color', branchCommitRange],
-        })
-        if (statResult.exitCode === 0) {
-          const stats = parseGitDiffNumStat(statResult.stdout)
-          for (const file of files) {
-            if (stats[file.path]) {
-              file.insertions = stats[file.path].insertions
-              file.deletions = stats[file.path].deletions
-            }
-          }
-        }
-        return files
-      })
-
+      const allBranchChangedFiles = await getCommitChanges(branchCommitRange)
       const branchChangedFiles = filterAndWarn(allBranchChangedFiles, 'branch changes')
 
       printChangedFiles(logger, branchChangedFiles)
@@ -395,16 +336,6 @@ export const reviewWorkflow: WorkflowFn<ReviewWorkflowInput & BaseWorkflowInput,
         context: userContext,
       }
     }
-  }
-
-  if (!changeInfo) {
-    return { overview: 'No changes to review.', specificReviews: [] }
-  }
-
-  // Final safety check: ensure we have files to review
-  // Use optional chaining to handle undefined changedFiles
-  if (!changeInfo?.changedFiles || changeInfo.changedFiles.length === 0) {
-    return { overview: 'No changes to review.', specificReviews: [] }
   }
 
   const finalChangeInfo = resolvedCommit ? { ...changeInfo, targetCommit: resolvedCommit } : changeInfo

@@ -2,7 +2,7 @@
 
 import type { CommandProvider, FullToolInfo, ToolHandler, ToolInfo } from '@polka-codes/core'
 import { z } from 'zod'
-import { annotateDiffWithLineNumbers } from '../tools/utils/diffLineNumbers'
+import { formatGitDiff, toolInfo as gitDiff } from '../tools/gitDiff'
 import { quoteForShell } from '../utils/shell'
 
 function getMediaType(path: string): string {
@@ -305,20 +305,7 @@ export function createGitAwareDiff(commit: string): FullToolInfo {
   const toolInfo = {
     name: 'git_diff',
     description: `Show changes to one file introduced by git commit ${commit}.`,
-    parameters: z.object({
-      file: z.string().regex(/\S/, 'File path must not be blank.').describe('Repository-relative file path.'),
-      contextLines: z.coerce.number().int().min(0).default(5).describe('Context lines around each change.'),
-      includeLineNumbers: z
-        .preprocess((val) => {
-          if (typeof val === 'string') {
-            const lower = val.toLowerCase()
-            if (lower === 'false') return false
-            if (lower === 'true') return true
-          }
-          return val
-        }, z.boolean().default(true))
-        .describe('Annotate additions and deletions with line numbers.'),
-    }),
+    parameters: gitDiff.parameters.pick({ file: true, contextLines: true, includeLineNumbers: true }),
   } as const satisfies ToolInfo
 
   const handler: ToolHandler<typeof toolInfo, CommandProvider> = async (provider, args) => {
@@ -344,28 +331,7 @@ export function createGitAwareDiff(commit: string): FullToolInfo {
       const result = await provider.executeCommand(command, false)
 
       if (result.exitCode === 0) {
-        if (!result.stdout.trim()) {
-          return {
-            success: true,
-            message: {
-              type: 'text',
-              value: 'No diff found.',
-            },
-          }
-        }
-
-        let diffOutput = result.stdout
-        if (includeLineNumbers) {
-          diffOutput = annotateDiffWithLineNumbers(diffOutput)
-        }
-
-        return {
-          success: true,
-          message: {
-            type: 'text',
-            value: `<diff file="${file}">\n${diffOutput}\n</diff>`,
-          },
-        }
+        return { success: true, message: { type: 'text', value: formatGitDiff(file, result.stdout, includeLineNumbers) } }
       }
 
       return {

@@ -55,24 +55,28 @@ describe('git_diff tool contract', () => {
       }
       git('init', '-q')
       await mkdir(join(directory, 'nested'))
-      await writeFile(join(directory, file), 'before\n')
+      await writeFile(join(directory, file), 'context\n--counter\nbefore\n')
       await writeFile(join(directory, 'literala.txt'), 'sibling before\n')
       git('add', '--', file, 'literala.txt')
       git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'initial')
-      await writeFile(join(directory, file), 'after\n')
+      await writeFile(join(directory, file), 'context\nafter\n')
       await writeFile(join(directory, 'literala.txt'), 'unrelated sibling change\n')
       process.chdir(join(directory, cwd))
       const provider = getProvider()
 
-      const valid = await handler(provider, { file, commitRange: 'HEAD', includeLineNumbers: false })
+      const valid = await handler(provider, { file, commitRange: 'HEAD' })
       expect(valid.success).toBe(true)
-      expect(JSON.stringify(valid.message)).toContain('+after')
+      expect(valid.message).toMatchObject({
+        type: 'text',
+        value: expect.stringContaining('---counter [Line 2 removed]\n-before [Line 3 removed]\n+after [Line 2]'),
+      })
       expect(JSON.stringify(valid.message)).not.toContain('unrelated sibling change')
 
       git('add', '--', file, 'literala.txt')
       const staged = await handler(provider, { file, staged: true, includeLineNumbers: false })
       expect(staged.success).toBe(true)
       expect(JSON.stringify(staged.message)).toContain('+after')
+      expect(JSON.stringify(staged.message)).not.toContain('[Line')
       expect(JSON.stringify(staged.message)).not.toContain('unrelated sibling change')
       git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'change')
       const range = await handler(provider, { file, commitRange: 'HEAD~1..HEAD', includeLineNumbers: false })
