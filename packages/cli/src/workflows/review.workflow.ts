@@ -14,19 +14,18 @@ import {
   type WorkflowTools,
 } from '@polka-codes/core'
 import { z } from 'zod'
-import { MissingDependencyError } from '../errors'
 import { gitDiff } from '../tools'
 import type { CliToolRegistry } from '../workflow-tools'
 import { createGitAwareDiff, createGitAwareTools } from './git-file-tools'
 import { CODE_REVIEW_SYSTEM_PROMPT, formatReviewToolInput, type ReviewToolInput } from './prompts'
 import {
   type BaseWorkflowInput,
-  type FileChange,
+  checkGhInstalled,
+  describeGitStatus,
   getDefaultBranch,
   getProjectContext,
   parseGitDiffNameStatus,
   parseGitDiffNumStat,
-  parseGitStatus,
   printChangedFiles,
   type ReviewResult,
   reviewOutputSchema,
@@ -45,341 +44,231 @@ export type ReviewWorkflowInput = {
   onFollowUp?: (target: ReviewFollowUp) => void
 }
 
+type ReviewTarget = Omit<ReviewToolInput, 'context'> & {
+  source?: string
+  emptyOverview: string
+}
+
+const pullRequestDetailsSchema = z.object({
+  baseRefOid: z.string().min(1),
+  title: z.string(),
+  body: z.string().nullish(),
+  commits: z.array(z.object({ messageHeadline: z.string().nullish(), messageBody: z.string().nullish() })),
+})
+
 export const reviewWorkflow: WorkflowFn<ReviewWorkflowInput & BaseWorkflowInput, ReviewResult, CliToolRegistry> = async (
   input,
   context,
 ) => {
   const { step, tools, logger } = context
-  const { pr, range, context: userContext, files, followUp, onFollowUp } = input
-  let changeInfo: ReviewToolInput
-  let resolvedCommit: string | undefined
+  const { pr, range, files, followUp, onFollowUp } = input
+  const git = (...args: string[]) => tools.executeCommand({ command: 'git', args })
 
-  // Get git root to normalize file paths
-  const gitRootResult = await tools.executeCommand({ command: 'git', args: ['rev-parse', '--show-toplevel'] })
-  if (gitRootResult.exitCode !== 0) {
+  const root = await git('rev-parse', '--show-toplevel')
+  if (root.exitCode !== 0) {
     throw new Error('Failed to determine git repository root. Ensure you are in a git repository.')
   }
-  const gitRoot = gitRootResult.stdout.trim()
+  const requestedFiles = new Set(files?.map((file) => path.relative(root.stdout.trim(), path.resolve(file)).split(path.sep).join('/')))
 
-  // Helper function to normalize file paths relative to git root
-  const normalizeFilePath = (filePath: string): string => {
-    // Resolve to absolute path from current working directory
-    const absolutePath = path.resolve(process.cwd(), filePath)
-    // Convert to path relative to git root
-    const relativePath = path.relative(gitRoot, absolutePath)
-    // Ensure forward slashes for git compatibility
-    return relativePath.split(path.sep).join('/')
+  async function resolveCommit(revision: string, errorMessage?: string): Promise<string | undefined> {
+    const result = await git('rev-parse', '--verify', '--end-of-options', `${revision}^{commit}`)
+    if (result.exitCode === 0) return result.stdout.trim()
+    if (errorMessage) throw new Error(`${errorMessage}: ${result.stderr.trim()}`)
   }
 
-  const normalizedFiles = files?.length ? files.map(normalizeFilePath) : undefined
-
-  const filterAndWarn = (changedFiles: FileChange[], source: string): FileChange[] => {
-    if (!normalizedFiles) return changedFiles
-
-    const foundFiles = new Set(changedFiles.flatMap(({ path, originalPath }) => (originalPath ? [path, originalPath] : [path])))
-    const missingFiles = normalizedFiles.filter((file) => !foundFiles.has(file))
-    if (missingFiles.length > 0) {
-      logger.warn(`Some requested paths were not found in ${source}: ${missingFiles.join(', ')}`)
+  async function resolveReviewBase({ targetCommit, commitRange }: ReviewTarget): Promise<string | null | undefined> {
+    if (targetCommit) {
+      if ((await resolveCommit('HEAD')) !== targetCommit) return undefined
+      return resolveCommit(`${targetCommit}^`)
     }
-    return changedFiles.filter(
-      ({ path, originalPath }) => normalizedFiles.includes(path) || (originalPath !== undefined && normalizedFiles.includes(originalPath)),
-    )
-  }
+    if (!commitRange) return (await resolveCommit('HEAD')) ?? null
 
-  async function resolveCommit(revision: string): Promise<string | undefined> {
-    const result = await tools.executeCommand({
-      command: 'git',
-      args: ['rev-parse', '--verify', '--end-of-options', `${revision}^{commit}`],
-    })
-    return result.exitCode === 0 ? result.stdout.trim() : undefined
-  }
-
-  async function resolveReviewBase(revision: string): Promise<string | undefined> {
-    const symmetric = revision.includes('...')
-    const [from, to = 'HEAD'] = revision.split(symmetric ? '...' : '..')
-    if (resolvedCommit || (to && to !== 'HEAD')) {
+    const symmetric = commitRange.includes('...')
+    const [from, to] = commitRange.split(symmetric ? '...' : '..')
+    if (to && to !== 'HEAD') {
       const head = await resolveCommit('HEAD')
-      if (!head || head !== (resolvedCommit ?? (await resolveCommit(to)))) return undefined
+      if (!head || head !== (await resolveCommit(to))) return undefined
     }
-    const base = await resolveCommit(resolvedCommit ? `${resolvedCommit}^` : from || 'HEAD')
+    const base = await resolveCommit(from || 'HEAD')
     if (!base || !symmetric) return base
 
-    const result = await tools.executeCommand({ command: 'git', args: ['merge-base', base, 'HEAD'] })
+    const result = await git('merge-base', base, 'HEAD')
     return result.exitCode === 0 ? result.stdout.trim() : undefined
   }
 
-  async function readStatus(): Promise<string> {
-    const result = await tools.executeCommand({ command: 'git', args: ['status', '--porcelain=v1', '-z', '--untracked-files=all'] })
+  async function readStatus() {
+    const result = await git('status', '--porcelain=v1', '-z', '--untracked-files=all')
     if (result.exitCode !== 0) throw new Error(`Could not read Git status: ${result.stderr.trim()}`)
-    return result.stdout
+    return parseGitPorcelain(result.stdout)
+  }
+
+  async function readStats(...args: string[]) {
+    const result = await git('--no-pager', ...args)
+    return result.exitCode === 0 ? parseGitDiffNumStat(result.stdout) : undefined
   }
 
   function getCommitChanges(revision: string, command: 'diff' | 'show' = 'diff') {
     return step('Getting file changes...', async () => {
       const args = command === 'show' ? ['show', '--format='] : ['diff']
-      const readDiff = (format: '--name-status' | '--numstat') =>
-        tools.executeCommand({
-          command: 'git',
-          args: ['--no-pager', ...args, format, '-z', '--no-color', '--end-of-options', revision, '--'],
-        })
-
-      const names = await readDiff('--name-status')
+      const target = ['-z', '--no-color', '--end-of-options', revision, '--']
+      const names = await git('--no-pager', ...args, '--name-status', ...target)
       if (names.exitCode !== 0) throw new Error(`Could not list changes for '${revision}': ${names.stderr.trim()}`)
       const files = parseGitDiffNameStatus(names.stdout)
       if (!files.length) return files
 
-      const numstat = await readDiff('--numstat')
-      if (numstat.exitCode !== 0) return files
-      const stats = parseGitDiffNumStat(numstat.stdout)
-      return files.map((file) => ({ ...file, ...stats[file.path] }))
+      const stats = await readStats(...args, '--numstat', ...target)
+      return files.map((file) => ({ ...file, ...stats?.get(file.path) }))
     })
   }
 
-  if (followUp?.base) {
-    const { base, ...reviewContext } = followUp
-    const tracked = await getCommitChanges(base)
-    const untracked = parseGitStatus(await readStatus()).filter((file) => file.status === 'Untracked')
-    const changedFiles = filterAndWarn([...tracked, ...untracked], 'working-tree changes')
-    printChangedFiles(logger, changedFiles)
-    if (changedFiles.length === 0) {
-      return { overview: 'No changes to review in the working tree.', specificReviews: [] }
-    }
-    changeInfo = { ...reviewContext, workingTreeBase: base, changedFiles, context: userContext }
-  } else if (pr) {
-    const ghCheckResult = await tools.executeCommand({ command: 'gh', args: ['--version'] })
-    if (ghCheckResult.exitCode !== 0) {
-      throw new MissingDependencyError('gh', 'GitHub CLI (gh) is not installed. Please install it from https://cli.github.com/')
-    }
-
-    await step(`Checking out PR #${pr}...`, async () => {
-      const checkoutResult = await tools.executeCommand({
-        command: 'gh',
-        args: ['pr', 'checkout', pr.toString()],
-      })
-      if (checkoutResult.exitCode !== 0) {
-        logger.error(checkoutResult.stderr)
-        throw new Error(`Error checking out PR #${pr}. Make sure the PR number is correct and you have access to the repository.`)
-      }
-    })
-
-    const prDetails = await step('Fetching pull request details...', async () => {
-      const result = await tools.executeCommand({
-        command: 'gh',
-        args: ['pr', 'view', pr.toString(), '--json', 'title,body,commits,baseRefOid'],
-      })
-      if (result.exitCode !== 0) throw new Error(`Could not read PR #${pr}: ${result.stderr.trim()}`)
-      try {
-        return JSON.parse(result.stdout)
-      } catch (error) {
-        throw new Error(`Failed to parse PR details from GitHub CLI: ${error instanceof Error ? error.message : String(error)}`)
-      }
-    })
-    const prCommitRange = `${prDetails.baseRefOid}...HEAD`
-    logger.info(`Reviewing PR #${pr} (commit range: ${prCommitRange})`)
-
-    // Type for PR commit objects from GitHub CLI
-    interface PRCommit {
-      messageBody: string
-      messageHeadline?: string
-      oid?: string
-    }
-
-    const commitMessages = prDetails.commits
-      .map((commit: PRCommit) => [commit.messageHeadline, commit.messageBody].filter(Boolean).join('\n\n'))
-      .filter(Boolean)
-      .join('\n---\n')
-    const allChangedFiles = await getCommitChanges(prCommitRange)
-    const changedFiles = filterAndWarn(allChangedFiles, `PR #${pr}`)
-
-    printChangedFiles(logger, changedFiles)
-
-    // If no files remain after filtering, return early
-    if (changedFiles.length === 0) {
+  async function collectChanges(): Promise<ReviewTarget> {
+    if (followUp?.base) {
+      const { base, ...reviewContext } = followUp
+      const tracked = await getCommitChanges(base)
+      const untracked = (await readStatus()).filter((file) => file.indexStatus === '?').map(describeGitStatus)
       return {
-        overview: normalizedFiles
-          ? `No changes to review. The specified file(s) were not found in PR #${pr}: ${normalizedFiles.join(', ')}`
-          : `No changes to review in PR #${pr}.`,
-        specificReviews: [],
+        ...reviewContext,
+        workingTreeBase: base,
+        changedFiles: [...tracked, ...untracked],
+        source: 'working-tree changes',
+        emptyOverview: 'No changes to review in the working tree.',
       }
     }
 
-    changeInfo = {
-      commitRange: prCommitRange,
-      pullRequestTitle: prDetails.title,
-      pullRequestDescription: prDetails.body,
-      commitMessages,
-      changedFiles,
-      context: userContext,
-    }
-  } else if (range) {
-    logger.info(`Reviewing commit range: ${range}`)
-
-    if (!range.includes('..')) {
-      const commit = await tools.executeCommand({
-        command: 'git',
-        args: ['rev-parse', '--verify', '--end-of-options', `${range.trim()}^{commit}`],
+    if (pr) {
+      await checkGhInstalled(tools.executeCommand)
+      await step(`Checking out PR #${pr}...`, async () => {
+        const result = await tools.executeCommand({ command: 'gh', args: ['pr', 'checkout', pr.toString()] })
+        if (result.exitCode !== 0) {
+          logger.error(result.stderr)
+          throw new Error(`Error checking out PR #${pr}. Make sure the PR number is correct and you have access to the repository.`)
+        }
       })
-      if (commit.exitCode !== 0) throw new Error(`Invalid review commit '${range}': ${commit.stderr.trim()}`)
-      resolvedCommit = commit.stdout.trim()
-    }
-    const allRangeChangedFiles = resolvedCommit ? await getCommitChanges(resolvedCommit, 'show') : await getCommitChanges(range)
-    const rangeChangedFiles = filterAndWarn(allRangeChangedFiles, `range '${range}'`)
 
-    printChangedFiles(logger, rangeChangedFiles)
-
-    // If no files remain after filtering, return early
-    if (rangeChangedFiles.length === 0) {
+      const details = await step('Fetching pull request details...', async () => {
+        const result = await tools.executeCommand({
+          command: 'gh',
+          args: ['pr', 'view', pr.toString(), '--json', 'title,body,commits,baseRefOid'],
+        })
+        if (result.exitCode !== 0) throw new Error(`Could not read PR #${pr}: ${result.stderr.trim()}`)
+        try {
+          return pullRequestDetailsSchema.parse(JSON.parse(result.stdout))
+        } catch (cause) {
+          throw new Error(`Failed to parse PR #${pr} details from GitHub CLI.`, { cause })
+        }
+      })
+      const commitRange = `${details.baseRefOid}...HEAD`
+      logger.info(`Reviewing PR #${pr} (commit range: ${commitRange})`)
       return {
-        overview: normalizedFiles
-          ? `No changes to review. The specified file(s) were not found in range '${range}': ${normalizedFiles.join(', ')}`
-          : `No changes to review in range '${range}'.`,
-        specificReviews: [],
+        commitRange,
+        pullRequestTitle: details.title,
+        pullRequestDescription: details.body ?? undefined,
+        commitMessages: details.commits
+          .map(({ messageHeadline, messageBody }) => [messageHeadline, messageBody].filter(Boolean).join('\n\n'))
+          .filter(Boolean)
+          .join('\n---\n'),
+        changedFiles: await getCommitChanges(commitRange),
+        source: `PR #${pr}`,
+        emptyOverview: `No changes to review in PR #${pr}.`,
       }
     }
 
-    // Get commit messages for the range
-    const logResult = await tools.executeCommand({
-      command: 'git',
-      args: resolvedCommit ? ['show', '-s', '--format=%B', resolvedCommit, '--'] : ['log', '--format=%B', range],
-    })
-    const commitMessages = logResult.exitCode === 0 ? logResult.stdout.trim() : ''
-
-    changeInfo = {
-      commitRange: resolvedCommit ?? range,
-      changedFiles: rangeChangedFiles,
-      commitMessages,
-      context: userContext,
-    }
-  } else {
-    const gitStatus = await readStatus()
-    const statusLines = parseGitPorcelain(gitStatus)
-    const hasLocalChanges = statusLines.length > 0
-
-    if (hasLocalChanges) {
-      const hasStagedChanges = statusLines.some((line) => line.indexStatus !== ' ' && line.indexStatus !== '?')
-      const hasUnstagedChanges = statusLines.some((line) => line.workingTreeStatus !== ' ' && line.workingTreeStatus !== '?')
-      const hasUntrackedChanges = statusLines.some((line) => line.indexStatus === '?')
-      const reviewTargets: string[] = []
-      if (hasStagedChanges) {
-        reviewTargets.push('staged files')
-      }
-      if (hasUnstagedChanges) {
-        reviewTargets.push('unstaged files')
-      }
-      if (hasUntrackedChanges) {
-        reviewTargets.push('untracked files')
-      }
-      if (reviewTargets.length > 0) {
-        logger.info(`Reviewing local changes: ${reviewTargets.join(', ')}.`)
-      } else {
-        logger.info('Reviewing local changes.')
-      }
-      const allChangedFiles = parseGitStatus(gitStatus)
-
-      const unstagedStatResult = await tools.executeCommand({
-        command: 'git',
-        args: ['diff', '--numstat', '-z', '--no-color'],
-      })
-      const unstagedStats = unstagedStatResult.exitCode === 0 ? parseGitDiffNumStat(unstagedStatResult.stdout) : {}
-
-      const stagedStatResult = await tools.executeCommand({
-        command: 'git',
-        args: ['diff', '--numstat', '-z', '--cached', '--no-color'],
-      })
-      const stagedStats = stagedStatResult.exitCode === 0 ? parseGitDiffNumStat(stagedStatResult.stdout) : {}
-
-      for (const file of allChangedFiles) {
-        const unstaged = unstagedStats[file.path] || { insertions: 0, deletions: 0 }
-        const staged = stagedStats[file.path] || { insertions: 0, deletions: 0 }
-
-        if (unstaged.insertions > 0 || unstaged.deletions > 0 || staged.insertions > 0 || staged.deletions > 0) {
-          file.insertions = unstaged.insertions + staged.insertions
-          file.deletions = unstaged.deletions + staged.deletions
-        }
-      }
-
-      const changedFiles = filterAndWarn(allChangedFiles, 'local changes')
-
-      printChangedFiles(logger, changedFiles)
-
-      // If no files remain after filtering, return early
-      if (changedFiles.length === 0) {
-        return {
-          overview: normalizedFiles
-            ? `No changes to review. The specified file(s) were not found in local changes: ${normalizedFiles.join(', ')}`
-            : 'No changes to review.',
-          specificReviews: [],
-        }
-      }
-
-      changeInfo = {
+    if (range) {
+      logger.info(`Reviewing commit range: ${range}`)
+      const targetCommit = range.includes('..') ? undefined : await resolveCommit(range.trim(), `Invalid review commit '${range}'`)
+      const changedFiles = targetCommit ? await getCommitChanges(targetCommit, 'show') : await getCommitChanges(range)
+      const log = changedFiles.length
+        ? await (targetCommit ? git('show', '-s', '--format=%B', targetCommit, '--') : git('log', '--format=%B', range))
+        : undefined
+      return {
+        ...(targetCommit ? { targetCommit } : { commitRange: range }),
         changedFiles,
-        context: userContext,
-      }
-    } else {
-      if (followUp) return { overview: 'No local changes to review.', specificReviews: [] }
-      logger.debug('No local changes detected. Reviewing branch changes.')
-      const defaultBranch = await getDefaultBranch(tools.executeCommand)
-      if (!defaultBranch) throw new Error('Could not determine a default branch. Specify a review target with --range.')
-
-      const currentBranchResult = await tools.executeCommand({ command: 'git', args: ['rev-parse', '--abbrev-ref', 'HEAD'] })
-      if (currentBranchResult.exitCode !== 0) throw new Error(`Could not read the current branch: ${currentBranchResult.stderr.trim()}`)
-      const currentBranch = currentBranchResult.stdout.trim()
-
-      if (currentBranch === defaultBranch) {
-        logger.info(`No changes to review. You are on the default branch ('${defaultBranch}').`)
-        return {
-          overview: `No changes to review. You are on the default branch ('${defaultBranch}').`,
-          specificReviews: [],
-        }
-      }
-
-      const localBase = `refs/heads/${defaultBranch}`
-      const remoteBase = `refs/remotes/origin/${defaultBranch}`
-      const base = (await resolveCommit(localBase)) ?? (await resolveCommit(remoteBase))
-      if (!base) {
-        throw new Error(`Could not find the default branch '${defaultBranch}' locally. Fetch it or specify a review target with --range.`)
-      }
-      const branchCommitRange = `${base}...HEAD`
-      logger.info(`Reviewing branch changes (commit range: ${branchCommitRange})`)
-      const allBranchChangedFiles = await getCommitChanges(branchCommitRange)
-      const branchChangedFiles = filterAndWarn(allBranchChangedFiles, 'branch changes')
-
-      printChangedFiles(logger, branchChangedFiles)
-
-      // If no files remain after filtering, return early
-      if (branchChangedFiles.length === 0) {
-        return {
-          overview: normalizedFiles
-            ? `No changes to review. The specified file(s) were not found in branch changes: ${normalizedFiles.join(', ')}`
-            : `No changes to review. The current branch has no differences from ${defaultBranch}.`,
-          specificReviews: [],
-        }
-      }
-
-      changeInfo = {
-        commitRange: branchCommitRange,
-        changedFiles: branchChangedFiles,
-        context: userContext,
+        commitMessages: log?.exitCode === 0 ? log.stdout.trim() : undefined,
+        source: `range '${range}'`,
+        emptyOverview: `No changes to review in range '${range}'.`,
       }
     }
+
+    const status = await readStatus()
+    if (status.length) {
+      const staged = status.some(({ indexStatus }) => indexStatus !== ' ' && indexStatus !== '?')
+      const unstaged = status.some(({ workingTreeStatus }) => workingTreeStatus !== ' ' && workingTreeStatus !== '?')
+      const untracked = status.some(({ indexStatus }) => indexStatus === '?')
+      const targets = [staged && 'staged files', unstaged && 'unstaged files', untracked && 'untracked files'].filter(Boolean)
+      logger.info(`Reviewing local changes: ${targets.join(', ')}.`)
+
+      const stagedStats = staged ? await readStats('diff', '--numstat', '-z', '--no-color', '--cached') : undefined
+      const unstagedStats = unstaged ? await readStats('diff', '--numstat', '-z', '--no-color') : undefined
+      const changedFiles = status.map((entry) => {
+        const file = describeGitStatus(entry)
+        const stagedStat = stagedStats?.get(file.path)
+        const unstagedStat = unstagedStats?.get(file.path)
+        const insertions = (stagedStat?.insertions ?? 0) + (unstagedStat?.insertions ?? 0)
+        const deletions = (stagedStat?.deletions ?? 0) + (unstagedStat?.deletions ?? 0)
+        return insertions || deletions ? { ...file, insertions, deletions } : file
+      })
+      return { changedFiles, source: 'local changes', emptyOverview: 'No changes to review.' }
+    }
+
+    if (followUp) return { changedFiles: [], emptyOverview: 'No local changes to review.' }
+    logger.debug('No local changes detected. Reviewing branch changes.')
+    const defaultBranch = await getDefaultBranch(tools.executeCommand)
+    if (!defaultBranch) throw new Error('Could not determine a default branch. Specify a review target with --range.')
+
+    const branch = await git('rev-parse', '--abbrev-ref', 'HEAD')
+    if (branch.exitCode !== 0) throw new Error(`Could not read the current branch: ${branch.stderr.trim()}`)
+    if (branch.stdout.trim() === defaultBranch) {
+      return { changedFiles: [], emptyOverview: `No changes to review. You are on the default branch ('${defaultBranch}').` }
+    }
+
+    const base = (await resolveCommit(`refs/heads/${defaultBranch}`)) ?? (await resolveCommit(`refs/remotes/origin/${defaultBranch}`))
+    if (!base) {
+      throw new Error(`Could not find the default branch '${defaultBranch}' locally. Fetch it or specify a review target with --range.`)
+    }
+    const commitRange = `${base}...HEAD`
+    logger.info(`Reviewing branch changes (commit range: ${commitRange})`)
+    return {
+      commitRange,
+      changedFiles: await getCommitChanges(commitRange),
+      source: 'branch changes',
+      emptyOverview: `No changes to review. The current branch has no differences from ${defaultBranch}.`,
+    }
   }
+
+  const target = await collectChanges()
+  const { changedFiles, source, emptyOverview, targetCommit, ...reviewContext } = target
+  const missingFiles = new Set(requestedFiles)
+  const selectedFiles = requestedFiles.size
+    ? changedFiles.filter(({ path, originalPath }) => {
+        missingFiles.delete(path)
+        if (originalPath !== undefined) missingFiles.delete(originalPath)
+        return requestedFiles.has(path) || (originalPath !== undefined && requestedFiles.has(originalPath))
+      })
+    : changedFiles
+  if (source && missingFiles.size) logger.warn(`Some requested paths were not found in ${source}: ${[...missingFiles].join(', ')}`)
+  if (!selectedFiles.length) {
+    const overview =
+      source && !followUp && missingFiles.size
+        ? `No changes to review. The specified file(s) were not found in ${source}: ${[...missingFiles].join(', ')}`
+        : emptyOverview
+    return { overview, specificReviews: [] }
+  }
+  printChangedFiles(logger, selectedFiles)
 
   if (onFollowUp) {
-    const { commitRange, pullRequestTitle, pullRequestDescription, commitMessages } = changeInfo
-    const base = commitRange ? await resolveReviewBase(commitRange) : ((await resolveCommit('HEAD')) ?? null)
+    const { pullRequestTitle, pullRequestDescription, commitMessages } = reviewContext
+    const base = await resolveReviewBase(target)
     if (base !== undefined) onFollowUp({ base, pullRequestTitle, pullRequestDescription, commitMessages })
   }
 
-  const finalChangeInfo = resolvedCommit ? { ...changeInfo, targetCommit: resolvedCommit } : changeInfo
-  const reviewTools = resolvedCommit
-    ? [...Object.values(createGitAwareTools(resolvedCommit)), createGitAwareDiff(resolvedCommit)]
+  const reviewTools = targetCommit
+    ? [...Object.values(createGitAwareTools(targetCommit)), createGitAwareDiff(targetCommit)]
     : [readFile, readBinaryFile, searchFiles, listFiles, gitDiff]
   const agentTools: WorkflowTools<AgentToolRegistry> = {
     generateText: (input) => tools.generateText(input),
     taskEvent: (event) => tools.taskEvent(event),
     invokeTool: async (input) => {
-      if (!resolvedCommit) return tools.invokeTool(input)
+      if (!targetCommit) return tools.invokeTool(input)
       // Dispatch the same commit-specific handlers whose schemas the model sees.
       input.signal?.throwIfAborted()
       const tool = reviewTools.find((tool) => tool.name === input.toolName)
@@ -400,7 +289,7 @@ export const reviewWorkflow: WorkflowFn<ReviewWorkflowInput & BaseWorkflowInput,
   const result = await step('review', async () => {
     const defaultContext = await getProjectContext(input.config, 'review')
     const memoryContext = await tools.getMemoryContext()
-    const reviewInput = formatReviewToolInput(finalChangeInfo)
+    const reviewInput = formatReviewToolInput({ ...reviewContext, targetCommit, changedFiles: selectedFiles, context: input.context })
     const fullContent = [reviewInput, defaultContext, memoryContext].filter(Boolean).join('\n\n')
 
     return await agentWorkflow(

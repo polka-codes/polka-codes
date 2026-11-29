@@ -4,14 +4,11 @@ import { existsSync, readdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { $ } from 'bun'
 
-type PackageDependencies = Record<string, string>
-
 type PackageJson = {
   name: string
   version: string
   private?: boolean
-  dependencies?: PackageDependencies
-  [key: string]: unknown
+  dependencies?: Record<string, string>
 }
 
 type WorkspacePackage = {
@@ -29,7 +26,7 @@ async function readPackageJson(packageJsonPath: string): Promise<PackageJson> {
   return (await Bun.file(packageJsonPath).json()) as PackageJson
 }
 
-export function packageTarballUrl(packageName: string, version: string): string {
+function packageTarballUrl(packageName: string, version: string): string {
   const packageBasename = packageName.slice(packageName.lastIndexOf('/') + 1)
   return `${registryUrl}${packageName}/-/${packageBasename}-${version}.tgz`
 }
@@ -49,7 +46,7 @@ export async function isVersionPublished(packageName: string, version: string): 
   throw new Error(`Could not check ${packageName}@${version} in the npm registry (HTTP ${response.status}).`)
 }
 
-export function isStagedPublishConflict(output: string): boolean {
+function isStagedPublishConflict(output: string): boolean {
   return /cannot publish over previously staged version/i.test(output)
 }
 
@@ -161,13 +158,10 @@ async function main(): Promise<void> {
         .filter(Boolean)
         .join('\n')
 
-      if (isStagedPublishConflict(output)) {
-        console.log(`${packageJson.name}@${releaseVersion} is staged. Approve it in npm to continue this release.`)
-        await waitForPublishedVersion(packageJson.name, releaseVersion)
-        continue
+      if (!isStagedPublishConflict(output)) {
+        throw new Error(`Failed to publish ${packageJson.name}@${releaseVersion}.${output ? ` ${output}` : ''}`)
       }
-
-      throw new Error(`Failed to publish ${packageJson.name}@${releaseVersion}.${output ? ` ${output}` : ''}`)
+      console.log(`${packageJson.name}@${releaseVersion} is staged. Approve it in npm to continue this release.`)
     }
 
     await waitForPublishedVersion(packageJson.name, releaseVersion)

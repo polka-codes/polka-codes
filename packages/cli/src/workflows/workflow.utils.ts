@@ -3,7 +3,7 @@
 import { execSync } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { type LoadedConfig, parseGitPorcelain, resolveRules } from '@polka-codes/cli-shared'
+import { type GitStatusEntry, type LoadedConfig, parseGitPorcelain, resolveRules } from '@polka-codes/cli-shared'
 import type { FullToolInfo, Logger } from '@polka-codes/core'
 import { z } from 'zod'
 import { ApiProviderConfig } from '../ApiProviderConfig'
@@ -65,8 +65,8 @@ export function printChangedFiles(logger: Logger, changedFiles: FileChange[]) {
   }
 }
 
-export function parseGitDiffNumStat(output: string): Record<string, { insertions: number; deletions: number }> {
-  const stats: Array<[string, { insertions: number; deletions: number }]> = []
+export function parseGitDiffNumStat(output: string): Map<string, { insertions: number; deletions: number }> {
+  const stats = new Map<string, { insertions: number; deletions: number }>()
   const records = output.split('\0')
   for (let index = 0; index < records.length; index++) {
     const record = records[index]
@@ -79,86 +79,45 @@ export function parseGitDiffNumStat(output: string): Record<string, { insertions
       path = records[++index]
     }
     if (!path) throw new Error('Missing path in Git numstat')
-    stats.push([
-      path,
-      { insertions: added === '-' ? 0 : Number.parseInt(added, 10), deletions: removed === '-' ? 0 : Number.parseInt(removed, 10) },
-    ])
+    stats.set(path, {
+      insertions: added === '-' ? 0 : Number.parseInt(added, 10),
+      deletions: removed === '-' ? 0 : Number.parseInt(removed, 10),
+    })
   }
-  return Object.fromEntries(stats)
+  return stats
 }
 
-export function parseGitStatus(output: string): FileChange[] {
-  return parseGitPorcelain(output).map(({ path, originalPath, indexStatus, workingTreeStatus }) => {
-    const statuses: string[] = []
-    if (indexStatus !== ' ' && indexStatus !== '?') statuses.push(`${changeDescriptions[indexStatus] ?? 'Changed'} (staged)`)
-    if (workingTreeStatus === '?') statuses.push('Untracked')
-    else if (workingTreeStatus !== ' ') statuses.push(`${changeDescriptions[workingTreeStatus] ?? 'Changed'} (unstaged)`)
-    return { path, ...(originalPath ? { originalPath } : {}), status: statuses.join(', ') }
-  })
+export function describeGitStatus({ path, originalPath, indexStatus, workingTreeStatus }: GitStatusEntry): FileChange {
+  const statuses: string[] = []
+  if (indexStatus !== ' ' && indexStatus !== '?') statuses.push(`${changeDescriptions[indexStatus] ?? 'Changed'} (staged)`)
+  if (workingTreeStatus === '?') statuses.push('Untracked')
+  else if (workingTreeStatus !== ' ') statuses.push(`${changeDescriptions[workingTreeStatus] ?? 'Changed'} (unstaged)`)
+  return { path, ...(originalPath ? { originalPath } : {}), status: statuses.join(', ') }
 }
 
 export function getLocalChanges() {
-  const statusOutput = execSync('git status --porcelain=v1 -z --untracked-files=all', {
-    encoding: 'utf-8',
-  })
-  const allFiles = parseGitStatus(statusOutput)
+  const status = parseGitPorcelain(execSync('git status --porcelain=v1 -z --untracked-files=all', { encoding: 'utf-8' }))
+  const staged = status.filter(({ indexStatus }) => indexStatus !== ' ' && indexStatus !== '?')
+  const unstaged = status.filter(({ workingTreeStatus }) => workingTreeStatus !== ' ')
 
-  let stagedStats: Record<string, { insertions: number; deletions: number }> = {}
-  try {
-    const stagedDiffOutput = execSync('git diff --staged --numstat -z --no-color', { encoding: 'utf-8' })
-    stagedStats = parseGitDiffNumStat(stagedDiffOutput)
-  } catch {
-    // Ignore error
+  const describeChanges = (entries: GitStatusEntry[], command: string): FileChange[] => {
+    if (!entries.length) return []
+    let stats: ReturnType<typeof parseGitDiffNumStat> | undefined
+    try {
+      stats = parseGitDiffNumStat(execSync(command, { encoding: 'utf-8' }))
+    } catch {
+      // File status is still available when Git cannot calculate line counts.
+    }
+    return entries.map((entry) => {
+      const file = describeGitStatus(entry)
+      return entry.workingTreeStatus === '?' ? file : { ...file, ...stats?.get(file.path) }
+    })
   }
 
-  let unstagedStats: Record<string, { insertions: number; deletions: number }> = {}
-  try {
-    const unstagedDiffOutput = execSync('git diff --numstat -z --no-color', { encoding: 'utf-8' })
-    unstagedStats = parseGitDiffNumStat(unstagedDiffOutput)
-  } catch {
-    // Ignore error
+  return {
+    stagedFiles: describeChanges(staged, 'git diff --staged --numstat -z --no-color'),
+    unstagedFiles: describeChanges(unstaged, 'git diff --numstat -z --no-color'),
   }
-
-  const stagedFiles: FileChange[] = []
-  const unstagedFiles: FileChange[] = []
-
-  for (const file of allFiles) {
-    let totalInsertions = 0
-    let totalDeletions = 0
-
-    if (file.status.includes('(staged)')) {
-      const stats = stagedStats[file.path]
-      const stagedFile = { ...file }
-      if (stats) {
-        stagedFile.insertions = stats.insertions
-        stagedFile.deletions = stats.deletions
-        totalInsertions += stats.insertions
-        totalDeletions += stats.deletions
-      }
-      stagedFiles.push(stagedFile)
-    }
-
-    if (file.status.includes('(unstaged)')) {
-      const stats = unstagedStats[file.path]
-      const unstagedFile = { ...file }
-      if (stats) {
-        unstagedFile.insertions = stats.insertions
-        unstagedFile.deletions = stats.deletions
-        totalInsertions += stats.insertions
-        totalDeletions += stats.deletions
-      }
-      unstagedFiles.push(unstagedFile)
-    } else if (file.status.includes('Untracked')) {
-      unstagedFiles.push(file)
-    }
-
-    if (totalInsertions > 0 || totalDeletions > 0) {
-      file.insertions = totalInsertions
-      file.deletions = totalDeletions
-    }
-  }
-
-  return { stagedFiles, unstagedFiles, allFiles }
 }
 
 export function formatChangedFiles(changedFiles: FileChange[]): string {

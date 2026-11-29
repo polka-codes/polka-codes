@@ -1,30 +1,21 @@
 import { deepMerge } from '@polka-codes/core'
 import { z } from 'zod'
+import { ConfigurationError } from '../errors'
 import { CONFIG_PRESETS, DEFAULT_AGENT_CONFIG, WORKFLOW_MAPPING } from './constants'
-import { ConfigValidationError } from './errors'
 import type { AgentConfig, TaskType } from './types'
 
-/**
- * Zod schema for ContinuousImprovementConfig
- */
 const ContinuousImprovementConfigSchema = z.object({
   sleepTimeOnNoTasks: z.number().int().positive().default(60000),
   sleepTimeBetweenTasks: z.number().int().nonnegative().default(5000),
   maxCycles: z.number().int().nonnegative().default(0),
 })
 
-/**
- * Zod schema for DiscoveryConfig
- */
 const DiscoveryConfigSchema = z.object({
   enabledStrategies: z.array(z.string()).min(1),
   checkChanges: z.boolean().default(true),
 })
 
-/**
- * Zod schema for AgentConfig
- */
-export const AgentConfigSchema = z.object({
+const AgentConfigSchema = z.object({
   strategy: z.enum(['goal-directed', 'continuous-improvement']).default('goal-directed'),
   continueOnCompletion: z.boolean().default(false),
   maxIterations: z.number().int().nonnegative().default(0),
@@ -60,31 +51,13 @@ export const AgentConfigSchema = z.object({
     .optional(),
 })
 
-/**
- * Type guard for AgentConfig
- */
-export function isValidAgentConfig(config: unknown): config is AgentConfig {
-  try {
-    AgentConfigSchema.parse(config)
-    return true
-  } catch {
-    return false
+function parseConfig<Schema extends z.ZodType>(schema: Schema, value: unknown): z.output<Schema> {
+  const result = schema.safeParse(value)
+  if (!result.success) {
+    const errors = result.error.issues.map(({ path, message }) => (path.length ? `${path.join('.')}: ${message}` : message))
+    throw new ConfigurationError(`Configuration validation failed:\n${errors.join('\n')}`)
   }
-}
-
-/**
- * Validate configuration with Zod
- */
-export function validateConfig(config: unknown): AgentConfig {
-  try {
-    return AgentConfigSchema.parse(normalizeOverrides(config))
-  } catch (error) {
-    if (error instanceof z.ZodError) {
-      const errors = error.issues.map((e) => `${e.path.join('.')}: ${e.message}`)
-      throw new ConfigValidationError('Configuration validation failed', errors)
-    }
-    throw error
-  }
+  return result.data
 }
 
 const approvalOverridesSchema = z.object({
@@ -94,16 +67,17 @@ const approvalOverridesSchema = z.object({
 })
 
 function normalizeOverrides(input: unknown): Record<string, unknown> {
-  const { requireApprovalFor, autoApproveSafeTasks, maxAutoApprovalCost, approval, ...config } = z
-    .record(z.string(), z.unknown())
-    .parse(input)
-  const legacy = approvalOverridesSchema.parse({
+  const { requireApprovalFor, autoApproveSafeTasks, maxAutoApprovalCost, approval, ...config } = parseConfig(
+    z.record(z.string(), z.unknown()),
+    input,
+  )
+  const legacy = parseConfig(approvalOverridesSchema, {
     ...(requireApprovalFor !== undefined ? { level: requireApprovalFor } : {}),
     ...(autoApproveSafeTasks !== undefined ? { autoApproveSafeTasks } : {}),
     ...(maxAutoApprovalCost !== undefined ? { maxAutoApprovalCost } : {}),
   })
   if (approval !== undefined || Object.keys(legacy).length > 0) {
-    config.approval = { ...legacy, ...(approval === undefined ? {} : approvalOverridesSchema.parse(approval)) }
+    config.approval = { ...legacy, ...(approval === undefined ? {} : parseConfig(approvalOverridesSchema, approval)) }
   }
   return config
 }
@@ -111,28 +85,19 @@ function normalizeOverrides(input: unknown): Record<string, unknown> {
 export function resolveAgentConfig(cliOptions: unknown, fileConfig: unknown = {}): AgentConfig {
   const cli = normalizeOverrides(cliOptions)
   const file = normalizeOverrides(fileConfig)
-  const presetName = z
-    .string()
-    .optional()
-    .parse(cli.preset ?? file.preset)
+  const presetName = parseConfig(z.string().optional(), cli.preset ?? file.preset)
   let config = DEFAULT_AGENT_CONFIG
   if (presetName) {
-    const preset = CONFIG_PRESETS[presetName]
-    if (!Object.hasOwn(CONFIG_PRESETS, presetName)) throw new ConfigValidationError(`Unknown agent preset: ${presetName}`, [])
-    config = mergeConfig(config, preset)
+    if (!Object.hasOwn(CONFIG_PRESETS, presetName)) throw new ConfigurationError(`Unknown agent preset: ${presetName}`)
+    config = mergeConfig(config, CONFIG_PRESETS[presetName])
   }
   return mergeConfig(mergeConfig(config, file), cli)
 }
 
 /** Objects merge only at the supported configuration sections; arrays replace. */
-export function mergeConfig(base: AgentConfig, override: unknown): AgentConfig {
-  return validateConfig(
-    deepMerge<Record<string, unknown>>({ ...base }, normalizeOverrides(override), [
-      'continuousImprovement',
-      'discovery',
-      'approval',
-      'safety',
-      'healthCheck',
-    ]),
+function mergeConfig(base: AgentConfig, override: Record<string, unknown>): AgentConfig {
+  return parseConfig(
+    AgentConfigSchema,
+    deepMerge<Record<string, unknown>>({ ...base }, override, ['continuousImprovement', 'discovery', 'approval', 'safety', 'healthCheck']),
   )
 }

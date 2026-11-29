@@ -1,7 +1,7 @@
-import { type Logger, makeStepFn } from '@polka-codes/core'
+import { makeStepFn } from '@polka-codes/core'
 import type { CliToolRegistry } from '../workflow-tools'
 import { TaskExecutionError } from './errors'
-import type { AgentState, CliWorkflowContext, Task, ToolRegistry, WorkflowExecutionResult } from './types'
+import type { CliWorkflowContext, Task, ToolRegistry, WorkflowExecutionResult } from './types'
 import { invokeWorkflow } from './workflow-adapter'
 
 /**
@@ -15,17 +15,9 @@ import { invokeWorkflow } from './workflow-adapter'
 export class TaskExecutor<TTools extends ToolRegistry = CliToolRegistry> {
   #abortControllers: Map<string, AbortController> = new Map()
   #context: CliWorkflowContext<TTools>
-  #logger: Logger
-  #defaultTimeoutMs: number
 
-  constructor(
-    context: CliWorkflowContext<TTools>,
-    logger: Logger,
-    defaultTimeoutMs: number = 60 * 60 * 1000, // 60 minutes default
-  ) {
+  constructor(context: CliWorkflowContext<TTools>) {
     this.#context = context
-    this.#logger = logger
-    this.#defaultTimeoutMs = defaultTimeoutMs
   }
 
   /**
@@ -33,30 +25,22 @@ export class TaskExecutor<TTools extends ToolRegistry = CliToolRegistry> {
    *
    * Uses AbortController to properly cancel the workflow if timeout occurs
    */
-  async execute(task: Task, _state?: AgentState, timeoutMs?: number): Promise<WorkflowExecutionResult> {
-    this.#logger.info(`[Executor] Executing task ${task.id}: ${task.title}`)
-
-    // Use provided timeout or default
-    const effectiveTimeout = timeoutMs ?? this.#defaultTimeoutMs
+  async execute(task: Task, timeoutMs = 60 * 60 * 1000): Promise<WorkflowExecutionResult> {
+    const { logger } = this.#context
+    logger.info(`[Executor] Executing task ${task.id}: ${task.title}`)
 
     try {
-      // Execute with timeout and cancellation support
-      const result = await this.#executeTask(task, effectiveTimeout)
-
-      this.#logger.info(`[Executor] Task ${task.id} completed`)
+      const result = await this.#executeTask(task, timeoutMs)
+      logger.info(`[Executor] Task ${task.id} completed`)
       return result
     } catch (error) {
-      // Enhanced error logging with context
-      if (error instanceof TaskExecutionError) {
-        this.#logger.error(`\n${error.getFormattedMessage()}`)
+      const failure = error instanceof Error ? error : new Error(String(error))
+      if (failure instanceof TaskExecutionError) {
+        logger.error(`[Executor] ${failure.message}`)
       } else {
-        this.#logger.error(`[Executor] Task ${task.id} failed`, error as Error)
+        logger.error(`[Executor] Task ${task.id} failed`, failure)
       }
-
-      return {
-        success: false,
-        error: error instanceof Error ? error : new Error(String(error)),
-      }
+      return { success: false, error: failure }
     }
   }
 
@@ -88,7 +72,7 @@ export class TaskExecutor<TTools extends ToolRegistry = CliToolRegistry> {
     const controller = this.#abortControllers.get(taskId)
     if (!controller || controller.signal.aborted) return false
     controller.abort(new TaskExecutionError(taskId, 'Task cancelled manually'))
-    this.#logger.info(`[Executor] Task ${taskId} cancelled`)
+    this.#context.logger.info(`[Executor] Task ${taskId} cancelled`)
     return true
   }
 

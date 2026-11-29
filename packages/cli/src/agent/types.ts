@@ -744,7 +744,4 @@ export interface Plan {
 
   /** Identified risks */
   risks: string[]
-
-  /** Dependency graph */
-  dependencies: Record<string, string[]>
 }

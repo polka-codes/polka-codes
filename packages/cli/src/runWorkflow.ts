@@ -35,7 +35,6 @@ import {
   ProviderError,
   QuotaExceededError,
   ToolExecutionError,
-  UsageLimitExceededError,
   UserCancelledError,
 } from './errors'
 import { AiProvider, getModel } from './getModel'
@@ -491,31 +490,10 @@ export async function runWorkflow<TInput, TOutput, TTools extends ToolRegistry>(
     logger.info(usage.getUsageText())
     await finishWorkflow(successful)
     return output
-  } catch (e) {
-    const error = e as unknown
+  } catch (error) {
     const exitReason = toTerminalExitReason(error)
-
-    // Handle different error types with appropriate messaging
     if (error instanceof UserCancelledError) {
       logger.warn('Workflow cancelled by user.')
-    } else if (error instanceof UsageLimitExceededError) {
-      logger.error(`\n❌ Error: ${error.message}`)
-    } else if (error instanceof AuthenticationError) {
-      logger.error(`\n❌ Authentication Error: ${error.message}`)
-    } else if (error instanceof ModelAccessError) {
-      logger.error(`\n❌ Model Access Error: ${error.message}`)
-    } else if (error instanceof ProviderError) {
-      // Handle all other provider errors
-      logger.error(`\n❌ Provider Error: ${error.message}`)
-    } else if (error instanceof McpError) {
-      // Handle all MCP errors
-      logger.error(`\n❌ MCP Error: ${error.message}`)
-    } else if (error instanceof ToolExecutionError) {
-      logger.error(`\n❌ Tool Error: ${error.message}`)
-    } else {
-      // Generic error handling
-      const message = errorMessage(error)
-      logger.error(`\n❌ Error: ${message}`)
     }
     await taskEventCallback({
       kind: TaskEventKind.EndTask,

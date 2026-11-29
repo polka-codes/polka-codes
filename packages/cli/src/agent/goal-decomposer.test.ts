@@ -85,7 +85,7 @@ for (const type of ['feature', 'bugfix']) {
     expect(task.files).toEqual(['src/login.ts'])
     expect(task.workflowInput).not.toHaveProperty('files')
     expect(task.workflowInput).not.toHaveProperty('error')
-    const execution = await new TaskExecutor(context, context.logger).execute(task)
+    const execution = await new TaskExecutor(context).execute(task)
     expect(execution.success).toBe(true)
     expect(execution.output).toBe('Implemented session validation.')
     expect(requests).toHaveLength(3)

@@ -36,7 +36,6 @@ describe('Planner', () => {
       expect(plan.tasks).toHaveLength(2)
       expect(plan.estimatedTime).toBe(75)
       expect(plan.executionOrder).toBeDefined()
-      expect(plan.dependencies).toBeDefined()
     })
 
     it('should calculate total estimated time', () => {
@@ -80,15 +79,6 @@ describe('Planner', () => {
       expect(plan.highLevelPlan).toContain('2 task')
       expect(plan.highLevelPlan).toContain('bugfix')
       expect(plan.highLevelPlan).toContain('feature')
-    })
-
-    it('should extract dependency graph', () => {
-      const task1 = createMockTask({ id: 'task-1', dependencies: [] })
-      const task2 = createMockTask({ id: 'task-2', dependencies: ['task-1'] })
-
-      const plan = createPlan('Test', [task1, task2], logger)
-
-      expect(plan.dependencies['task-2']).toEqual(['task-1'])
     })
 
     it('should resolve dependency titles to IDs', () => {

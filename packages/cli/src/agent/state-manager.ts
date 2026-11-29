@@ -69,7 +69,7 @@ export class AgentStateManager {
       this.#state = state
       return this.#state
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
         return null // No existing state
       }
 
@@ -77,7 +77,7 @@ export class AgentStateManager {
         throw error
       }
 
-      throw new StateCorruptionError('Failed to load state file', { originalError: error })
+      throw new StateCorruptionError('Failed to load state file', { cause: error })
     }
   }
 

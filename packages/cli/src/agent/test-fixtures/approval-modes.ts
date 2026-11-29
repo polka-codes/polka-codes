@@ -3,14 +3,13 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createContext, type Logger } from '@polka-codes/core'
 import type { CliToolRegistry } from '../../workflow-tools'
-import { mergeConfig } from '../config'
-import { DEFAULT_AGENT_CONFIG } from '../constants'
+import { resolveAgentConfig } from '../config'
 import { AutonomousAgent } from '../orchestrator'
 import type { CliWorkflowContext } from '../types'
 
 const [mode, level, terminal] = process.argv.slice(2)
 if (terminal === 'tty') Object.defineProperty(process.stdin, 'isTTY', { value: true })
-const config = mergeConfig(DEFAULT_AGENT_CONFIG, { approval: { level }, stateDir: join(process.cwd(), '.polka/state') })
+const config = resolveAgentConfig({ approval: { level }, stateDir: join(process.cwd(), '.polka/state') })
 let taskCalls = 0
 let modelCalls = 0
 let stop: Promise<void> | undefined

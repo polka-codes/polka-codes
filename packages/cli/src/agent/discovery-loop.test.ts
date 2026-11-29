@@ -80,7 +80,9 @@ test('agent CLI honors the configured wait and cycle limit on a clean project', 
     await writeFile(configPath, JSON.stringify({ agent: { continuousImprovement: { maxCycles: -1 } } }))
     const invalid = run()
     expect(invalid.exitCode).toBe(1)
-    expect(invalid.stderr.toString()).toContain('Configuration validation failed')
+    const errors = invalid.stderr.toString()
+    expect(errors.match(/Configuration validation failed/g)).toHaveLength(1)
+    expect(errors).toContain('continuousImprovement.maxCycles')
     expect(invalid.stderr.toString()).not.toContain('Starting continuous improvement')
   } finally {
     await rm(dir, { recursive: true, force: true })

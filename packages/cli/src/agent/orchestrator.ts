@@ -1,7 +1,6 @@
 import * as path from 'node:path'
 import type { Logger } from '@polka-codes/core'
 import { ulid } from 'ulid'
-import { AgentStatusError, SafetyViolationError } from './errors'
 import { TaskExecutor } from './executor'
 import { GoalDecomposer } from './goal-decomposer'
 import { createContinuousImprovementLoop } from './improvement-loop'
@@ -76,7 +75,7 @@ export class AutonomousAgent {
     this.#safetyChecker = new SafetyChecker(this.#logger, context.tools)
     this.#interruptHandler = new InterruptHandler(this.#logger, this)
     this.#goalDecomposer = new GoalDecomposer(context)
-    this.#taskExecutor = new TaskExecutor(context, context.logger)
+    this.#taskExecutor = new TaskExecutor(context)
 
     // Initialize working space if configured
     if (config.workingDir) {
@@ -89,7 +88,7 @@ export class AutonomousAgent {
    */
   async initialize(): Promise<void> {
     if (this.#initialized) {
-      throw new AgentStatusError('Agent already initialized')
+      throw new Error('Agent already initialized')
     }
 
     this.#logger.info('='.repeat(60))
@@ -104,7 +103,7 @@ export class AutonomousAgent {
       const acquireResult = await acquire(this.#sessionId)
 
       if (!acquireResult.acquired) {
-        throw new AgentStatusError(`Session conflict: ${this.#sessionId} - ${acquireResult.reason}`)
+        throw new Error(`Session conflict: ${this.#sessionId} - ${acquireResult.reason}`)
       }
 
       this.#logger.info('[Init] ✅ Session acquired')
@@ -156,17 +155,17 @@ export class AutonomousAgent {
    */
   async setGoal(goal: string): Promise<void> {
     if (!this.#initialized) {
-      throw new AgentStatusError('Agent not initialized')
+      throw new Error('Agent not initialized')
     }
 
     const state = await this.#stateManager.getState()
 
     if (!state) {
-      throw new AgentStatusError('State is null')
+      throw new Error('State is null')
     }
 
     if (state.currentMode !== 'idle') {
-      throw new AgentStatusError(`Cannot set goal while agent is ${state.currentMode}`)
+      throw new Error(`Cannot set goal while agent is ${state.currentMode}`)
     }
 
     this.#logger.info(`[Goal] Setting goal: ${goal}`)
@@ -184,17 +183,17 @@ export class AutonomousAgent {
    */
   async run(): Promise<void> {
     if (!this.#initialized) {
-      throw new AgentStatusError('Agent not initialized')
+      throw new Error('Agent not initialized')
     }
 
     const state = await this.#stateManager.getState()
 
     if (!state) {
-      throw new AgentStatusError('State is null')
+      throw new Error('State is null')
     }
 
     if (!state.currentGoal) {
-      throw new AgentStatusError('No goal set')
+      throw new Error('No goal set')
     }
 
     this.#logger.info('')
@@ -222,7 +221,7 @@ export class AutonomousAgent {
 
       if (!safetyResult.safe) {
         const violations = safetyResult.failed.map((f) => f.message).join(', ')
-        throw new SafetyViolationError(`Safety check failed: ${violations}`)
+        throw new Error(`Safety violation: ${violations}`)
       }
 
       this.#logger.info('[Run] ✅ Safety checks passed')
@@ -301,17 +300,17 @@ export class AutonomousAgent {
    */
   async runContinuous(): Promise<void> {
     if (!this.#initialized) {
-      throw new AgentStatusError('Agent not initialized')
+      throw new Error('Agent not initialized')
     }
 
     const state = await this.#stateManager.getState()
 
     if (!state) {
-      throw new AgentStatusError('State is null')
+      throw new Error('State is null')
     }
 
     if (state.currentMode !== 'idle') {
-      throw new AgentStatusError(`Cannot start continuous mode while agent is ${state.currentMode}`)
+      throw new Error(`Cannot start continuous mode while agent is ${state.currentMode}`)
     }
 
     this.#logger.info('')
@@ -440,10 +439,7 @@ export class AutonomousAgent {
     this.#logger.info(`[Run] → ${task.title}`)
 
     try {
-      // Get current state
-      const state = await this.#stateManager.getState()
-
-      if (!state) {
+      if (!this.#stateManager.getState()) {
         this.#logger.error('[Run]', new Error('State is null'))
         return false
       }
@@ -465,7 +461,7 @@ export class AutonomousAgent {
       await this.#stateManager.updateTask(task.id, { status: 'in-progress' })
       // Execute task
       const taskStartTime = Date.now()
-      const result = await this.#taskExecutor.execute(task, state)
+      const result = await this.#taskExecutor.execute(task)
       const actualTime = (Date.now() - taskStartTime) / 60000 // Convert to minutes
 
       if (result.success) {

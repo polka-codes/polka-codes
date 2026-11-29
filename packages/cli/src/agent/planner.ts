@@ -28,7 +28,7 @@ function createExecutionPhases(tasks: Task[]): string[][] {
       const remaining = tasks
         .filter((task) => !scheduled.has(task.id))
         .map((task) => `${task.title} (deps: ${task.dependencies.join(', ')})`)
-      throw new Error(`Circular dependency detected or missing dependencies. Remaining tasks: ${remaining.join(', ')}`)
+      throw new Error(`Circular dependency detected. Remaining tasks: ${remaining.join(', ')}`)
     }
 
     const phase = ready.map((task) => task.id)
@@ -99,9 +99,6 @@ export function createPlan(goal: string, tasks: Task[], logger: Logger): Plan {
   logger.info(`[Planner] Creating plan with ${tasks.length} tasks`)
   const resolvedTasks = resolveDependencies(tasks)
   const executionOrder = createExecutionPhases(resolvedTasks)
-  const dependencies = Object.fromEntries(
-    resolvedTasks.filter((task) => task.dependencies.length > 0).map((task) => [task.id, task.dependencies]),
-  )
 
   return {
     goal,
@@ -110,6 +107,5 @@ export function createPlan(goal: string, tasks: Task[], logger: Logger): Plan {
     executionOrder,
     estimatedTime: resolvedTasks.reduce((sum, task) => sum + task.estimatedTime, 0),
     risks: identifyRisks(resolvedTasks),
-    dependencies,
   }
 }

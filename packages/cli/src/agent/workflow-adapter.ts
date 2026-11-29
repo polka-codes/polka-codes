@@ -90,11 +90,7 @@ export async function invokeWorkflow<TTools extends ToolRegistry = CliToolRegist
       }
     }
   } catch (error) {
-    throw new WorkflowInvocationError(
-      workflowName,
-      error instanceof Error ? error.message : String(error),
-      error instanceof Error ? error : undefined,
-    )
+    throw new WorkflowInvocationError(workflowName, error instanceof Error ? error.message : String(error), { cause: error })
   }
   throw new WorkflowInvocationError(workflowName, `Unknown workflow: ${workflowName}`)
 }
