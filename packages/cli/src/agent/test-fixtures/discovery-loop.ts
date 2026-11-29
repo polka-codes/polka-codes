@@ -30,7 +30,7 @@ const loop = createContinuousImprovementLoop(
     executions++
     ids.push(task.id)
     await writeFile('source.txt', 'fixed')
-    await stateManager.moveTask(task.id, 'queue', 'completed')
+    await stateManager.setTaskStatus(task.id, 'completed')
     return true
   },
   { ...DEFAULT_AGENT_CONFIG.continuousImprovement, maxCycles: 1 },

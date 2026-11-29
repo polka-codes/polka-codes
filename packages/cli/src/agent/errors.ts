@@ -11,10 +11,3 @@ export class WorkflowInvocationError extends Error {
     this.name = 'WorkflowInvocationError'
   }
 }
-
-export class StateCorruptionError extends Error {
-  constructor(message: string, options?: ErrorOptions) {
-    super(`Agent state corrupted: ${message}`, options)
-    this.name = 'StateCorruptionError'
-  }
-}

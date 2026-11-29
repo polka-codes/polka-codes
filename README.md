@@ -19,7 +19,7 @@ Polka Codes is a powerful TypeScript-based AI coding assistant framework that he
 - 🐛 **Automated Debugging**: Automatically fix failing tests or commands with the `fix` command
 - 🔍 **Code Review**: Get AI-powered feedback on your pull requests and local changes with automatic fix application
 - 🤖 **AI-Assisted Git Workflow**: Generate commit messages and create pull requests with the `commit` and `pr` commands
-- 💾 **Checkpoint & Resume**: Save and restore work state with the `checkpoints` and `continue` commands
+- 💾 **Agent State**: Keep a local record of tasks and outcomes from agent runs
 - 🎯 **Custom Scripts**: Define and execute custom TypeScript scripts and shell commands with the `run` and `init` commands
 - 🤝 **Multi-Agent System**: Specialized AI agents (Architect, Coder, etc.) collaborate on complex tasks
 - 🔧 **Simple Setup**: Quickly initialize your project configuration with `init`

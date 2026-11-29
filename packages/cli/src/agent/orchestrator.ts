@@ -84,7 +84,7 @@ export class AutonomousAgent {
   }
 
   /**
-   * Initialize agent (acquire session, start monitors)
+   * Initialize agent state and acquire its session
    */
   async initialize(): Promise<void> {
     if (this.#initialized) {
@@ -452,13 +452,12 @@ export class AutonomousAgent {
 
         if (!decision.approved) {
           this.#logger.info(`[Run] ⏭️  Task skipped (not approved): ${decision.reason || 'No reason provided'}`)
-          await this.#stateManager.updateTask(task.id, { status: 'blocked' })
-          await this.#stateManager.moveTask(task.id, 'queue', 'blocked')
+          await this.#stateManager.setTaskStatus(task.id, 'blocked')
           return false
         }
       }
 
-      await this.#stateManager.updateTask(task.id, { status: 'in-progress' })
+      await this.#stateManager.setTaskStatus(task.id, 'in-progress')
       // Execute task
       const taskStartTime = Date.now()
       const result = await this.#taskExecutor.execute(task)
@@ -488,8 +487,7 @@ export class AutonomousAgent {
         }
 
         // Move task from queue to completed
-        await this.#stateManager.updateTask(task.id, { status: 'completed' })
-        await this.#stateManager.moveTask(task.id, 'queue', 'completed')
+        await this.#stateManager.setTaskStatus(task.id, 'completed')
 
         // Add to history
         await this.#taskHistory.add({
@@ -508,8 +506,7 @@ export class AutonomousAgent {
         this.#logger.error('[Run]', new Error(`Task failed: ${errorMsg}`))
 
         // Move task from queue to failed
-        await this.#stateManager.updateTask(task.id, { status: 'failed' })
-        await this.#stateManager.moveTask(task.id, 'queue', 'failed')
+        await this.#stateManager.setTaskStatus(task.id, 'failed')
 
         return false
       }
@@ -518,8 +515,7 @@ export class AutonomousAgent {
 
       // Move task from queue to failed
       if (this.#stateManager.getState()?.taskQueue.some((queued) => queued.id === task.id)) {
-        await this.#stateManager.updateTask(task.id, { status: 'failed' })
-        await this.#stateManager.moveTask(task.id, 'queue', 'failed')
+        await this.#stateManager.setTaskStatus(task.id, 'failed')
       }
 
       return false

@@ -272,9 +272,6 @@ agent:
   # Maximum concurrent tasks
   maxConcurrency: 1
 
-  # Auto-save state interval (ms)
-  autoSaveInterval: 30000
-
   # Working directory for task file creation
   workingDir: "./tasks"
 
@@ -299,11 +296,6 @@ agent:
     enabledChecks: []
     blockDestructive: true
     maxFileSize: 10485760 # 10MB
-
-  # Health monitoring
-  healthCheck:
-    enabled: false
-    interval: 60000 # Check every minute
 
 #============================================================================
 # Pricing Information

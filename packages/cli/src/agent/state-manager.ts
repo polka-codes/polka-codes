@@ -1,7 +1,6 @@
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
-import { StateCorruptionError } from './errors'
-import type { AgentConfig, AgentState, Task } from './types'
+import type { AgentConfig, AgentState } from './types'
 
 /**
  * Manages agent state persistence with immutable updates
@@ -9,14 +8,11 @@ import type { AgentConfig, AgentState, Task } from './types'
 export class AgentStateManager {
   #state: AgentState | null = null
   #stateFilePath: string
-  #saveTimer: NodeJS.Timeout | null = null
-  #checkpointDir: string
   readonly #sessionId: string
 
   constructor(stateDir: string, sessionId: string) {
     this.#sessionId = sessionId
     this.#stateFilePath = path.join(stateDir, 'agent-state.json')
-    this.#checkpointDir = path.join(stateDir, 'checkpoints')
   }
 
   /**
@@ -32,7 +28,7 @@ export class AgentStateManager {
       failedTasks: [],
       blockedTasks: [],
       executionHistory: [],
-      metrics: this.emptyMetrics(),
+      metrics: this.#emptyMetrics(),
       timestamps: {
         startTime: Date.now(),
         lastActivity: Date.now(),
@@ -48,38 +44,8 @@ export class AgentStateManager {
       },
     }
 
-    await this.saveState()
+    await this.#saveState()
     return this.#state
-  }
-
-  /**
-   * Load existing state from disk
-   */
-  async loadState(): Promise<AgentState | null> {
-    try {
-      const content = await fs.readFile(this.#stateFilePath, 'utf-8')
-
-      // Validate JSON structure
-      const state = JSON.parse(content) as AgentState
-
-      // Basic validation
-      if (!state.sessionId || !state.currentMode || !state.config) {
-        throw new StateCorruptionError('Missing required fields in state file')
-      }
-
-      this.#state = state
-      return this.#state
-    } catch (error) {
-      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-        return null // No existing state
-      }
-
-      if (error instanceof StateCorruptionError) {
-        throw error
-      }
-
-      throw new StateCorruptionError('Failed to load state file', { cause: error })
-    }
   }
 
   /**
@@ -94,7 +60,7 @@ export class AgentStateManager {
    */
   async updateState(updates: Partial<AgentState>): Promise<void> {
     if (!this.#state) {
-      throw new Error('No state loaded. Call initialize() or loadState() first.')
+      throw new Error('No state loaded. Call initialize() first.')
     }
 
     // Create new state with updates (immutable)
@@ -108,80 +74,32 @@ export class AgentStateManager {
     }
 
     // Automatically persist
-    await this.saveState()
+    await this.#saveState()
   }
 
-  /**
-   * Update specific task in queue (immutable)
-   */
-  async updateTask(taskId: string, updates: Partial<Task>): Promise<void> {
-    if (!this.#state) {
-      throw new Error('No state loaded')
+  async setTaskStatus(taskId: string, status: 'in-progress' | 'completed' | 'failed' | 'blocked'): Promise<void> {
+    const state = this.#state
+    if (!state) throw new Error('No state loaded')
+
+    const queued = state.taskQueue.find((task) => task.id === taskId)
+    if (!queued) throw new Error(`Task ${taskId} not found in queue`)
+
+    const task = { ...queued, status }
+    if (status === 'in-progress') {
+      await this.updateState({ taskQueue: state.taskQueue.map((entry) => (entry.id === taskId ? task : entry)) })
+    } else {
+      const destination = `${status}Tasks` as const
+      await this.updateState({
+        taskQueue: state.taskQueue.filter((entry) => entry.id !== taskId),
+        [destination]: [...state[destination], task],
+      })
     }
-
-    // Create new task array with updated task
-    const updatedQueue = this.#state.taskQueue.map((task) => (task.id === taskId ? { ...task, ...updates } : task))
-
-    const updatedCompleted = this.#state.completedTasks.map((task) => (task.id === taskId ? { ...task, ...updates } : task))
-
-    const updatedFailed = this.#state.failedTasks.map((task) => (task.id === taskId ? { ...task, ...updates } : task))
-
-    const updatedBlocked = this.#state.blockedTasks.map((task) => (task.id === taskId ? { ...task, ...updates } : task))
-
-    // Update state with new arrays
-    await this.updateState({
-      taskQueue: updatedQueue,
-      completedTasks: updatedCompleted,
-      failedTasks: updatedFailed,
-      blockedTasks: updatedBlocked,
-    })
-  }
-
-  /**
-   * Move task from queue to completed/failed/blocked (immutable)
-   */
-  async moveTask(taskId: string, _from: 'queue', to: 'completed' | 'failed' | 'blocked'): Promise<void> {
-    if (!this.#state) {
-      throw new Error('No state loaded')
-    }
-
-    // Find task
-    const taskIndex = this.#state.taskQueue.findIndex((t) => t.id === taskId)
-    if (taskIndex === -1) {
-      throw new Error(`Task ${taskId} not found in queue`)
-    }
-
-    const task = this.#state.taskQueue[taskIndex]
-
-    // Remove from queue
-    const newQueue = this.#state.taskQueue.filter((t) => t.id !== taskId)
-
-    // Add to destination
-    let newCompleted = this.#state.completedTasks
-    let newFailed = this.#state.failedTasks
-    let newBlocked = this.#state.blockedTasks
-
-    if (to === 'completed') {
-      newCompleted = [...this.#state.completedTasks, task]
-    } else if (to === 'failed') {
-      newFailed = [...this.#state.failedTasks, task]
-    } else if (to === 'blocked') {
-      newBlocked = [...this.#state.blockedTasks, task]
-    }
-
-    // Update state
-    await this.updateState({
-      taskQueue: newQueue,
-      completedTasks: newCompleted,
-      failedTasks: newFailed,
-      blockedTasks: newBlocked,
-    })
   }
 
   /**
    * Save state to disk
    */
-  async saveState(): Promise<void> {
+  async #saveState(): Promise<void> {
     if (!this.#state) {
       throw new Error('No state to save')
     }
@@ -198,90 +116,9 @@ export class AgentStateManager {
   }
 
   /**
-   * Start auto-save timer
-   */
-  startAutoSave(intervalMs: number): void {
-    this.stopAutoSave()
-    this.#saveTimer = setInterval(async () => {
-      await this.saveState()
-    }, intervalMs)
-  }
-
-  /**
-   * Stop auto-save timer
-   */
-  stopAutoSave(): void {
-    if (this.#saveTimer) {
-      clearInterval(this.#saveTimer)
-      this.#saveTimer = null
-    }
-  }
-
-  /**
-   * Create a named checkpoint
-   */
-  async checkpoint(name: string): Promise<string> {
-    if (!this.#state) {
-      throw new Error('No state to checkpoint')
-    }
-
-    await fs.mkdir(this.#checkpointDir, { recursive: true })
-    const checkpointPath = path.join(this.#checkpointDir, `checkpoint-${name}-${Date.now()}.json`)
-
-    await fs.writeFile(checkpointPath, JSON.stringify(this.#state, null, 2))
-    return checkpointPath
-  }
-
-  /**
-   * List available checkpoints
-   */
-  async listCheckpoints(): Promise<string[]> {
-    try {
-      const files = await fs.readdir(this.#checkpointDir)
-      return files.filter((f) => f.startsWith('checkpoint-'))
-    } catch {
-      return []
-    }
-  }
-
-  /**
-   * Restore from checkpoint
-   */
-  async restoreCheckpoint(checkpointName: string): Promise<AgentState> {
-    const files = await this.listCheckpoints()
-    const matching = files.find((f) => f.includes(checkpointName))
-
-    if (!matching) {
-      throw new Error(`Checkpoint not found: ${checkpointName}`)
-    }
-
-    const checkpointPath = path.join(this.#checkpointDir, matching)
-    const content = await fs.readFile(checkpointPath, 'utf-8')
-    this.#state = JSON.parse(content) as AgentState
-
-    await this.saveState()
-    // state is guaranteed to be set after JSON.parse and saveState
-    return this.#state as AgentState
-  }
-
-  /**
-   * Clear all state
-   */
-  async clearState(): Promise<void> {
-    this.#state = null
-    this.stopAutoSave()
-
-    try {
-      await fs.unlink(this.#stateFilePath)
-    } catch {
-      // Ignore if file doesn't exist
-    }
-  }
-
-  /**
    * Create empty metrics object
    */
-  private emptyMetrics() {
+  #emptyMetrics() {
     return {
       tasksCompleted: 0,
       tasksFailed: 0,

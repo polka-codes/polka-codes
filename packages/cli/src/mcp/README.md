@@ -1,33 +1,6 @@
 # MCP (Model Context Protocol) Integration
 
-This directory contains the implementation of MCP (Model Context Protocol) support for polka-codes, enabling the CLI to connect to external MCP servers and use their tools/resources in AI workflows.
-
-## Architecture
-
-### Core Components
-
-1. **`types.ts`** - Type definitions for MCP protocol
-   - `McpTool`: Tool definition from an MCP server
-   - `McpResource`: Resource definition from an MCP server
-   - `McpServerConfig`: Configuration for MCP servers
-   - `IMcpClient`: Interface for MCP client implementations
-
-2. **`client.ts` / `sdk-client.ts`** - MCP client factory and implementation using the official MCP SDK and its stdio transport
-   - `createMcpClient`: Constructs and connects an `SdkMcpClient`
-   - Tool listing and execution
-   - Resource reading
-   - Error handling and connection management
-
-3. **`manager.ts`** - MCP server manager
-   - `McpManager`: Manages multiple MCP server connections
-   - Tool registration and routing
-   - Connection lifecycle management
-
-4. **`errors.ts`** - MCP-specific error classes
-   - `McpConnectionError`: Server connection failures
-   - `McpTimeoutError`: Request timeouts
-   - `McpProtocolError`: Protocol violations
-   - `McpToolError`: Tool execution failures
+Polka Codes connects to external MCP servers over stdio. The SDK handles protocol negotiation, and `manager.ts` owns connection cleanup, tool discovery, and dispatch.
 
 ## Configuration
 
@@ -89,12 +62,7 @@ Read-only tasks exclude external MCP tools because no trusted read-only policy i
 
 ## Error Handling
 
-MCP integration includes comprehensive error handling:
-
-- Connection failures are logged but don't prevent other servers from connecting
-- Tool execution errors are reported to the user with actionable messages
-- Timeouts and retries are handled appropriately
-- All MCP errors extend the base `McpError` class
+Connection failures are logged while the CLI continues connecting to the other configured servers. Tool failures are returned to the agent with the server's message.
 
 ## Security Considerations
 
@@ -102,18 +70,6 @@ MCP integration includes comprehensive error handling:
 2. **Authentication**: Support for API keys and tokens via environment variables
 3. **Process Permissions**: Local MCP servers inherit the CLI user's operating-system permissions; running in a separate process does not sandbox them
 4. **Tool-Level Control**: Enable/disable specific tools per server
-
-## Implementation Status
-
-✅ Core MCP client (stdio transport)
-✅ Configuration schema
-✅ Tool registration and execution
-✅ Error handling
-✅ Connection management
-✅ Integration with workflow execution
-⏳ SSE transport (future)
-⏳ Resource protocol support (future)
-⏳ Prompts protocol support (future)
 
 ## Example MCP Servers
 
@@ -132,12 +88,3 @@ Run MCP-specific tests:
 ```bash
 bun test packages/cli/src/mcp/manager.test.ts
 ```
-
-## Future Enhancements
-
-1. **SSE Transport**: Support for remote MCP servers via Server-Sent Events
-2. **Resource Protocol**: Full support for MCP resource reading
-3. **Prompts Protocol**: Support for prompt templates from MCP servers
-4. **Dynamic Tool Discovery**: Automatic discovery and registration of MCP tools
-5. **Tool Caching**: Cache tool definitions for faster startup
-6. **Connection Pooling**: Reuse connections across workflows
