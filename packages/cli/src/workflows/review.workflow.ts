@@ -334,7 +334,13 @@ export const reviewWorkflow: WorkflowFn<ReviewWorkflowInput & BaseWorkflowInput,
         }
       }
 
-      const branchCommitRange = `${defaultBranch}...${currentBranch}`
+      const localBase = `refs/heads/${defaultBranch}`
+      const remoteBase = `refs/remotes/origin/${defaultBranch}`
+      const base = (await resolveCommit(localBase)) ?? (await resolveCommit(remoteBase))
+      if (!base) {
+        throw new Error(`Could not find the default branch '${defaultBranch}' locally. Fetch it or specify a review target with --range.`)
+      }
+      const branchCommitRange = `${base}...HEAD`
       logger.info(`Reviewing branch changes (commit range: ${branchCommitRange})`)
       const allBranchChangedFiles = await getCommitChanges(branchCommitRange)
       const branchChangedFiles = filterAndWarn(allBranchChangedFiles, 'branch changes')

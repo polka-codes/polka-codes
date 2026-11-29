@@ -39,7 +39,9 @@ test('single commits use their own changes and metadata, including clean HEAD an
   const context = createContext<CliToolRegistry>({
     executeCommand: async (input) => {
       if (input.shell) return provider.executeCommand(input.command)
-      return { stdout: execFileSync(input.command, input.args, { cwd: dir, encoding: 'utf8' }), stderr: '', exitCode: 0 }
+      if (input.command === 'gh') return { stdout: 'main\n', stderr: '', exitCode: 0 }
+      const result = Bun.spawnSync([input.command, ...input.args], { cwd: dir })
+      return { stdout: result.stdout.toString(), stderr: result.stderr.toString(), exitCode: result.exitCode ?? 1 }
     },
     generateText: async (input) => {
       const { messages } = input
@@ -222,6 +224,14 @@ test('single commits use their own changes and metadata, including clean HEAD an
     inspectFollowUp = root
     await reviewWorkflow({ ...followUpInput, followUp }, context)
     expect(modelRequests.at(-2)?.replaceAll(root, '<base-commit>')).toMatchSnapshot()
+
+    inspectFollowUp = undefined
+    git('add', '--all')
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'Record fixture changes')
+    git('branch', '-M', 'feature')
+    git('update-ref', 'refs/remotes/origin/main', root)
+    expect((await reviewWorkflow(followUpInput, context)).overview).toBe('Reviewed')
+    expect(modelRequests.at(-1)).toContain(`commitRange: "${root}...HEAD"`)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
