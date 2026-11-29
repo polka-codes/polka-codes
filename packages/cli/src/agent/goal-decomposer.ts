@@ -3,7 +3,7 @@ import type { CliToolRegistry } from '../workflow-tools'
 import { runAgentWithSchema } from '../workflows/agent-builder'
 import type { CodeWorkflowInput } from '../workflows/code.workflow'
 import { WORKFLOW_MAPPING } from './constants'
-import type { CliWorkflowContext, GoalDecompositionResult, Task, TaskComplexity, ToolRegistry } from './types'
+import type { CliWorkflowContext, GoalDecompositionResult, ToolRegistry } from './types'
 import { Priority } from './types'
 
 /**
@@ -86,21 +86,11 @@ export class GoalDecomposer<TTools extends ToolRegistry = CliToolRegistry> {
       }
     })
 
-    // Estimate total complexity
-    const complexityScores = { low: 1, medium: 2, high: 3 }
-    const avgComplexity = tasks.reduce((sum, t) => sum + complexityScores[t.complexity], 0) / tasks.length
-    const estimatedComplexity: TaskComplexity = avgComplexity < 1.5 ? 'low' : avgComplexity < 2.5 ? 'medium' : 'high'
-
-    // Extract dependencies
-    const dependencies = this.extractDependencies(tasks)
-
     return {
       goal,
       requirements: result.requirements,
       highLevelPlan: result.highLevelPlan,
       tasks,
-      estimatedComplexity,
-      dependencies,
       risks: result.risks,
     }
   }
@@ -133,44 +123,6 @@ ${codebaseContext}
 </codebase_context>`
   }
 
-  /**
-   * Extract dependencies between tasks
-   */
-  private extractDependencies(tasks: Task[]): Array<{
-    taskId: string
-    dependsOn: string[]
-    type: 'hard' | 'soft'
-  }> {
-    const taskMap = new Map(tasks.map((t) => [t.title, t.id]))
-    const dependencies: Array<{ taskId: string; dependsOn: string[]; type: 'hard' | 'soft' }> = []
-
-    for (const task of tasks) {
-      if (task.dependencies.length > 0) {
-        const depIds: string[] = []
-
-        for (const depTitle of task.dependencies) {
-          const depId = taskMap.get(depTitle)
-          if (depId) {
-            depIds.push(depId)
-          }
-        }
-
-        if (depIds.length > 0) {
-          dependencies.push({
-            taskId: task.id,
-            dependsOn: depIds,
-            type: 'hard' as const,
-          })
-        }
-      }
-    }
-
-    return dependencies
-  }
-
-  /**
-   * Gather context about the codebase
-   */
   private async gatherCodebaseContext(): Promise<string> {
     const context: string[] = []
 

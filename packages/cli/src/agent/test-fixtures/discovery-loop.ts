@@ -17,8 +17,7 @@ const logger: Logger = {
   error: console.log,
   info: (...args: unknown[]) => {
     console.log(...args)
-    if (String(args[0]).startsWith('[Continuous] Plan execution complete:') || args[0] === '[Continuous] No tasks discovered')
-      void loop.stop()
+    if (String(args[0]).startsWith('[Continuous] Plan execution complete:') || args[0] === '[Continuous] No tasks discovered') loop.stop()
   },
 }
 const context: CliWorkflowContext<Record<string, never>> = {

@@ -5,9 +5,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createContext } from '@polka-codes/core'
 import type { CliToolRegistry } from '../workflow-tools'
+import { WorkflowInvocationError } from './errors'
 import { TaskExecutor } from './executor'
 import { type CliWorkflowContext, Priority, type Task } from './types'
-import { invokeWorkflow, invokeWorkflowWithTimeout } from './workflow-adapter'
+import { invokeWorkflow } from './workflow-adapter'
 
 const unused = async () => {
   throw new Error('Unexpected tool call')
@@ -174,17 +175,6 @@ test('task timeout cancels a real workflow and blocks later provider calls', asy
   })
 })
 
-test('adapter timeout also cancels the underlying workflow', async () => {
-  await withExecutor(async ({ context, calls, release }) => {
-    const result = await invokeWorkflowWithTimeout('review', { range: 'HEAD' }, context, 10)
-    expect(result.success).toBe(false)
-    expect(calls[0].signal?.aborted).toBe(true)
-    release()
-    await Bun.sleep(10)
-    expect(calls).toHaveLength(1)
-  })
-})
-
 test('successful executions have independent step caches and clear timeout timers', async () => {
   await withExecutor(async ({ executor, context, calls }) => {
     expect((await executor.execute(task('one'), undefined, 1000)).output).toContain('Review 1')
@@ -193,6 +183,19 @@ test('successful executions have independent step caches and clear timeout timer
     await Bun.sleep(1010)
     expect(calls.every((call) => call.signal?.aborted === false)).toBe(true)
     await expect(invokeWorkflow('unknown', {}, context)).rejects.toThrow('Unknown workflow')
+  }, false)
+})
+
+test('a thrown workflow error retains its workflow name and original error', async () => {
+  await withExecutor(async ({ executor, context }) => {
+    const cause = new Error('Git failed to start')
+    context.tools.executeCommand = async () => {
+      throw cause
+    }
+
+    const { error } = await executor.execute(task())
+    expect(error).toBeInstanceOf(WorkflowInvocationError)
+    expect(error).toMatchObject({ message: 'Workflow review failed: Git failed to start', originalError: cause })
   }, false)
 })
 

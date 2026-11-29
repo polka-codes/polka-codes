@@ -7,7 +7,7 @@ import { TaskExecutor } from './executor'
 import { GoalDecomposer } from './goal-decomposer'
 import { createContinuousImprovementLoop } from './improvement-loop'
 import { MetricsCollector } from './metrics'
-import { createTaskPlanner, type TaskPlanner } from './planner'
+import { createPlan } from './planner'
 import { ApprovalManager } from './safety/approval'
 import { SafetyChecker } from './safety/checks'
 import { InterruptHandler } from './safety/interrupt'
@@ -34,7 +34,6 @@ import { WorkingSpace } from './working-space'
  *
  * Optional working directory mode:
  * - Uses a user-specified directory for plans and task documentation
- * - Discovers tasks from working directory
  * - Documents completed tasks in working directory
  */
 export class AutonomousAgent<TTools extends ToolRegistry = CliToolRegistry> {
@@ -46,7 +45,6 @@ export class AutonomousAgent<TTools extends ToolRegistry = CliToolRegistry> {
   #safetyChecker: SafetyChecker
   #interruptHandler: InterruptHandler
   #goalDecomposer: GoalDecomposer<TTools>
-  #taskPlanner: TaskPlanner
   #taskExecutor: TaskExecutor<TTools>
   #improvementLoop?: ReturnType<typeof createContinuousImprovementLoop>
   #workingSpace?: WorkingSpace
@@ -79,7 +77,6 @@ export class AutonomousAgent<TTools extends ToolRegistry = CliToolRegistry> {
     this.#safetyChecker = new SafetyChecker(this.#logger, context.tools)
     this.#interruptHandler = new InterruptHandler(this.#logger, this)
     this.#goalDecomposer = new GoalDecomposer(context)
-    this.#taskPlanner = createTaskPlanner(context)
     this.#taskExecutor = new TaskExecutor(context, context.logger)
 
     // Initialize working space if configured
@@ -234,7 +231,7 @@ export class AutonomousAgent<TTools extends ToolRegistry = CliToolRegistry> {
       // 3. Create plan
       this.#logger.info('[Run] Phase 3: Creating execution plan...')
 
-      const plan = this.#taskPlanner.createPlan(state.currentGoal, decomposition.tasks)
+      const plan = createPlan(state.currentGoal, decomposition.tasks, this.#logger)
 
       this.#logger.info(`[Run] ✅ Plan created: ${plan.executionOrder.length} phase(s)`)
       this.#logger.info(`[Run] Estimated time: ${plan.estimatedTime}min`)
@@ -347,9 +344,7 @@ export class AutonomousAgent<TTools extends ToolRegistry = CliToolRegistry> {
 
     // The continuous run owns its final state update.
     const continuous = this.#improvementLoop?.isRunning()
-    if (continuous) {
-      await this.#improvementLoop?.stop()
-    }
+    if (continuous) this.#improvementLoop?.stop()
 
     // Cancel executing tasks
     this.#taskExecutor.cancelAll()

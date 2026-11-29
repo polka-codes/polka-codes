@@ -1,37 +1,13 @@
 import type { CliToolRegistry } from '../workflow-tools'
-import { createTaskPlanner, type TaskPlanner } from './planner'
+import { createPlan } from './planner'
 import type { AgentStateManager } from './state-manager'
-import { createTaskDiscoveryEngine, type TaskDiscoveryEngine } from './task-discovery'
+import { createTaskDiscoveryEngine } from './task-discovery'
 import { TaskPrioritizer } from './task-prioritizer'
-import type { CliWorkflowContext, Plan, Task, ToolRegistry } from './types'
+import { type CliWorkflowContext, type Plan, Priority, type Task, type ToolRegistry } from './types'
 
-/**
- * Continuous improvement loop state
- */
-interface ContinuousImprovementLoopState {
-  discovery: TaskDiscoveryEngine
-  planner: TaskPlanner
-  prioritizer: TaskPrioritizer
-  running: boolean
-  iterationCount: number
-}
-
-/**
- * Continuous improvement loop
- *
- * Runs autonomously to:
- * 1. Discover issues in codebase
- * 2. Create execution plan
- * 3. Execute tasks
- * 4. Wait with exponential backoff
- * 5. Repeat until interrupted
- *
- * CRITICAL v2.1 fix: Does NOT exit when no tasks found
- */
 export interface ContinuousImprovementLoop {
   start(): Promise<void>
-  stop(): Promise<void>
-  getIterationCount(): number
+  stop(): void
   isRunning(): boolean
 }
 
@@ -40,13 +16,10 @@ export function createContinuousImprovementLoop<TTools extends ToolRegistry = Cl
   stateManager: AgentStateManager,
   executeTask: (task: Task) => Promise<boolean>,
 ): ContinuousImprovementLoop {
-  const state: ContinuousImprovementLoopState = {
-    discovery: createTaskDiscoveryEngine(context),
-    planner: createTaskPlanner(context),
-    prioritizer: new TaskPrioritizer(),
-    running: false,
-    iterationCount: 0,
-  }
+  const discovery = createTaskDiscoveryEngine(context)
+  const prioritizer = new TaskPrioritizer()
+  let running = false
+  let iterationCount = 0
 
   /**
    * Execute a plan phase by phase
@@ -69,7 +42,7 @@ export function createContinuousImprovementLoop<TTools extends ToolRegistry = Cl
 
       // Execute tasks in phase (could be parallel in future)
       for (const taskId of phase) {
-        if (!state.running) {
+        if (!running) {
           context.logger.info('[Continuous] Stopping mid-phase')
           return
         }
@@ -80,10 +53,8 @@ export function createContinuousImprovementLoop<TTools extends ToolRegistry = Cl
           continue
         }
 
-        const success = await executeTask(task)
-        state.prioritizer.recordExecution(task.id, success)
-        if (success) {
-          for (const file of task.files) state.prioritizer.recordFileChange(file)
+        if (await executeTask(task)) {
+          prioritizer.recordSuccess(task)
           completedTasks++
         }
       }
@@ -96,51 +67,42 @@ export function createContinuousImprovementLoop<TTools extends ToolRegistry = Cl
    * Single iteration of continuous improvement
    */
   async function iteration(): Promise<void> {
-    state.iterationCount++
-    context.logger.info(`[Continuous] Iteration #${state.iterationCount}`)
+    iterationCount++
+    context.logger.info(`[Continuous] Iteration #${iterationCount}`)
 
     try {
-      // 1. Discover tasks
-      const tasks = await state.discovery.discover()
+      const tasks = await discovery.discover()
 
       if (tasks.length === 0) {
         context.logger.info('[Continuous] No tasks discovered')
 
-        // CRITICAL v2.1: Don't exit, increase backoff and continue
-        state.discovery.increaseBackoff()
+        discovery.increaseBackoff()
         return
       }
 
-      // Tasks found - reset backoff
-      state.discovery.resetBackoff()
+      discovery.resetBackoff()
 
       context.logger.info(`[Continuous] Discovered ${tasks.length} task(s)`)
 
-      // 2. Prioritize tasks dynamically
-      const prioritizedTasks = state.prioritizer.prioritizeTasks(tasks, tasks)
+      const prioritizedTasks = prioritizer.prioritizeTasks(tasks)
 
       context.logger.info(`[Continuous] Prioritized ${prioritizedTasks.length} task(s)`)
 
-      // Log high priority tasks
-      const highPriority = state.prioritizer.getCriticalTasks(prioritizedTasks)
-      if (highPriority.length > 0) {
-        context.logger.info(`[Continuous] Critical tasks: ${highPriority.map((t) => t.title).join(', ')}`)
+      const criticalTasks = prioritizedTasks.filter((task) => task.priority === Priority.CRITICAL)
+      if (criticalTasks.length > 0) {
+        context.logger.info(`[Continuous] Critical tasks: ${criticalTasks.map((task) => task.title).join(', ')}`)
       }
 
-      // 3. Create plan
-      const plan = state.planner.createPlan('Continuous improvement', prioritizedTasks)
+      const plan = createPlan('Continuous improvement', prioritizedTasks, context.logger)
 
       context.logger.info(`[Continuous] Plan created with ${plan.executionOrder.length} phase(s)`)
 
-      // 3. Execute plan
       await executePlan(plan)
 
-      context.logger.info(`[Continuous] Iteration #${state.iterationCount} complete`)
+      context.logger.info(`[Continuous] Iteration #${iterationCount} complete`)
     } catch (error) {
-      context.logger.error('[Continuous] Iteration failed', error as Error)
-
-      // Continue running even on error (with backoff)
-      state.discovery.increaseBackoff()
+      context.logger.error('[Continuous] Iteration failed', error)
+      discovery.increaseBackoff()
     }
   }
 
@@ -148,13 +110,13 @@ export function createContinuousImprovementLoop<TTools extends ToolRegistry = Cl
    * Wait between iterations with exponential backoff
    */
   async function waitBetweenIterations(): Promise<void> {
-    const seconds = state.discovery.getBackoffSeconds()
+    const seconds = discovery.getBackoffSeconds()
 
     context.logger.info(`[Continuous] Waiting ${seconds}s before next iteration...`)
 
     // Wait in 1-second increments to check for interrupts
     for (let i = 0; i < seconds; i++) {
-      if (!state.running) {
+      if (!running) {
         context.logger.info('[Continuous] Wait interrupted')
         return
       }
@@ -164,56 +126,33 @@ export function createContinuousImprovementLoop<TTools extends ToolRegistry = Cl
   }
 
   return {
-    /**
-     * Start continuous improvement loop
-     */
     async start(): Promise<void> {
-      if (state.running) {
+      if (running) {
         throw new Error('Loop already running')
       }
 
-      state.running = true
-      state.iterationCount = 0
+      running = true
+      iterationCount = 0
 
       context.logger.info('[Continuous] Starting continuous improvement loop...')
       context.logger.info('[Continuous] Press Ctrl+C to stop')
 
-      // Main loop
-      while (state.running) {
+      while (running) {
         await iteration()
-
-        // Check if should stop
-        if (!state.running) {
-          break
-        }
-
-        // Wait before next iteration (with exponential backoff)
+        if (!running) break
         await waitBetweenIterations()
       }
 
       context.logger.info('[Continuous] Loop stopped')
     },
 
-    /**
-     * Stop the loop
-     */
-    async stop(): Promise<void> {
+    stop(): void {
       context.logger.info('[Continuous] Stopping loop...')
-      state.running = false
+      running = false
     },
 
-    /**
-     * Get iteration count
-     */
-    getIterationCount(): number {
-      return state.iterationCount
-    },
-
-    /**
-     * Check if currently running
-     */
     isRunning(): boolean {
-      return state.running
+      return running
     },
   }
 }

@@ -1,26 +1,12 @@
-import { beforeEach, describe, expect, it } from 'bun:test'
+import { describe, expect, it } from 'bun:test'
+import { createContext } from '@polka-codes/core'
 import { Priority } from './constants'
-import { createTaskPlanner } from './planner'
+import { createPlan } from './planner'
 import type { Task } from './types'
 
-describe('TaskPlanner', () => {
-  const mockContext = {
-    tools: {},
-    step: {},
-    cwd: '/test',
-    logger: {
-      info: () => {},
-      warn: () => {},
-      error: () => {},
-    },
-  } as any
-
-  let planner: ReturnType<typeof createTaskPlanner>
+describe('Planner', () => {
+  const { logger } = createContext({})
   let taskIdCounter = 0
-
-  beforeEach(() => {
-    planner = createTaskPlanner(mockContext)
-  })
 
   const createMockTask = (overrides?: Partial<Task>): Task => ({
     id: `task-${taskIdCounter++}`,
@@ -44,7 +30,7 @@ describe('TaskPlanner', () => {
     it('should create a plan from tasks', () => {
       const tasks = [createMockTask({ title: 'Task 1', estimatedTime: 30 }), createMockTask({ title: 'Task 2', estimatedTime: 45 })]
 
-      const plan = planner.createPlan('Test goal', tasks)
+      const plan = createPlan('Test goal', tasks, logger)
 
       expect(plan.goal).toBe('Test goal')
       expect(plan.tasks).toHaveLength(2)
@@ -56,7 +42,7 @@ describe('TaskPlanner', () => {
     it('should calculate total estimated time', () => {
       const tasks = [createMockTask({ estimatedTime: 30 }), createMockTask({ estimatedTime: 45 }), createMockTask({ estimatedTime: 60 })]
 
-      const plan = planner.createPlan('Test', tasks)
+      const plan = createPlan('Test', tasks, logger)
 
       expect(plan.estimatedTime).toBe(135)
     })
@@ -77,7 +63,7 @@ describe('TaskPlanner', () => {
         }),
       ]
 
-      const plan = planner.createPlan('Test', tasks)
+      const plan = createPlan('Test', tasks, logger)
 
       expect(plan.risks.length).toBeGreaterThan(0)
       expect(plan.risks.some((r) => r.includes('has 6 dependencies'))).toBe(true)
@@ -88,7 +74,7 @@ describe('TaskPlanner', () => {
     it('should generate high-level plan description', () => {
       const tasks = [createMockTask({ type: 'bugfix', title: 'Fix bug' }), createMockTask({ type: 'feature', title: 'Add feature' })]
 
-      const plan = planner.createPlan('Test goal', tasks)
+      const plan = createPlan('Test goal', tasks, logger)
 
       expect(plan.highLevelPlan).toContain('Test goal')
       expect(plan.highLevelPlan).toContain('2 task')
@@ -100,7 +86,7 @@ describe('TaskPlanner', () => {
       const task1 = createMockTask({ id: 'task-1', dependencies: [] })
       const task2 = createMockTask({ id: 'task-2', dependencies: ['task-1'] })
 
-      const plan = planner.createPlan('Test', [task1, task2])
+      const plan = createPlan('Test', [task1, task2], logger)
 
       expect(plan.dependencies['task-2']).toEqual(['task-1'])
     })
@@ -115,7 +101,7 @@ describe('TaskPlanner', () => {
         }),
       ]
 
-      const plan = planner.createPlan('Test', tasks)
+      const plan = createPlan('Test', tasks, logger)
 
       expect(plan.tasks[1].dependencies).toEqual(['task-1'])
     })
@@ -128,7 +114,7 @@ describe('TaskPlanner', () => {
         }),
       ]
 
-      const plan = planner.createPlan('Test', tasks)
+      const plan = createPlan('Test', tasks, logger)
 
       expect(plan.tasks[0].dependencies).toEqual([])
     })
@@ -136,7 +122,7 @@ describe('TaskPlanner', () => {
     it('should create phases for tasks with no dependencies', () => {
       const tasks = [createMockTask({ id: 'task-1', dependencies: [] }), createMockTask({ id: 'task-2', dependencies: [] })]
 
-      const plan = planner.createPlan('Test', tasks)
+      const plan = createPlan('Test', tasks, logger)
 
       expect(plan.executionOrder).toHaveLength(1)
       expect(plan.executionOrder[0]).toHaveLength(2)
@@ -144,26 +130,27 @@ describe('TaskPlanner', () => {
 
     it('should handle task dependencies correctly', () => {
       const tasks = [
-        createMockTask({ id: 'task-1', dependencies: [] }),
-        createMockTask({ id: 'task-2', dependencies: ['task-1'] }),
-        createMockTask({ id: 'task-3', dependencies: ['task-1'] }),
-        createMockTask({ id: 'task-4', dependencies: ['task-2', 'task-3'] }),
+        createMockTask({ id: 'task-1', title: 'Prepare the fixture' }),
+        createMockTask({ id: 'task-2', title: 'Update the command', dependencies: ['task-1'] }),
+        createMockTask({ id: 'task-3', title: 'Update the docs', dependencies: ['task-1'] }),
+        createMockTask({ id: 'task-4', title: 'Verify the command', dependencies: ['task-2', 'task-3'] }),
       ]
 
-      const plan = planner.createPlan('Test', tasks)
+      const plan = createPlan('Test', tasks, logger)
 
-      expect(plan.executionOrder).toHaveLength(3)
-      expect(plan.executionOrder[0]).toEqual(['task-1'])
-      expect(plan.executionOrder[1]).toContain('task-2')
-      expect(plan.executionOrder[1]).toContain('task-3')
-      expect(plan.executionOrder[2]).toEqual(['task-4'])
+      expect(plan.executionOrder).toEqual([['task-1'], ['task-2', 'task-3'], ['task-4']])
+      expect(plan.highLevelPlan.split('\n').slice(-3)).toEqual([
+        '- Phase 1: Prepare the fixture',
+        '- Phase 2: Update the command, Update the docs',
+        '- Phase 3: Verify the command',
+      ])
     })
 
     it('should detect circular dependencies', () => {
       const tasks = [createMockTask({ id: 'task-1', dependencies: ['task-2'] }), createMockTask({ id: 'task-2', dependencies: ['task-1'] })]
 
       // Should throw error for circular dependencies
-      expect(() => planner.createPlan('Test', tasks)).toThrow('Circular dependency')
+      expect(() => createPlan('Test', tasks, logger)).toThrow('Circular dependency')
     })
   })
 })

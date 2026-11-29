@@ -1,140 +1,65 @@
-import type { CliToolRegistry } from '../workflow-tools'
-import type { CliWorkflowContext, Plan, Task, ToolRegistry } from './types'
+import type { Logger } from '@polka-codes/core'
+import { type Plan, Priority, type Task } from './types'
 
-/**
- * Constants for agent planner
- */
-const PLANNER_CONSTANTS = {
-  /** Maximum number of dependencies before a task is flagged as risky */
-  MAX_DEPENDENCIES: 5,
-
-  /** Time threshold (in minutes) for classifying a task as "long-running" */
-  LONG_TASK_MINUTES: 120,
-
-  /** File count threshold for classifying a task as "file-heavy" */
-  FILE_HEAVY_THRESHOLD: 10,
-
-  /** Priority value that indicates a high-priority task */
-  HIGH_PRIORITY: 800,
-
-  /** Priority value that indicates a critical task */
-  CRITICAL_PRIORITY: 1000,
-} as const
-
-/**
- * Resolve task dependencies
- */
-function resolveDependencies<TTools extends ToolRegistry>(tasks: Task[], context: CliWorkflowContext<TTools>): Task[] {
-  const taskMap = new Map(tasks.map((t) => [t.id, t]))
-
-  const resolved = tasks.map((task) => {
-    // Dependencies can be either IDs or titles
-    // If all dependencies are valid task IDs, use them as-is
-    // Otherwise, convert titles to IDs
-    const depIds: string[] = []
-
-    for (const dep of task.dependencies) {
-      // Check if this is already a task ID (O(1) lookup)
-      const isTaskId = taskMap.has(dep)
-
-      if (isTaskId) {
-        // It's already an ID, use it directly
-        depIds.push(dep)
+function resolveDependencies(tasks: Task[], logger: Logger): Task[] {
+  const taskIds = new Set(tasks.map((task) => task.id))
+  return tasks.map((task) => {
+    const dependencies: string[] = []
+    for (const dependency of task.dependencies) {
+      const id = taskIds.has(dependency) ? dependency : tasks.find((candidate) => candidate.title === dependency)?.id
+      if (id === undefined) {
+        logger.warn(`[Planner] Dependency not found: ${dependency}`)
       } else {
-        // It's a title, find the corresponding task ID
-        const depTask = tasks.find((t) => t.title === dep)
-        if (depTask) {
-          depIds.push(depTask.id)
-        } else {
-          context.logger.warn(`[Planner] Dependency not found: ${dep}`)
-        }
+        dependencies.push(id)
       }
     }
-
-    return {
-      ...task,
-      dependencies: depIds,
-    }
+    return { ...task, dependencies }
   })
-
-  return resolved
 }
 
-/**
- * Create execution phases using topological sort
- * Tasks in each phase can be executed in parallel
- */
-function createExecutionPhases<TTools extends ToolRegistry>(tasks: Task[], _context: CliWorkflowContext<TTools>): string[][] {
+function createExecutionPhases(tasks: Task[]): string[][] {
   const phases: string[][] = []
-  const completed = new Set<string>()
-  const _taskMap = new Map(tasks.map((t) => [t.id, t]))
-
-  // Keep processing until all tasks are assigned
-  while (completed.size < tasks.length) {
-    const readyTasks: string[] = []
-
-    // Find all tasks whose dependencies are met
-    for (const task of tasks) {
-      if (completed.has(task.id)) continue
-
-      // Check if all dependencies are met
-      // Note: task.dependencies should be task IDs at this point
-      const depsMet = task.dependencies.every((depId) => completed.has(depId))
-
-      if (depsMet) {
-        readyTasks.push(task.id)
-      }
+  const scheduled = new Set<string>()
+  while (scheduled.size < tasks.length) {
+    const ready = tasks.filter((task) => !scheduled.has(task.id) && task.dependencies.every((id) => scheduled.has(id)))
+    if (ready.length === 0) {
+      const remaining = tasks
+        .filter((task) => !scheduled.has(task.id))
+        .map((task) => `${task.title} (deps: ${task.dependencies.join(', ')})`)
+      throw new Error(`Circular dependency detected or missing dependencies. Remaining tasks: ${remaining.join(', ')}`)
     }
 
-    if (readyTasks.length === 0) {
-      // Circular dependency or missing dependency - throw error instead of returning partial plan
-      const remainingTasks = tasks.filter((t) => !completed.has(t.id)).map((t) => `${t.title} (deps: ${t.dependencies.join(', ')})`)
-      throw new Error(`Circular dependency detected or missing dependencies. Remaining tasks: ${remainingTasks.join(', ')}`)
-    }
-
-    // Add to phases and mark as completed
-    phases.push(readyTasks)
-    for (const id of readyTasks) {
-      completed.add(id)
-    }
+    const phase = ready.map((task) => task.id)
+    phases.push(phase)
+    for (const id of phase) scheduled.add(id)
   }
-
   return phases
 }
 
-/**
- * Identify potential risks in the plan
- */
 function identifyRisks(tasks: Task[]): string[] {
   const risks: string[] = []
-
-  // Check for tasks with many dependencies
   for (const task of tasks) {
-    if (task.dependencies.length > PLANNER_CONSTANTS.MAX_DEPENDENCIES) {
+    if (task.dependencies.length > 5) {
       risks.push(`Task "${task.title}" has ${task.dependencies.length} dependencies - could become blocked`)
     }
   }
 
-  // Check for long-running tasks
-  const longTasks = tasks.filter((t) => t.estimatedTime > PLANNER_CONSTANTS.LONG_TASK_MINUTES)
+  const longTasks = tasks.filter((task) => task.estimatedTime > 120)
   if (longTasks.length > 0) {
     risks.push(`${longTasks.length} tasks have long estimated time (>2 hours)`)
   }
 
-  // Check for high-priority tasks with high complexity
-  const riskyTasks = tasks.filter((t) => t.priority >= PLANNER_CONSTANTS.HIGH_PRIORITY && t.complexity === 'high')
+  const riskyTasks = tasks.filter((task) => task.priority >= Priority.HIGH && task.complexity === 'high')
   if (riskyTasks.length > 0) {
     risks.push(`${riskyTasks.length} high-priority, high-complexity tasks`)
   }
 
-  // Check for tasks affecting many files
-  const fileHeavyTasks = tasks.filter((t) => t.files.length > PLANNER_CONSTANTS.FILE_HEAVY_THRESHOLD)
+  const fileHeavyTasks = tasks.filter((task) => task.files.length > 10)
   if (fileHeavyTasks.length > 0) {
     risks.push(`${fileHeavyTasks.length} tasks affect >10 files - potential for merge conflicts`)
   }
 
-  // Check for many critical tasks
-  const criticalTasks = tasks.filter((t) => t.priority === PLANNER_CONSTANTS.CRITICAL_PRIORITY)
+  const criticalTasks = tasks.filter((task) => task.priority === Priority.CRITICAL)
   if (criticalTasks.length > 3) {
     risks.push(`${criticalTasks.length} critical-priority tasks - consider prioritizing`)
   }
@@ -142,111 +67,47 @@ function identifyRisks(tasks: Task[]): string[] {
   return risks
 }
 
-/**
- * Generate high-level plan description
- */
-function generateHighLevelPlan<TTools extends ToolRegistry>(goal: string, tasks: Task[], context: CliWorkflowContext<TTools>): string {
-  const lines: string[] = []
-
-  lines.push(`**Goal:** ${goal}`)
-  lines.push('')
-  lines.push(`**Overview:** This goal will be achieved through ${tasks.length} tasks organized into logical phases.`)
-  lines.push('')
-
-  // Group by type
-  const byType = new Map<string, Task[]>()
+function formatPlan(goal: string, tasks: Task[], phases: string[][]): string {
+  const counts = new Map<Task['type'], number>()
+  const titles = new Map<string, string>()
   for (const task of tasks) {
-    if (!byType.has(task.type)) {
-      byType.set(task.type, [])
-    }
-    byType.get(task.type)?.push(task)
+    counts.set(task.type, (counts.get(task.type) ?? 0) + 1)
+    titles.set(task.id, task.title)
   }
 
-  // Show task breakdown
-  lines.push(`**Task Breakdown:**`)
-  for (const [type, typeTasks] of byType) {
-    lines.push(`- ${typeTasks.length} ${type} task(s)`)
+  const lines = [
+    `**Goal:** ${goal}`,
+    '',
+    `**Overview:** This goal will be achieved through ${tasks.length} tasks organized into logical phases.`,
+    '',
+    '**Task Breakdown:**',
+  ]
+  for (const [type, count] of counts) {
+    lines.push(`- ${count} ${type} task(s)`)
   }
 
-  lines.push('')
-
-  // Show phases (simplified)
-  const phases = createExecutionPhases(tasks, context)
-  lines.push(`**Execution:** ${phases.length} phases`)
-  for (let i = 0; i < phases.length; i++) {
-    const phaseTasks = phases[i].map((id) => tasks.find((t) => t.id === id)?.title)
-    lines.push(`- Phase ${i + 1}: ${phaseTasks.join(', ')}`)
+  lines.push('', `**Execution:** ${phases.length} phases`)
+  for (const [index, phase] of phases.entries()) {
+    lines.push(`- Phase ${index + 1}: ${phase.map((id) => titles.get(id)).join(', ')}`)
   }
-
   return lines.join('\n')
 }
 
-/**
- * Extract dependency graph as list of edges
- */
-function extractDependencyGraph(tasks: Task[]): Array<{
-  taskId: string
-  dependsOn: string[]
-  type: 'hard' | 'soft'
-}> {
-  const dependencies: Array<{ taskId: string; dependsOn: string[]; type: 'hard' | 'soft' }> = []
+export function createPlan(goal: string, tasks: Task[], logger: Logger): Plan {
+  logger.info(`[Planner] Creating plan with ${tasks.length} tasks`)
+  const resolvedTasks = resolveDependencies(tasks, logger)
+  const executionOrder = createExecutionPhases(resolvedTasks)
+  const dependencies = Object.fromEntries(
+    resolvedTasks.filter((task) => task.dependencies.length > 0).map((task) => [task.id, task.dependencies]),
+  )
 
-  for (const task of tasks) {
-    if (task.dependencies.length > 0) {
-      dependencies.push({
-        taskId: task.id,
-        dependsOn: task.dependencies,
-        type: 'hard' as const,
-      })
-    }
-  }
-
-  return dependencies
-}
-
-/**
- * Creates execution plans from task lists
- */
-export interface TaskPlanner {
-  createPlan(goal: string, tasks: Task[]): Plan
-}
-
-export function createTaskPlanner<TTools extends ToolRegistry = CliToolRegistry>(context: CliWorkflowContext<TTools>): TaskPlanner {
   return {
-    createPlan(goal: string, tasks: Task[]): Plan {
-      context.logger.info(`[Planner] Creating plan with ${tasks.length} tasks`)
-
-      // Resolve dependencies
-      const withDependencies = resolveDependencies(tasks, context)
-
-      // Create execution phases (topological sort)
-      const executionOrder = createExecutionPhases(withDependencies, context)
-
-      // Estimate total time
-      const estimatedTime = withDependencies.reduce((sum, task) => sum + task.estimatedTime, 0)
-
-      // Identify risks
-      const risks = identifyRisks(withDependencies)
-
-      // Generate high-level plan text
-      const highLevelPlan = generateHighLevelPlan(goal, withDependencies, context)
-
-      // Convert dependency array to Record format
-      const dependencyGraph: Record<string, string[]> = {}
-      const depArray = extractDependencyGraph(withDependencies)
-      for (const dep of depArray) {
-        dependencyGraph[dep.taskId] = dep.dependsOn
-      }
-
-      return {
-        goal,
-        highLevelPlan,
-        tasks: withDependencies,
-        executionOrder,
-        estimatedTime,
-        risks,
-        dependencies: dependencyGraph,
-      }
-    },
+    goal,
+    highLevelPlan: formatPlan(goal, resolvedTasks, executionOrder),
+    tasks: resolvedTasks,
+    executionOrder,
+    estimatedTime: resolvedTasks.reduce((sum, task) => sum + task.estimatedTime, 0),
+    risks: identifyRisks(resolvedTasks),
+    dependencies,
   }
 }

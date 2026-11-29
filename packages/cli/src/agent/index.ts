@@ -22,8 +22,7 @@ export { createContinuousImprovementLoop } from './improvement-loop'
 export { MetricsCollector } from './metrics'
 // Main orchestrator
 export { AutonomousAgent } from './orchestrator'
-export type { TaskPlanner } from './planner'
-export { createTaskPlanner } from './planner'
+export { createPlan } from './planner'
 export type { ProgressOptions } from './progress'
 export { createMultiProgress, createProgress, createSpinner, formatDuration, MultiProgress, Progress, Spinner } from './progress'
 export { type ResourceLimitExceeded, type ResourceLimits, ResourceMonitor } from './resource-monitor'
@@ -39,5 +38,3 @@ export { createTaskDiscoveryEngine } from './task-discovery'
 export { TaskHistory } from './task-history'
 // Core types and constants
 export * from './types'
-// Phase 2: Execution components
-export { WorkflowAdapter } from './workflow-adapter'

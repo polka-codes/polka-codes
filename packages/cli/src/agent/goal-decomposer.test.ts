@@ -3,7 +3,7 @@ import { type AgentToolRegistry, createContext, type JsonResponseMessage } from 
 import type { CliToolRegistry } from '../workflow-tools'
 import { TaskExecutor } from './executor'
 import { GoalDecomposer } from './goal-decomposer'
-import { createTaskPlanner } from './planner'
+import { createPlan } from './planner'
 import { type CliWorkflowContext, Priority } from './types'
 
 const unused = async () => {
@@ -95,7 +95,7 @@ test('decomposed dependencies are accepted by the real planner and analysis rema
     response(decomposition([goalTask('other', 'Analyze login'), goalTask('feature', 'Implement login', ['Analyze login'])])),
   ])
   const result = await new GoalDecomposer(context).decompose('Add session validation')
-  const plan = createTaskPlanner(context).createPlan(result.goal, result.tasks)
+  const plan = createPlan(result.goal, result.tasks, context.logger)
   expect(plan.executionOrder).toEqual([[result.tasks[0].id], [result.tasks[1].id]])
   expect(plan.tasks[0].workflow).toBe('plan')
   expect(plan.tasks[1].workflow).toBe('code')
