@@ -87,9 +87,6 @@ export function validateConfig(config: unknown): AgentConfig {
   }
 }
 
-/**
- * Load configuration from CLI options and config file
- */
 const approvalOverridesSchema = z.object({
   level: z.enum(['none', 'destructive', 'commits', 'all']).optional(),
   autoApproveSafeTasks: z.boolean().optional(),
@@ -111,9 +108,9 @@ function normalizeOverrides(input: unknown): Record<string, unknown> {
   return config
 }
 
-export async function loadConfig(cliOptions: unknown, configPath?: string): Promise<AgentConfig> {
+export function resolveAgentConfig(cliOptions: unknown, fileConfig: unknown = {}): AgentConfig {
   const cli = normalizeOverrides(cliOptions)
-  const file = normalizeOverrides(configPath ? await loadConfigFromFile(configPath) : {})
+  const file = normalizeOverrides(fileConfig)
   const presetName = z
     .string()
     .optional()
@@ -138,20 +135,4 @@ export function mergeConfig(base: AgentConfig, override: unknown): AgentConfig {
       'healthCheck',
     ]),
   )
-}
-
-/**
- * Load configuration from file
- */
-async function loadConfigFromFile(configPath: string): Promise<unknown> {
-  try {
-    const fs = await import('node:fs/promises')
-    const content = await fs.readFile(configPath, 'utf-8')
-    return JSON.parse(content)
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return {}
-    }
-    throw error
-  }
 }

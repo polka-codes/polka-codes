@@ -323,7 +323,12 @@ export class AutonomousAgent {
     })
 
     // Create and start continuous loop
-    this.#improvementLoop = createContinuousImprovementLoop(this.#context, this.#stateManager, (task) => this.#executeTask(task))
+    this.#improvementLoop = createContinuousImprovementLoop(
+      this.#context,
+      this.#stateManager,
+      (task) => this.#executeTask(task),
+      this.#config.continuousImprovement,
+    )
 
     try {
       await this.#improvementLoop.start()
