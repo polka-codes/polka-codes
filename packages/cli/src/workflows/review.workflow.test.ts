@@ -5,10 +5,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createContext } from '@polka-codes/core'
 import { z } from 'zod'
+import { formatModelRequest } from '../test/workflow-fixtures'
 import { toolHandlers } from '../tool-implementations'
+import { gitDiff } from '../tools'
 import type { CliToolRegistry } from '../workflow-tools'
 import { createGitAwareDiff, createGitReadFile } from './git-file-tools'
-import { reviewWorkflow } from './review.workflow'
+import { type ReviewFollowUp, reviewWorkflow } from './review.workflow'
 
 const unused = async () => {
   throw new Error('Unexpected tool call')
@@ -18,7 +20,9 @@ test('single commits use their own changes and metadata, including clean HEAD an
   const dir = await mkdtemp(join(tmpdir(), 'review-commit-'))
   const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' })
   const requests: string[] = []
+  const modelRequests: string[] = []
   let inspectCommit = false
+  let inspectFollowUp: string | undefined
   const provider = {
     executeCommand: async (command: string) => ({
       stdout: execFileSync('sh', ['-c', command], { cwd: dir, encoding: 'utf8' }),
@@ -35,10 +39,14 @@ test('single commits use their own changes and metadata, including clean HEAD an
   const context = createContext<CliToolRegistry>({
     executeCommand: async (input) => {
       if (input.shell) return provider.executeCommand(input.command)
-      return { stdout: execFileSync(input.command, input.args, { cwd: dir, encoding: 'utf8' }), stderr: '', exitCode: 0 }
+      if (input.command === 'gh') return { stdout: 'main\n', stderr: '', exitCode: 0 }
+      const result = Bun.spawnSync([input.command, ...input.args], { cwd: dir })
+      return { stdout: result.stdout.toString(), stderr: result.stderr.toString(), exitCode: result.exitCode ?? 1 }
     },
-    generateText: async ({ messages }) => {
+    generateText: async (input) => {
+      const { messages } = input
       requests.push(JSON.stringify(messages))
+      modelRequests.push(formatModelRequest(input))
       if (inspectCommit && messages.at(-1)?.role === 'user') {
         return {
           requestMessages: messages,
@@ -60,6 +68,27 @@ test('single commits use their own changes and metadata, including clean HEAD an
         expect(reply).toContain('+root')
         expect(reply).not.toContain('unrelated worktree content')
         expect(reply).toContain('error-text')
+      }
+      if (inspectFollowUp) {
+        if (messages.at(-1)?.role === 'user') {
+          return {
+            requestMessages: messages,
+            responseMessages: [
+              {
+                role: 'assistant',
+                content: [
+                  {
+                    type: 'tool-call',
+                    toolCallId: 'worktree-diff',
+                    toolName: 'git_diff',
+                    input: { file: 'next.txt', commitRange: inspectFollowUp },
+                  },
+                ],
+              },
+            ],
+          }
+        }
+        expect(JSON.stringify(messages.at(-1))).toContain('+further unstaged changes')
       }
       return {
         requestMessages: messages,
@@ -141,8 +170,12 @@ test('single commits use their own changes and metadata, including clean HEAD an
       files: [join(git('rev-parse', '--show-toplevel').trim(), destination)],
     }
     expect((await reviewWorkflow(selectedInput, context)).overview).toBe('Reviewed')
+    const stagedRename = await gitDiff.handler(provider, { file: destination, originalPath: 'root.txt', staged: true })
+    expect(stagedRename.message).toMatchObject({ type: 'text', value: expect.stringContaining('rename from root.txt') })
     git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'Rename root')
     expect((await reviewWorkflow({ ...selectedInput, range: `${head}..HEAD` }, context)).overview).toBe('Reviewed')
+    const committedRename = await createGitAwareDiff('HEAD').handler(provider, { file: destination, originalPath: 'root.txt' })
+    expect(committedRename.message).toMatchObject({ type: 'text', value: expect.stringContaining('rename from root.txt') })
     const content = await createGitReadFile('HEAD').handler(
       {
         executeCommand: async (command: string) => ({
@@ -155,6 +188,50 @@ test('single commits use their own changes and metadata, including clean HEAD an
     )
     expect(content.message).toMatchObject({ type: 'text', value: expect.stringContaining('root\n') })
     expect(requests).toHaveLength(7)
+
+    git('add', 'next.txt')
+    await writeFile(join(dir, 'next.txt'), 'further unstaged changes\n')
+    await writeFile(join(dir, 'untracked.txt'), 'new file\n')
+    const mixedReview = await reviewWorkflow(
+      {
+        interactive: false,
+        additionalTools: {},
+        context: 'Check for regressions in file exports.',
+        config: { loadRules: { 'AGENTS.md': false, 'CLAUDE.md': false } },
+      },
+      context,
+    )
+    expect(mixedReview.overview).toBe('Reviewed')
+    expect(modelRequests.at(-1)).toMatchSnapshot()
+
+    const followUpInput = {
+      interactive: false,
+      additionalTools: {},
+      config: { loadRules: { 'AGENTS.md': false, 'CLAUDE.md': false } },
+    }
+    let followUp: ReviewFollowUp | undefined
+    await reviewWorkflow(
+      {
+        ...followUpInput,
+        range: `${root}...HEAD`,
+        onFollowUp: (target) => {
+          followUp = target
+        },
+      },
+      context,
+    )
+    expect(followUp?.base).toBe(root)
+    inspectFollowUp = root
+    await reviewWorkflow({ ...followUpInput, followUp }, context)
+    expect(modelRequests.at(-2)?.replaceAll(root, '<base-commit>')).toMatchSnapshot()
+
+    inspectFollowUp = undefined
+    git('add', '--all')
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'Record fixture changes')
+    git('branch', '-M', 'feature')
+    git('update-ref', 'refs/remotes/origin/main', root)
+    expect((await reviewWorkflow(followUpInput, context)).overview).toBe('Reviewed')
+    expect(modelRequests.at(-1)).toContain(`commitRange: "${root}...HEAD"`)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

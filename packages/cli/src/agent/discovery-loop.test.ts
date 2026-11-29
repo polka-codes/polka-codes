@@ -45,3 +45,46 @@ test.each(['build', 'typecheck', 'tests'])(
   },
   15000,
 )
+
+test('agent CLI honors the configured wait and cycle limit on a clean project', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agent-cli-schedule-'))
+  try {
+    await writeFile(join(dir, 'package.json'), JSON.stringify({ scripts: { typecheck: 'true', build: 'true', lint: 'true' } }))
+    await writeFile(join(dir, 'clean.test.ts'), "import { test } from 'bun:test'; test('passes', () => {});")
+    const configPath = join(dir, 'agent.json')
+    await writeFile(
+      configPath,
+      JSON.stringify({ agent: { strategy: 'continuous-improvement', continuousImprovement: { maxCycles: 2, sleepTimeOnNoTasks: 25 } } }),
+    )
+    const cli = fileURLToPath(new URL('../index.ts', import.meta.url))
+    const run = () =>
+      Bun.spawnSync([process.execPath, cli, 'agent', '--config', configPath], {
+        cwd: dir,
+        timeout: 5000,
+        env: {
+          PATH: process.env.PATH,
+          HOME: dir,
+          POLKA_API_PROVIDER: 'openai-compatible',
+          POLKA_MODEL: 'test',
+          POLKA_BASE_URL: 'http://127.0.0.1:1',
+          POLKA_API_KEY: 'test',
+        },
+      })
+    const child = run()
+    const output = child.stdout.toString() + child.stderr.toString()
+    expect(child.exitCode, output).toBe(0)
+    expect(output.match(/No tasks discovered/g)).toHaveLength(2)
+    expect(output.match(/Waiting 0\.025s before next iteration/g)).toHaveLength(1)
+    expect(output).toContain('Loop stopped')
+
+    await writeFile(configPath, JSON.stringify({ agent: { continuousImprovement: { maxCycles: -1 } } }))
+    const invalid = run()
+    expect(invalid.exitCode).toBe(1)
+    const errors = invalid.stderr.toString()
+    expect(errors.match(/Configuration validation failed/g)).toHaveLength(1)
+    expect(errors).toContain('continuousImprovement.maxCycles')
+    expect(invalid.stderr.toString()).not.toContain('Starting continuous improvement')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

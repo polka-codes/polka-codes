@@ -3,13 +3,14 @@
 import { execSync } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { type LoadedConfig, parseGitPorcelain, resolveRules } from '@polka-codes/cli-shared'
-import type { ExitReason, FullToolInfo, Logger } from '@polka-codes/core'
+import { type GitStatusEntry, type LoadedConfig, parseGitPorcelain, resolveRules } from '@polka-codes/cli-shared'
+import type { FullToolInfo, Logger } from '@polka-codes/core'
 import { z } from 'zod'
 import { ApiProviderConfig } from '../ApiProviderConfig'
 import { MissingDependencyError } from '../errors'
 import type { WorkflowProgressCallback } from '../workflow-events'
 import type { CliToolRegistry } from '../workflow-tools'
+import { formatPromptSection, getRuleFiles } from './prompts/shared'
 
 export type BaseWorkflowInput = {
   interactive: boolean
@@ -19,10 +20,6 @@ export type BaseWorkflowInput = {
   }
   config?: LoadedConfig
   onWorkflowProgress?: WorkflowProgressCallback
-}
-
-export function getAgentWorkflowFailureMessage(result: Exclude<ExitReason, { type: 'Exit' }>): string {
-  return result.error.message
 }
 
 export type FileChange = {
@@ -68,8 +65,8 @@ export function printChangedFiles(logger: Logger, changedFiles: FileChange[]) {
   }
 }
 
-export function parseGitDiffNumStat(output: string): Record<string, { insertions: number; deletions: number }> {
-  const stats: Array<[string, { insertions: number; deletions: number }]> = []
+export function parseGitDiffNumStat(output: string): Map<string, { insertions: number; deletions: number }> {
+  const stats = new Map<string, { insertions: number; deletions: number }>()
   const records = output.split('\0')
   for (let index = 0; index < records.length; index++) {
     const record = records[index]
@@ -82,109 +79,62 @@ export function parseGitDiffNumStat(output: string): Record<string, { insertions
       path = records[++index]
     }
     if (!path) throw new Error('Missing path in Git numstat')
-    stats.push([
-      path,
-      { insertions: added === '-' ? 0 : Number.parseInt(added, 10), deletions: removed === '-' ? 0 : Number.parseInt(removed, 10) },
-    ])
+    stats.set(path, {
+      insertions: added === '-' ? 0 : Number.parseInt(added, 10),
+      deletions: removed === '-' ? 0 : Number.parseInt(removed, 10),
+    })
   }
-  return Object.fromEntries(stats)
+  return stats
 }
 
-export function parseGitStatus(output: string): FileChange[] {
-  return parseGitPorcelain(output).map(({ path, originalPath, indexStatus, workingTreeStatus }) => {
-    const statuses: string[] = []
-    if (indexStatus !== ' ' && indexStatus !== '?') statuses.push(`${changeDescriptions[indexStatus] ?? 'Changed'} (staged)`)
-    if (workingTreeStatus === '?') statuses.push('Untracked')
-    else if (workingTreeStatus !== ' ') statuses.push(`${changeDescriptions[workingTreeStatus] ?? 'Changed'} (unstaged)`)
-    return { path, ...(originalPath ? { originalPath } : {}), status: statuses.join(', ') }
-  })
+export function describeGitStatus({ path, originalPath, indexStatus, workingTreeStatus }: GitStatusEntry): FileChange {
+  const statuses: string[] = []
+  if (indexStatus !== ' ' && indexStatus !== '?') statuses.push(`${changeDescriptions[indexStatus] ?? 'Changed'} (staged)`)
+  if (workingTreeStatus === '?') statuses.push('Untracked')
+  else if (workingTreeStatus !== ' ') statuses.push(`${changeDescriptions[workingTreeStatus] ?? 'Changed'} (unstaged)`)
+  return { path, ...(originalPath ? { originalPath } : {}), status: statuses.join(', ') }
 }
 
 export function getLocalChanges() {
-  const statusOutput = execSync('git status --porcelain=v1 -z --untracked-files=all', {
-    encoding: 'utf-8',
-  })
-  const allFiles = parseGitStatus(statusOutput)
+  const status = parseGitPorcelain(execSync('git status --porcelain=v1 -z --untracked-files=all', { encoding: 'utf-8' }))
+  const staged = status.filter(({ indexStatus }) => indexStatus !== ' ' && indexStatus !== '?')
+  const unstaged = status.filter(({ workingTreeStatus }) => workingTreeStatus !== ' ')
 
-  let stagedStats: Record<string, { insertions: number; deletions: number }> = {}
-  try {
-    const stagedDiffOutput = execSync('git diff --staged --numstat -z --no-color', { encoding: 'utf-8' })
-    stagedStats = parseGitDiffNumStat(stagedDiffOutput)
-  } catch {
-    // Ignore error
+  const describeChanges = (entries: GitStatusEntry[], command: string): FileChange[] => {
+    if (!entries.length) return []
+    let stats: ReturnType<typeof parseGitDiffNumStat> | undefined
+    try {
+      stats = parseGitDiffNumStat(execSync(command, { encoding: 'utf-8' }))
+    } catch {
+      // File status is still available when Git cannot calculate line counts.
+    }
+    return entries.map((entry) => {
+      const file = describeGitStatus(entry)
+      return entry.workingTreeStatus === '?' ? file : { ...file, ...stats?.get(file.path) }
+    })
   }
 
-  let unstagedStats: Record<string, { insertions: number; deletions: number }> = {}
-  try {
-    const unstagedDiffOutput = execSync('git diff --numstat -z --no-color', { encoding: 'utf-8' })
-    unstagedStats = parseGitDiffNumStat(unstagedDiffOutput)
-  } catch {
-    // Ignore error
+  return {
+    stagedFiles: describeChanges(staged, 'git diff --staged --numstat -z --no-color'),
+    unstagedFiles: describeChanges(unstaged, 'git diff --numstat -z --no-color'),
   }
-
-  const stagedFiles: FileChange[] = []
-  const unstagedFiles: FileChange[] = []
-
-  for (const file of allFiles) {
-    let totalInsertions = 0
-    let totalDeletions = 0
-
-    if (file.status.includes('(staged)')) {
-      const stats = stagedStats[file.path]
-      const stagedFile = { ...file }
-      if (stats) {
-        stagedFile.insertions = stats.insertions
-        stagedFile.deletions = stats.deletions
-        totalInsertions += stats.insertions
-        totalDeletions += stats.deletions
-      }
-      stagedFiles.push(stagedFile)
-    }
-
-    if (file.status.includes('(unstaged)')) {
-      const stats = unstagedStats[file.path]
-      const unstagedFile = { ...file }
-      if (stats) {
-        unstagedFile.insertions = stats.insertions
-        unstagedFile.deletions = stats.deletions
-        totalInsertions += stats.insertions
-        totalDeletions += stats.deletions
-      }
-      unstagedFiles.push(unstagedFile)
-    } else if (file.status.includes('Untracked')) {
-      unstagedFiles.push(file)
-    }
-
-    if (totalInsertions > 0 || totalDeletions > 0) {
-      file.insertions = totalInsertions
-      file.deletions = totalDeletions
-    }
-  }
-
-  return { stagedFiles, unstagedFiles, allFiles }
 }
 
-export function createFileStatusPrompt(changedFiles: FileChange[]): string {
-  if (changedFiles.length === 0) {
-    return ''
-  }
-  const fileList = changedFiles
-    .map((file) => {
-      let statString = ''
-      if (file.insertions !== undefined || file.deletions !== undefined) {
-        const ins = file.insertions ?? 0
-        const del = file.deletions ?? 0
-        statString = ` (+${ins}/-${del})`
-      }
-      return `${file.status}: ${file.path}${statString}`
+export function formatChangedFiles(changedFiles: FileChange[]): string {
+  return changedFiles
+    .map(({ path, status, originalPath, insertions, deletions }) => {
+      const stats = insertions !== undefined || deletions !== undefined ? ` (+${insertions ?? 0}/-${deletions ?? 0})` : ''
+      return `${status}: ${originalPath ? `${JSON.stringify(originalPath)} -> ` : ''}${JSON.stringify(path)}${stats}`
     })
     .join('\n')
-  return `<file_status>\n${fileList}\n</file_status>`
 }
 
 export const specificReviewSchema = z.object({
   file: z.string(),
-  lines: z.string().regex(/^L[1-9]\d*(?:-L[1-9]\d*)?$/),
+  lines: z
+    .string()
+    .regex(/^L[1-9]\d*(?:-L[1-9]\d*)?$/)
+    .describe('GitHub line anchor, for example L123 or L123-L126.'),
   review: z.string(),
 })
 
@@ -274,50 +224,25 @@ export function formatElapsedTime(ms: number): string {
   return remainingMinutes > 0 ? `${hours}h ${remainingMinutes}m` : `${hours}h`
 }
 
-export async function getDefaultContext(
-  config: LoadedConfig | undefined,
-  commandName?: string,
-): Promise<{ context: string; loadRules: Record<string, boolean> | undefined }> {
+export async function getProjectContext(config: LoadedConfig | undefined, commandName: string): Promise<string> {
   const cwd = process.cwd()
   const contextParts: string[] = []
 
-  // Load rules files based on loadRules config (defaults to all enabled for backward compatibility)
-  const loadRules = config?.loadRules
-  const defaultLoadRules = {
-    'AGENTS.md': true,
-    'CLAUDE.md': true,
-  }
-  const mergedRules = { ...defaultLoadRules, ...loadRules }
-
-  // Load each enabled rule file
-  for (const [fileName, shouldLoad] of Object.entries(mergedRules)) {
-    if (shouldLoad) {
-      try {
-        const content = await fs.readFile(path.join(cwd, fileName), 'utf-8')
-        const tagName = fileName.replace(/\./g, '_')
-        contextParts.push(`<${tagName}_instructions>\n${content}\n</${tagName}_instructions>`)
-      } catch {
-        // Ignore error if file doesn't exist
-      }
+  for (const fileName of getRuleFiles(config?.loadRules)) {
+    try {
+      const content = await fs.readFile(path.join(cwd, fileName), 'utf-8')
+      if (content.trim())
+        contextParts.push(formatPromptSection('project_instructions', `Source: ${JSON.stringify(fileName)}\n\n${content.trimEnd()}`))
+    } catch (error) {
+      if (!(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') throw error
     }
   }
 
-  let rules = await resolveRules(config?.rules)
-
-  if (commandName && config) {
-    const apiConfig = new ApiProviderConfig(config)
-    const commandConfig = apiConfig.getConfigForCommand(commandName)
-    if (commandConfig?.rules) {
-      const commandRules = await resolveRules(commandConfig.rules)
-      if (commandRules) {
-        rules = rules ? `${rules}\n\n${commandRules}` : commandRules
-      }
-    }
-  }
-
+  const commandRules = config ? await resolveRules(new ApiProviderConfig(config).getConfigForCommand(commandName)?.rules) : undefined
+  const rules = [config?.rules, commandRules].filter(Boolean).join('\n\n')
   if (rules) {
-    contextParts.push(`<rules>\n${rules}\n</rules>`)
+    contextParts.push(formatPromptSection('rules', rules))
   }
 
-  return { context: contextParts.join('\n'), loadRules }
+  return contextParts.join('\n\n')
 }

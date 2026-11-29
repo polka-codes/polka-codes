@@ -17,6 +17,7 @@ describe('core tool JSON schemas', () => {
       required: ['url'],
     })
     expect(readFile.parameters.parse({ path: ['file,with-comma.ts'] }).path).toEqual(['file,with-comma.ts'])
+    expect(readFile.parameters.parse({ path: [' leading-space.ts'] }).path).toEqual([' leading-space.ts'])
     expect(fetchUrl.parameters.parse({ url: ['https://example.com/a,b'] }).url).toEqual(['https://example.com/a,b'])
   })
 

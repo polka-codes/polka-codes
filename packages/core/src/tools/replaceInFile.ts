@@ -7,22 +7,20 @@ import { replaceInFile } from './utils/replaceInFile.js'
 export const toolInfo = {
   name: 'replaceInFile',
   description:
-    'Apply targeted SEARCH/REPLACE edits to an existing text file. Copy unique SEARCH text from a recent read; use writeToFile to create or fully replace a file.',
+    'Apply targeted edits to an existing text file using SEARCH/REPLACE blocks. Use writeToFile to create or overwrite a whole file.',
   parameters: z.object({
     path: z.string().min(1).describe('File path relative to the current working directory.'),
     diff: z
       .string()
       .min(1)
       .describe(
-        `One or more SEARCH/REPLACE blocks:
-\`\`\`
+        `One or more raw SEARCH/REPLACE blocks, without Markdown fences:
 <<<<<<< SEARCH
-[exact content to find]
+const enabled = false
 =======
-[new content to replace with]
+const enabled = true
 >>>>>>> REPLACE
-\`\`\`
-Each SEARCH must match exactly once, including whitespace. Blocks are applied in order; an empty REPLACE deletes text. The file is written only if every block matches.`,
+Copy SEARCH text from a recent read without the displayed line numbers. Each block must match exactly once, including whitespace, against the file after earlier blocks. An empty replacement deletes the match. All blocks must match before the file is written.`,
       ),
   }),
 } as const satisfies ToolInfo

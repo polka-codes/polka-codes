@@ -19,7 +19,7 @@ Polka Codes is a powerful TypeScript-based AI coding assistant framework that he
 - 🐛 **Automated Debugging**: Automatically fix failing tests or commands with the `fix` command
 - 🔍 **Code Review**: Get AI-powered feedback on your pull requests and local changes with automatic fix application
 - 🤖 **AI-Assisted Git Workflow**: Generate commit messages and create pull requests with the `commit` and `pr` commands
-- 💾 **Checkpoint & Resume**: Save and restore work state with the `checkpoints` and `continue` commands
+- 💾 **Agent State**: Keep a local record of tasks and outcomes from agent runs
 - 🎯 **Custom Scripts**: Define and execute custom TypeScript scripts and shell commands with the `run` and `init` commands
 - 🤝 **Multi-Agent System**: Specialized AI agents (Architect, Coder, etc.) collaborate on complex tasks
 - 🔧 **Simple Setup**: Quickly initialize your project configuration with `init`
@@ -66,7 +66,7 @@ polka pr
 
 ## Code Review
 
-The `review` command provides AI-powered code reviews for your projects. It can be used to review GitHub pull requests or local changes. The command can also attempt to automatically fix the issues it finds. Use the `--loop` option to have it re-review its own changes until the review is clean or the loop limit is reached.
+The `review` command provides AI-powered code reviews for your projects. It can be used to review GitHub pull requests or local changes. The command can also attempt to automatically fix the issues it finds. Use `--loop <count>` to apply fixes between reviews and check the working tree against the original base. If the final review still finds issues, the command reports them and exits with status 1.
 
 ### Reviewing Pull Requests
 
@@ -76,7 +76,7 @@ To review a pull request, use the `--pr` option with the pull request number. Th
 # Review a pull request by number
 polka review --pr 123
 
-# Review and automatically apply feedback in a loop (up to 3 times)
+# Run up to three reviews, applying feedback between reviews
 polka review --pr 123 --loop 3
 ```
 
@@ -86,8 +86,9 @@ To review local changes, run the `review` command without any arguments. It will
 
 1. Staged changes (`git diff --staged`)
 2. Unstaged changes (`git diff`)
+3. Untracked files
 
-If no local changes are found, it will fall back to reviewing the diff between the current branch and the repository's default branch (e.g., `main` or `master`). This also requires `gh`.
+With a clean working tree, review compares the current branch with the repository's default branch. Use `--range` to choose the comparison explicitly.
 
 ```bash
 # Review staged or unstaged changes
@@ -142,6 +143,12 @@ scripts:
     permissions:
       fs: write
       network: true
+
+  # YAML workflow with a default input
+  inspect:
+    workflow: examples/planner.yml
+    input:
+      goal: Inspect the project setup
 ```
 
 ### Running Scripts
@@ -211,74 +218,11 @@ scripts:
 
 The following command names are reserved and cannot be used for custom scripts:
 
-- `code`, `commit`, `pr`, `review`, `fix`, `plan`, `workflow`, `run`, `init`, `meta`
+- `code`, `commit`, `pr`, `review`, `fix`, `plan`, `task`, `workflow`, `run`, `init`, `agent`, `mcp-server`, `memory`, `meta`, `skills`
 
-## Checkpoint & Resume
+## Agent State
 
-Polka Codes automatically creates checkpoints during agent runs, allowing you to save your work state and resume later.
-
-### Listing Checkpoints
-
-View all available checkpoints:
-
-```bash
-polka checkpoints
-```
-
-Output example:
-
-```
-Found 2 checkpoint(s):
-
-1. feature-complete - Jan 4, 2025, 3:00:00 PM (5m ago)
-   Completed: 10 task(s)
-
-2. initial-state - Jan 4, 2025, 2:00:00 PM (1h 5m ago)
-   Queue: 15 task(s)
-   Next: Implement user authentication
-
-Resume with:
-  bun polka continue feature-complete
-```
-
-For more details:
-
-```bash
-polka checkpoints --verbose
-```
-
-### Resuming from Checkpoints
-
-Resume from the most recent checkpoint:
-
-```bash
-polka continue
-```
-
-Resume from a specific checkpoint:
-
-```bash
-polka continue feature-complete
-```
-
-The continue command will show you:
-
-- What tasks were completed
-- What tasks failed
-- What tasks are pending
-- Instructions to manually restore and continue
-
-**Note**: Full automatic resume is planned for a future release. Currently, the command provides clear instructions for manual restoration.
-
-### Working Directory
-
-Checkpoints are stored in your project's `.polka/agent-state/checkpoints/` directory. Each checkpoint contains:
-
-- Session ID and timestamp
-- Task queue status
-- Completed and failed tasks
-- Execution history
-- Metrics and performance data
+The experimental `polka agent` command writes its current session, task queue, history, and metrics to `.polka/agent-state/agent-state.json` in the project directory.
 
 ## MCP Integration
 

@@ -109,6 +109,32 @@ describe('ApiProviderConfig', () => {
     expect(taskConfig?.parameters).toMatchSnapshot()
   })
 
+  test('a provider override uses that provider’s model, endpoint, and credentials', () => {
+    const config = new ApiProviderConfig({
+      providers: {
+        openai: { apiKey: 'old-key', baseUrl: 'https://openai.example.test/v1' },
+        'openai-compatible': { apiKey: 'new-key', baseUrl: 'https://gateway.example.test/v1', defaultModel: 'gateway-model' },
+      },
+      commands: { plan: { provider: 'openai', model: 'openai-model', budget: 2, parameters: { maxTokens: 20 } } },
+    })
+
+    expect(config.getConfigForCommand('plan', { provider: 'openai-compatible', parameters: { temperature: 0.4 } })).toMatchObject({
+      provider: 'openai-compatible',
+      model: 'gateway-model',
+      apiKey: 'new-key',
+      baseUrl: 'https://gateway.example.test/v1',
+      budget: 2,
+      parameters: { temperature: 0.4 },
+    })
+    expect(config.getConfigForCommand('plan', { provider: 'openai-compatible' })?.parameters).toEqual({})
+    expect(config.getConfigForCommand('plan', { model: 'alternate-openai-model' })).toMatchObject({
+      provider: 'openai',
+      model: 'alternate-openai-model',
+      apiKey: 'old-key',
+      parameters: { maxTokens: 20 },
+    })
+  })
+
   test('handles missing providers gracefully', () => {
     const minimalConfig: Config = {
       defaultProvider: AiProvider.Anthropic,

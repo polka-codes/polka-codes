@@ -1,9 +1,10 @@
 import { expect, test } from 'bun:test'
 import { type AgentToolRegistry, createContext, type JsonResponseMessage } from '@polka-codes/core'
+import { formatModelRequest } from '../test/workflow-fixtures'
 import type { CliToolRegistry } from '../workflow-tools'
 import { TaskExecutor } from './executor'
 import { GoalDecomposer } from './goal-decomposer'
-import { createTaskPlanner } from './planner'
+import { createPlan } from './planner'
 import { type CliWorkflowContext, Priority } from './types'
 
 const unused = async () => {
@@ -21,8 +22,12 @@ function fixture(responses: JsonResponseMessage[]) {
         return { requestMessages: input.messages, responseMessages: [response] }
       },
       taskEvent: async () => {},
-      executeCommand: async () => ({ stdout: '', stderr: '', exitCode: 0 }),
-      readFile: async () => null,
+      executeCommand: async (input) => ({
+        stdout: !input.shell && input.args[0] === 'ls-files' ? 'packages/auth/src/login.ts\0package.json\0' : '',
+        stderr: '',
+        exitCode: 0,
+      }),
+      readFile: async ({ path }) => (path === 'package.json' ? '{"name":"demo","description":"Session validation fixture"}' : null),
       getMemoryContext: async () => '',
       updateMemory: async (input) => {
         if (input.topic !== undefined && 'content' in input && input.content !== undefined) memory.set(input.topic, input.content)
@@ -80,7 +85,7 @@ for (const type of ['feature', 'bugfix']) {
     expect(task.files).toEqual(['src/login.ts'])
     expect(task.workflowInput).not.toHaveProperty('files')
     expect(task.workflowInput).not.toHaveProperty('error')
-    const execution = await new TaskExecutor(context, context.logger).execute(task)
+    const execution = await new TaskExecutor(context).execute(task)
     expect(execution.success).toBe(true)
     expect(execution.output).toBe('Implemented session validation.')
     expect(requests).toHaveLength(3)
@@ -91,14 +96,15 @@ for (const type of ['feature', 'bugfix']) {
 }
 
 test('decomposed dependencies are accepted by the real planner and analysis remains a planning task', async () => {
-  const { context } = fixture([
+  const { context, requests } = fixture([
     response(decomposition([goalTask('other', 'Analyze login'), goalTask('feature', 'Implement login', ['Analyze login'])])),
   ])
   const result = await new GoalDecomposer(context).decompose('Add session validation')
-  const plan = createTaskPlanner(context).createPlan(result.goal, result.tasks)
+  const plan = createPlan(result.goal, result.tasks, context.logger)
   expect(plan.executionOrder).toEqual([[result.tasks[0].id], [result.tasks[1].id]])
   expect(plan.tasks[0].workflow).toBe('plan')
   expect(plan.tasks[1].workflow).toBe('code')
+  expect(formatModelRequest(requests[0])).toMatchSnapshot()
 })
 
 test('goal decomposition validates actual model output instead of accepting incomplete tasks', async () => {

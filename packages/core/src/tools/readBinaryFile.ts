@@ -4,9 +4,9 @@ import type { FilesystemProvider } from './provider.js'
 
 export const toolInfo = {
   name: 'readBinaryFile',
-  description: 'Read an image, PDF, or other binary file from an HTTP(S) URL or project-local file:// URL and return it as an attachment.',
+  description: 'Return an image, PDF, or other binary file as an attachment. Use readFile for text.',
   parameters: z.object({
-    url: z.union([z.httpUrl(), z.string().regex(/^file:\/\/.+/)]).describe('HTTP(S) URL or project-local file:// URL to read.'),
+    url: z.union([z.httpUrl(), z.string().regex(/^file:\/\/.+/)]).describe('HTTP(S) URL or a project-local path prefixed with file://.'),
   }),
 } as const satisfies ToolInfo
 

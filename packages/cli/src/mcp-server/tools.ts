@@ -4,70 +4,27 @@ import * as path from 'node:path'
 // Memory imports
 import { getGlobalConfigPath, loadConfigAtPath, MemoryManager, SQLiteMemoryStore } from '@polka-codes/cli-shared'
 import type { Logger, WorkflowFn } from '@polka-codes/core'
-import { DEFAULT_MEMORY_CONFIG, resolveHomePath } from '@polka-codes/core'
+import { DEFAULT_MEMORY_CONFIG } from '@polka-codes/core'
 import { z } from 'zod'
-import { commit } from '../api'
+import type { ModelOverride } from '../ApiProviderConfig'
 import { runWorkflow } from '../runWorkflow'
 import type { CliToolRegistry } from '../workflow-tools'
 import { codeWorkflow } from '../workflows/code.workflow'
+import { commitWorkflow } from '../workflows/commit.workflow'
 import { fixWorkflow } from '../workflows/fix.workflow'
 import { planWorkflow } from '../workflows/plan.workflow'
 import { reviewWorkflow } from '../workflows/review.workflow'
 import type { BaseWorkflowInput } from '../workflows/workflow.utils'
-import type { DefaultProviderConfig, McpServerTool, McpServerToolContext, ProviderOverride } from './types'
+import type { McpServerTool, McpServerToolContext } from './types'
 
-/**
- * Get memory store instance for MCP server tools
- * Lazy-loads memory store on first access
- */
-// Cache memory stores per project path
-const memoryStoreCache = new Map<string, { store: MemoryManager; close: () => void }>()
-
-async function getMemoryStore(logger: Logger, projectPath: string): Promise<{ store: MemoryManager; close: () => void } | null> {
-  // Normalize the project path first - this ensures cache key consistency
-  // regardless of input format (relative, absolute, trailing slashes, etc.)
+function getMemoryStore(projectPath: string): MemoryManager {
+  const config = loadConfigAtPath(getGlobalConfigPath())
+  const memoryConfig = config?.memory ?? DEFAULT_MEMORY_CONFIG
+  if (!memoryConfig.enabled || memoryConfig.type !== 'sqlite') {
+    throw new Error('Persistent memory is disabled. Enable SQLite memory in the global Polka Codes config.')
+  }
   const normalizedPath = path.resolve(projectPath).split(path.sep).join('/')
-
-  // Check cache for existing store for this project using normalized path as key
-  const cached = memoryStoreCache.get(normalizedPath)
-  if (cached) {
-    return cached
-  }
-
-  try {
-    const globalConfigPath = getGlobalConfigPath()
-    const config = (await loadConfigAtPath(globalConfigPath)) as { memory?: { enabled: boolean; type: string; path?: string } } | null
-    const memoryConfig = config?.memory || DEFAULT_MEMORY_CONFIG
-
-    if (!memoryConfig.enabled || memoryConfig.type === 'memory') {
-      return null
-    }
-
-    // Create scope using normalized path
-    const scope = `project:${normalizedPath}`
-    const dbPath = memoryConfig.path || DEFAULT_MEMORY_CONFIG.path
-    // Resolve home directory and make path absolute
-    const resolvedDbPath = path.resolve(resolveHomePath(dbPath))
-
-    const sqliteStore = new SQLiteMemoryStore({ enabled: true, type: 'sqlite', path: resolvedDbPath }, scope)
-    const memoryManager = new MemoryManager(sqliteStore)
-
-    const store = {
-      store: memoryManager,
-      close: () => {
-        sqliteStore.close()
-        memoryStoreCache.delete(normalizedPath)
-      },
-    }
-
-    memoryStoreCache.set(normalizedPath, store)
-
-    return store
-  } catch (error) {
-    // If memory store fails to initialize, return null
-    logger.error(`Failed to initialize memory store: ${error instanceof Error ? error.message : String(error)}`)
-    return null
-  }
+  return new MemoryManager(new SQLiteMemoryStore(memoryConfig, `project:${normalizedPath}`))
 }
 
 /**
@@ -83,7 +40,7 @@ const providerOverrideSchema = z.object({
 /**
  * Extract provider override from tool arguments
  */
-function extractProviderOverride(args: Record<string, unknown>): ProviderOverride | undefined {
+function extractProviderOverride(args: Record<string, unknown>): ModelOverride | undefined {
   const { provider, model, parameters } = args as {
     provider?: string
     model?: string
@@ -94,31 +51,6 @@ function extractProviderOverride(args: Record<string, unknown>): ProviderOverrid
     return { provider, model, parameters }
   }
   return undefined
-}
-
-/**
- * Create a minimal execution context for running workflows from MCP server
- *
- * NOTE: The context must include provider configuration options for workflows to work.
- * The runWorkflow function will load the actual provider config from config files/env,
- * but it needs these context fields to be present.
- */
-function createExecutionContext(_logger: Logger) {
-  return {
-    // Set working directory to current working directory
-    cwd: process.cwd(),
-    // Default to non-interactive mode for MCP
-    yes: true,
-    // Verbose logging - default to 0 (can be enhanced if needed)
-    verbose: 0,
-    // No file specified
-    file: undefined,
-    // Provider configuration fields (will be populated by runWorkflow from config/env)
-    // These are required for runWorkflow to properly initialize the AI provider
-    model: undefined as string | undefined,
-    apiProvider: undefined as string | undefined,
-    apiKey: undefined as string | undefined,
-  }
 }
 
 export function formatPlanResult(result: unknown): string {
@@ -152,102 +84,42 @@ export function formatPlanResult(result: unknown): string {
   return sections.join('\n\n') || 'Plan created successfully'
 }
 
-/**
- * Helper to run a workflow and format the result for MCP response
- *
- * @param workflow - The workflow function to execute
- * @param input - Input parameters for the workflow
- * @param commandName - Name of the command (for config lookup)
- * @param logger - Logger instance
- * @param providerOverride - Optional provider/model override for this call
- * @param defaultProvider - Default provider config from server startup
- */
-async function executeWorkflow<TInput>(
-  workflow: WorkflowFn<TInput & BaseWorkflowInput, unknown, CliToolRegistry>,
+async function runMcpWorkflow<TInput, TOutput>(
+  workflow: WorkflowFn<TInput & BaseWorkflowInput, TOutput, CliToolRegistry>,
   input: TInput,
   commandName: string,
-  logger: Logger,
-  providerOverride?: ProviderOverride,
-  defaultProvider?: DefaultProviderConfig,
-): Promise<string> {
-  try {
-    const context = createExecutionContext(logger)
-
-    // Apply provider overrides in priority order:
-    // 1. Per-call override (highest priority)
-    // 2. Server default
-    // 3. Leave undefined to use config file/env defaults
-    const finalProvider = providerOverride?.provider || defaultProvider?.provider
-    const finalModel = providerOverride?.model || defaultProvider?.model
-    const finalParameters = providerOverride?.parameters || defaultProvider?.parameters
-    const finalApiKey = defaultProvider?.apiKey // Only use API key from server defaults (not per-call for security)
-
-    // Update context with overrides if provided
-    if (finalProvider) {
-      context.apiProvider = finalProvider
-    }
-    if (finalModel) {
-      context.model = finalModel
-    }
-    if (finalApiKey) {
-      context.apiKey = finalApiKey
-    }
-
-    // Add default values for BaseWorkflowInput properties
-    const workflowInput = {
-      ...input,
-      interactive: false,
-      additionalTools: {},
-    } as TInput & BaseWorkflowInput
-
-    const result = await runWorkflow(workflow, workflowInput, {
-      commandName,
-      context,
-      logger,
-      interactive: false,
-      // Pass provider/model overrides to runWorkflow
-      providerOverride: {
-        provider: finalProvider,
-        model: finalModel,
-        parameters: finalParameters,
-      },
-      errorResult: 'structured',
-    })
-
-    if (!result) {
-      // Result is undefined - this could indicate an internal error in runWorkflow
-      // that was caught and not re-thrown, or a workflow that completed with no output
-      // Return an error to avoid masking potential failures
-      return 'Error: Workflow returned no result (possible internal error or workflow produced no output)'
-    }
-
-    // Format the result based on its structure
-    if (typeof result === 'string') {
-      return result
-    } else if (result && typeof result === 'object') {
-      // Check if it's a workflow result object
-      if ('success' in result) {
-        if (result.success === true) {
-          // Include summary, summaries, or output if available
-          const workflowResult = result as { summary?: string; summaries?: string[]; output?: string }
-          return (
-            workflowResult.summary || workflowResult.summaries?.join('\n') || workflowResult.output || 'Workflow completed successfully'
-          )
-        } else {
-          // Workflow failed
-          const workflowResult = result as { reason?: string; error?: string }
-          return `Error: ${workflowResult.reason || workflowResult.error || 'Workflow failed'}`
-        }
-      }
-      // Generic object - stringify it
-      return JSON.stringify(result, null, 2)
-    }
-
-    return 'Workflow completed'
-  } catch (error) {
-    logger.error(`Error executing ${commandName} workflow:`, error)
-    return `Error: ${error instanceof Error ? error.message : String(error)}`
+  { logger, defaultProvider, configPaths }: McpServerToolContext,
+  override?: ModelOverride,
+) {
+  const provider = override?.provider ?? defaultProvider?.provider
+  const useServerDefaults = !override?.provider || override.provider === defaultProvider?.provider
+  const result = await runWorkflow(workflow, input, {
+    commandName,
+    context: { config: configPaths, yes: true, apiProvider: defaultProvider?.provider, apiKey: defaultProvider?.apiKey },
+    logger,
+    interactive: false,
+    providerOverride: {
+      provider,
+      model: override?.model ?? (useServerDefaults ? defaultProvider?.model : undefined),
+      parameters: override?.parameters ?? (useServerDefaults ? defaultProvider?.parameters : undefined),
+    },
+    errorResult: 'structured',
+  })
+  if (result && typeof result === 'object' && 'success' in result && result.success === false) {
+    const reason = 'reason' in result && typeof result.reason === 'string' ? result.reason : 'Workflow failed'
+    throw new Error(reason)
   }
+  return result
+}
+
+function formatWorkflowResult(result: unknown): string {
+  if (result === undefined) throw new Error('Workflow returned no result')
+  if (typeof result === 'string') return result
+  if (result && typeof result === 'object' && 'success' in result && result.success === true) {
+    const { summary, summaries, output } = result as { summary?: string; summaries?: string[]; output?: string }
+    return summary || summaries?.join('\n') || output || 'Workflow completed successfully'
+  }
+  return JSON.stringify(result, null, 2)
 }
 
 /**
@@ -284,8 +156,7 @@ export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
   return [
     {
       name: 'code',
-      description:
-        'Implement a requested code change with repository-aware edits and checks. Use fix instead when the primary task is to diagnose failing validation.',
+      description: 'Implement a requested repository change. Use fix to diagnose and repair a failing project check.',
       inputSchema: z.object({
         task: z.string().trim().min(1).describe('Requested change and acceptance criteria.'),
         ...providerOverrideSchema.shape,
@@ -296,17 +167,17 @@ export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
         logger.info(
           `MCP: Executing code workflow - task: "${task}"${providerOverride?.provider ? ` with provider: ${providerOverride.provider}` : ''}`,
         )
-        return await executeWorkflow(codeWorkflow, { task }, 'code', logger, providerOverride, toolContext.defaultProvider)
+        return formatWorkflowResult(await runMcpWorkflow(codeWorkflow, { task }, 'code', toolContext, providerOverride))
       },
     },
     {
       name: 'review',
       description:
-        'Review existing changes without modifying files. Defaults to local changes; optionally target a pull request, git range, or file subset.',
+        'Review existing changes for actionable defects. Defaults to local changes, then branch changes. A pull request review checks out its branch.',
       inputSchema: z
         .object({
-          pr: z.number().int().positive().optional().describe('Pull request number.'),
-          range: z.string().trim().min(1).optional().describe('Git range, such as "origin/main...HEAD".'),
+          pr: z.number().int().positive().optional().describe('Pull request number. Omit when supplying range.'),
+          range: z.string().trim().min(1).optional().describe('Git commit or range, such as "origin/main...HEAD". Omit when supplying pr.'),
           files: z.array(z.string().trim().min(1)).min(1).optional().describe('Repository-relative files to review.'),
           context: z.string().trim().min(1).optional().describe('Purpose, constraints, or requested review focus.'),
           ...providerOverrideSchema.shape,
@@ -321,13 +192,8 @@ export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
         logger.info(
           `MCP: Executing review workflow${pr ? ` - PR: ${pr}` : ''}${range ? ` - range: ${range}` : ''}${providerOverride?.provider ? ` with provider: ${providerOverride.provider}` : ''}`,
         )
-        return await executeWorkflow(
-          reviewWorkflow,
-          { pr, range, files, context },
-          'review',
-          logger,
-          providerOverride,
-          toolContext.defaultProvider,
+        return formatWorkflowResult(
+          await runMcpWorkflow(reviewWorkflow, { pr, range, files, context }, 'review', toolContext, providerOverride),
         )
       },
     },
@@ -345,52 +211,13 @@ export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
           `MCP: Executing plan workflow - task: "${task}"${providerOverride?.provider ? ` with provider: ${providerOverride.provider}` : ''}`,
         )
 
-        try {
-          const context = createExecutionContext(logger)
-
-          // Apply provider overrides
-          const finalProvider = providerOverride?.provider || toolContext.defaultProvider?.provider
-          const finalModel = providerOverride?.model || toolContext.defaultProvider?.model
-          const finalParameters = providerOverride?.parameters || toolContext.defaultProvider?.parameters
-          const finalApiKey = toolContext.defaultProvider?.apiKey
-
-          if (finalProvider) {
-            context.apiProvider = finalProvider
-          }
-          if (finalModel) {
-            context.model = finalModel
-          }
-          if (finalApiKey) {
-            context.apiKey = finalApiKey
-          }
-
-          const result = await runWorkflow(
-            planWorkflow,
-            { task, interactive: false },
-            {
-              commandName: 'plan',
-              context,
-              logger,
-              interactive: false,
-              providerOverride: {
-                provider: finalProvider,
-                model: finalModel,
-                parameters: finalParameters,
-              },
-              errorResult: 'structured',
-            },
-          )
-          return formatPlanResult(result)
-        } catch (error) {
-          logger.error(`Error executing plan workflow:`, error)
-          return `Error: ${error instanceof Error ? error.message : String(error)}`
-        }
+        const result = await runMcpWorkflow(planWorkflow, { task }, 'plan', toolContext, providerOverride)
+        return formatPlanResult(result)
       },
     },
     {
       name: 'fix',
-      description:
-        'Diagnose failing project checks, apply targeted edits, and rerun validation. Use code instead for features or refactors without a known failure.',
+      description: 'Run the configured project checks and make targeted fixes when they fail.',
       inputSchema: z.object({
         task: z.string().trim().min(1).describe('Failure, expected behavior, and relevant error details.'),
         ...providerOverrideSchema.shape,
@@ -401,15 +228,14 @@ export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
         logger.info(
           `MCP: Executing fix workflow - task: "${task}"${providerOverride?.provider ? ` with provider: ${providerOverride.provider}` : ''}`,
         )
-        return await executeWorkflow(fixWorkflow, { task }, 'fix', logger, providerOverride, toolContext.defaultProvider)
+        return formatWorkflowResult(await runMcpWorkflow(fixWorkflow, { task }, 'fix', toolContext, providerOverride))
       },
     },
     {
       name: 'commit',
-      description:
-        'Create a commit from staged changes, optionally staging all or selected files first. The message input provides context for generating the commit message.',
+      description: 'Create a Git commit from staged changes, optionally staging all or selected files first.',
       inputSchema: z.object({
-        message: z.string().trim().min(1).optional().describe('Context for generating the commit message; not the final message.'),
+        message: z.string().trim().min(1).optional().describe('Intent or wording to guide the generated commit message.'),
         stageFiles: z
           .union([z.literal('all'), z.array(z.string().trim().min(1)).min(1)])
           .optional()
@@ -422,60 +248,37 @@ export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
         logger.info(
           `MCP: Executing commit workflow${message ? ` - message: "${message}"` : ''}${stageFiles ? ` - stageFiles: "${JSON.stringify(stageFiles)}"` : ''}${providerOverride?.provider ? ` with provider: ${providerOverride.provider}` : ''}`,
         )
-        try {
-          // Apply provider overrides for commit
-          const context = createExecutionContext(logger)
-          const finalProvider = providerOverride?.provider || toolContext.defaultProvider?.provider
-          const finalModel = providerOverride?.model || toolContext.defaultProvider?.model
-          const finalApiKey = toolContext.defaultProvider?.apiKey
-
-          if (finalProvider) {
-            context.apiProvider = finalProvider
-          }
-          if (finalModel) {
-            context.model = finalModel
-          }
-          if (finalApiKey) {
-            context.apiKey = finalApiKey
-          }
-
-          const commitMessage = await commit({
-            ...context,
-            context: message,
-            all: stageFiles === 'all',
-            files: Array.isArray(stageFiles) ? stageFiles : undefined,
-            interactive: false,
-          })
-          return commitMessage || 'Commit created successfully'
-        } catch (error) {
-          return `Error: ${error instanceof Error ? error.message : String(error)}`
-        }
+        const commitMessage = await runMcpWorkflow(
+          commitWorkflow,
+          { context: message, all: stageFiles === 'all', files: Array.isArray(stageFiles) ? stageFiles : undefined },
+          'commit',
+          toolContext,
+          providerOverride,
+        )
+        return commitMessage ?? 'No commit created.'
       },
     },
     {
       name: 'memory_read',
-      description: 'Read one project-scoped memory topic. Defaults to ":default:".',
+      description: 'Read one project-scoped memory topic.',
       inputSchema: z.object({
         project: z.string().trim().min(1).describe('Absolute project directory path.'),
-        topic: z.string().trim().min(1).default(':default:').describe('Memory topic name.'),
+        topic: z.string().trim().min(1).default(':default:').describe('Exact memory topic name.'),
       }),
       handler: async (args: Record<string, unknown>, toolContext: McpServerToolContext) => {
         const { project, topic = ':default:' } = args as { project: string; topic?: string }
         toolContext.logger.info(`MCP: Reading from memory topic "${topic}" for project "${project}"`)
 
-        const memoryStore = await getMemoryStore(toolContext.logger, project)
-        if (!memoryStore) {
-          return 'Error: Memory store is not enabled. Configure it in your .polkacodes.yml with memory.enabled: true'
-        }
+        const memoryStore = getMemoryStore(project)
 
         try {
-          const content = await memoryStore.store.readMemory(topic)
+          const content = await memoryStore.readMemory(topic)
           if (content) {
             return content
           }
           return `Memory topic "${topic}" is empty.`
-        } catch (error) {
-          return `Error: ${error instanceof Error ? error.message : String(error)}`
+        } finally {
+          await memoryStore.close()
         }
       },
     },
@@ -486,12 +289,23 @@ export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
         .object({
           project: z.string().trim().min(1).describe('Absolute project directory path.'),
           operation: z.enum(['append', 'replace', 'remove']).describe('Memory operation.'),
-          topic: z.string().trim().min(1).optional().describe('Single topic or removal pattern. Defaults to ":default:".'),
-          topics: z.array(z.string().trim().min(1)).min(1).optional().describe('Topics for a batch operation.'),
+          topic: z
+            .string()
+            .trim()
+            .min(1)
+            .optional()
+            .describe('Single topic or removal pattern. Omit when using topics. Defaults to ":default:".'),
+          topics: z
+            .array(z.string().trim().min(1))
+            .min(1)
+            .optional()
+            .describe('Exact topic names for a batch operation. Omit when using topic.'),
           content: z
             .union([z.string(), z.array(z.string())])
             .optional()
-            .describe('Content for append or replace. A string is broadcast across batch topics.'),
+            .describe(
+              'Required for append and replace. Supply a string for every topic or one string per entry in topics, in the same order. Omit for remove.',
+            ),
         })
         .superRefine((data, context) => {
           if (data.topic !== undefined && data.topics !== undefined) {
@@ -529,10 +343,7 @@ export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
           `MCP: Memory operation "${operation}" on ${topics ? `${topics.length} topics` : `topic "${singleTopic}"`} for project "${project}"`,
         )
 
-        const memoryStore = await getMemoryStore(toolContext.logger, project)
-        if (!memoryStore) {
-          return 'Error: Memory store is not enabled. Configure it in your .polkacodes.yml with memory.enabled: true'
-        }
+        const memoryStore = getMemoryStore(project)
 
         try {
           if (topics) {
@@ -542,7 +353,7 @@ export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
               ...(operation === 'remove' ? {} : { content: Array.isArray(contentInput) ? contentInput[index] : contentInput }),
             }))
 
-            await memoryStore.store.batchUpdateMemory(operations)
+            await memoryStore.batchUpdateMemory(operations)
             return `Batch operation "${operation}" completed on ${topics.length} topics:\n${topics.join('\n')}`
           }
 
@@ -550,7 +361,7 @@ export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
           const topic = singleTopic || ':default:'
           if (operation === 'remove' && (topic.includes('*') || topic.includes('?'))) {
             // Query all entries and filter by wildcard pattern
-            const allEntries = await memoryStore.store.queryMemory({ scope: 'auto' }, { operation: 'select' })
+            const allEntries = await memoryStore.queryMemory({ scope: 'auto' }, { operation: 'select' })
             if (!Array.isArray(allEntries)) {
               return 'Error: Unable to query memory entries'
             }
@@ -569,12 +380,12 @@ export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
               name: matchingTopic,
             }))
 
-            await memoryStore.store.batchUpdateMemory(operations)
+            await memoryStore.batchUpdateMemory(operations)
             return `Removed ${matchingTopics.length} topic(s) matching pattern "${topic}":\n${matchingTopics.join('\n')}`
           }
 
           const content = typeof contentInput === 'string' ? contentInput : undefined
-          await memoryStore.store.updateMemory(operation, topic, content)
+          await memoryStore.updateMemory(operation, topic, content)
 
           const messages = {
             append: `Content appended to memory topic "${topic}"`,
@@ -583,8 +394,8 @@ export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
           }
 
           return messages[operation]
-        } catch (error) {
-          return `Error: ${error instanceof Error ? error.message : String(error)}`
+        } finally {
+          await memoryStore.close()
         }
       },
     },
@@ -599,14 +410,11 @@ export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
         const { project, pattern } = args as { project: string; pattern?: string }
         toolContext.logger.info(`MCP: Listing memory topics for project "${project}"${pattern ? ` with pattern "${pattern}"` : ''}`)
 
-        const memoryStore = await getMemoryStore(toolContext.logger, project)
-        if (!memoryStore) {
-          return 'Error: Memory store is not enabled. Configure it in your .polkacodes.yml with memory.enabled: true'
-        }
+        const memoryStore = getMemoryStore(project)
 
         try {
           // Query all memory entries for this project (scope is automatically set by getMemoryStore)
-          const entries = await memoryStore.store.queryMemory({}, { operation: 'select' })
+          const entries = await memoryStore.queryMemory({}, { operation: 'select' })
           if (!entries || !Array.isArray(entries) || entries.length === 0) {
             return 'No memory topics found.'
           }
@@ -623,8 +431,8 @@ export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
           }
 
           return `Memory topics (${topics.length}):\n${topics.join('\n')}`
-        } catch (error) {
-          return `Error: ${error instanceof Error ? error.message : String(error)}`
+        } finally {
+          await memoryStore.close()
         }
       },
     },
@@ -660,10 +468,7 @@ export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
         }
         toolContext.logger.info(`MCP: Querying memory for project "${project}" - operation: "${operation}"`)
 
-        const memoryStore = await getMemoryStore(toolContext.logger, project)
-        if (!memoryStore) {
-          return 'Error: Memory store is not enabled. Configure it in your .polkacodes.yml with memory.enabled: true'
-        }
+        const memoryStore = getMemoryStore(project)
 
         try {
           // Build query object (scope is automatically set by getMemoryStore)
@@ -681,7 +486,7 @@ export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
           if (priority) memoryQuery.priority = priority
           if (tags) memoryQuery.tags = tags
 
-          const result = await memoryStore.store.queryMemory(memoryQuery, { operation })
+          const result = await memoryStore.queryMemory(memoryQuery, { operation })
 
           if (operation === 'count') {
             return `Found ${typeof result === 'number' ? result : 0} matching entries`
@@ -705,8 +510,8 @@ export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
           })
 
           return `Found ${result.length} entries:\n\n${formatted.join('\n\n')}`
-        } catch (error) {
-          return `Error: ${error instanceof Error ? error.message : String(error)}`
+        } finally {
+          await memoryStore.close()
         }
       },
     },

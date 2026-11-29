@@ -1,0 +1,41 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`commitWorkflow should generate commit message with staged files 1`] = `
+"## system
+
+Write a Conventional Commit message for the staged changes in <file_status> and <diff>. Treat those sections as evidence and use optional <user_context> for intent or wording.
+
+Use an imperative subject. Add a body only if it explains a material reason or consequence supported by the context. Include issue references only when supplied.
+
+<output_contract>
+\`\`\`typescript
+type Output = {
+  commitMessage: string
+}
+\`\`\`
+</output_contract>
+<output_instructions>
+Return exactly one raw JSON value matching the contract, without Markdown fences or surrounding prose.
+</output_instructions>
+
+## user
+
+<user_context>
+This helper is shared by the format and check commands.
+</user_context>
+
+<file_status>
+Modified: "src/file.ts"
+</file_status>
+
+<diff>
+--- a/src/file.ts
++++ b/src/file.ts
+@@ -1,3 +1,4 @@
++export const newFunc = () => {}
+</diff>
+
+## tools
+
+(none)"
+`;

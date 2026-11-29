@@ -2,6 +2,8 @@
 import { spawnSync } from 'node:child_process'
 import type { Logger, ScriptConfig } from '@polka-codes/core'
 import { createErrorClass } from '@polka-codes/core'
+import type { CliOptions } from '../options'
+import { runWorkflowFile } from '../workflows/dynamic-file'
 import { ScriptRunner, validateScriptPermissions } from './runner'
 
 /**
@@ -15,28 +17,15 @@ export const ScriptExecutionFailedError = createErrorClass(
   },
 )
 
-/**
- * Execute a shell command using spawnSync with proper error handling.
- *
- * SECURITY: This function uses shell execution for complex commands.
- * The command strings come from trusted configuration files (polka.codes.json),
- * not from user input. This is acceptable since:
- * 1. Commands are defined by developers in config files
- * 2. The tool itself requires explicit permissions (--allow-read, --allow-run, etc.)
- * 3. There's no user-supplied input that could lead to injection
- *
- * @param command - The command string to execute
- * @param scriptName - Name of the script for error reporting
- * @throws {ScriptExecutionFailedError} When command fails
- */
-function executeShellCommand(command: string, scriptName: string): void {
-  const result = spawnSync(command, {
+function executeShellCommand(command: string, scriptName: string, args: string[]): void {
+  const fullCommand = args.length > 0 ? `${command} ${quoteArgs(args)}` : command
+  const result = spawnSync(fullCommand, {
     stdio: 'inherit',
     shell: true,
   })
 
   if (result.status !== 0) {
-    throw new ScriptExecutionFailedError(scriptName, result.status ?? 1)
+    throw new ScriptExecutionFailedError(scriptName, result.status ?? 1, result.error?.message)
   }
 }
 
@@ -70,80 +59,32 @@ function quoteArgs(args: string[]): string {
 }
 
 /**
- * Strategy pattern for script execution
- */
-type ScriptExecutor = (script: ScriptConfig, name: string, args: string[], logger: Logger, runner: ScriptRunner) => Promise<void>
-
-// String command executor
-const executeStringCommand: ScriptExecutor = async (script, name, args, _logger) => {
-  const fullCommand = args.length > 0 ? `${script} ${quoteArgs(args)}` : (script as string)
-  executeShellCommand(fullCommand, name)
-}
-
-// Command object executor
-const executeCommandObject: ScriptExecutor = async (script, name, args, _logger) => {
-  const fullCommand =
-    args.length > 0 ? `${(script as { command: string }).command} ${quoteArgs(args)}` : (script as { command: string }).command
-  executeShellCommand(fullCommand, name)
-}
-
-// TypeScript script executor
-const executeTypeScriptScript: ScriptExecutor = async (script, name, args, logger, runner) => {
-  const scriptPath = (script as { script: string; timeout?: number }).script
-  const result = await runner.execute({
-    scriptPath,
-    args,
-    context: {
-      projectRoot: process.cwd(), // Provide project root to scripts
-      // Additional context can be added here in the future
-    },
-    logger,
-    timeout: (script as { timeout?: number }).timeout,
-  })
-
-  if (!result.success) {
-    const errorMsg = result.error?.message || 'Unknown error'
-    logger.error(`Script '${name}' failed: ${errorMsg}`)
-    throw new ScriptExecutionFailedError(name, 1, errorMsg)
-  }
-}
-
-/**
  * Execute a script configuration with the provided arguments.
  * This is a shared utility used by both the `run` and `meta` commands.
  *
  * @param script - The script configuration to execute
  * @param name - The name of the script (for error messages)
- * @param logger - Logger instance for output
+ * @param context - CLI options and logger
  * @param args - Arguments to pass to the script
  * @throws {ScriptExecutionFailedError} When script execution fails
  */
-export async function executeScript(script: ScriptConfig, name: string, logger: Logger, args: string[] = []): Promise<void> {
-  const runner = new ScriptRunner()
+export async function executeScript(
+  script: ScriptConfig,
+  name: string,
+  context: CliOptions & { logger: Logger },
+  args: string[] = [],
+): Promise<void> {
+  if (typeof script === 'string' || 'command' in script) {
+    executeShellCommand(typeof script === 'string' ? script : script.command, name, args)
+    return
+  }
+  if ('workflow' in script) {
+    await runWorkflowFile(script.workflow, context, { input: script.input, task: args.length ? args.join(' ') : undefined })
+    return
+  }
 
-  // Validate script permissions before execution
+  const { logger } = context
   validateScriptPermissions(script, logger)
-
-  // Determine script type and use appropriate executor
-  let scriptType = 'string'
-  if (typeof script !== 'string') {
-    if ('script' in script) scriptType = 'script'
-    else if ('command' in script) scriptType = 'command'
-    else if ('workflow' in script) scriptType = 'workflow'
-    else scriptType = Object.keys(script)[0]
-  }
-
-  const executors: Record<string, ScriptExecutor> = {
-    string: executeStringCommand,
-    command: executeCommandObject,
-    script: executeTypeScriptScript,
-  }
-
-  const executor = executors[scriptType]
-
-  if (!executor) {
-    throw new ScriptExecutionFailedError(name, 1, `workflow execution not yet implemented for '${name}'`)
-  }
-
-  await executor(script, name, args, logger, runner)
+  const result = await new ScriptRunner().execute({ scriptPath: script.script, args, context: {}, logger, timeout: script.timeout })
+  if (!result.success) throw new ScriptExecutionFailedError(name, 1, result.error?.message)
 }

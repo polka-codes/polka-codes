@@ -250,36 +250,19 @@ async function discoverLintIssues<TTools extends ToolRegistry>(context: CliWorkf
 }
 
 /**
- * Task discovery engine state
- */
-interface TaskDiscoveryEngineState {
-  backoffSeconds: number
-  maxBackoffSeconds: number
-}
-
-/**
  * Discovers tasks automatically for continuous improvement mode
  *
  * Critical behavior:
  * - Uses build output, then tests (not both in same workflow)
  * - Scans the current working tree on every iteration
- * - Exponential backoff in continuous mode
  */
 export interface TaskDiscoveryEngine {
   discover(options?: { includeAdvanced?: boolean }): Promise<Task[]>
-  getBackoffSeconds(): number
-  increaseBackoff(): void
-  resetBackoff(): void
 }
 
 export function createTaskDiscoveryEngine<TTools extends ToolRegistry = CliToolRegistry>(
   context: CliWorkflowContext<TTools>,
 ): TaskDiscoveryEngine {
-  const state: TaskDiscoveryEngineState = {
-    backoffSeconds: 60,
-    maxBackoffSeconds: 900, // 15 minutes
-  }
-
   return {
     /**
      * Discover tasks in the codebase
@@ -333,29 +316,6 @@ export function createTaskDiscoveryEngine<TTools extends ToolRegistry = CliToolR
       context.logger.info(`[Discovery] Found ${tasks.length} tasks`)
 
       return tasks
-    },
-
-    /**
-     * Get current backoff wait time
-     */
-    getBackoffSeconds(): number {
-      return state.backoffSeconds
-    },
-
-    /**
-     * Increase backoff (exponential)
-     */
-    increaseBackoff(): void {
-      state.backoffSeconds = Math.min(state.backoffSeconds * 2, state.maxBackoffSeconds)
-      context.logger.info(`[Discovery] Increased backoff to ${state.backoffSeconds}s`)
-    },
-
-    /**
-     * Reset backoff (called when tasks found)
-     */
-    resetBackoff(): void {
-      state.backoffSeconds = 60
-      context.logger.info('[Discovery] Reset backoff to 60s')
     },
   }
 }

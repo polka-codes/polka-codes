@@ -719,16 +719,6 @@ export interface GoalDecompositionResult {
   /** Decomposed tasks */
   tasks: Task[]
 
-  /** Estimated overall complexity */
-  estimatedComplexity: TaskComplexity
-
-  /** Task dependencies */
-  dependencies: Array<{
-    taskId: string
-    dependsOn: string[]
-    type: 'hard' | 'soft'
-  }>
-
   /** Identified risks */
   risks: string[]
 }
@@ -754,7 +744,4 @@ export interface Plan {
 
   /** Identified risks */
   risks: string[]
-
-  /** Dependency graph */
-  dependencies: Record<string, string[]>
 }

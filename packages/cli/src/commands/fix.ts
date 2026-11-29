@@ -9,9 +9,10 @@ export const fixCommand = new Command('fix')
   .option('-p, --prompt <prompt>', 'Additional prompt for the agent.')
   .action(async (commandArg: string | undefined, options: { prompt?: string }, cmd: Command) => {
     const workflowOpts = getBaseWorkflowOptions(cmd)
-    await fix({
+    const result = await fix({
       command: commandArg,
       prompt: options.prompt,
       ...workflowOpts,
     })
+    if (!result?.success) process.exitCode = 1
   })

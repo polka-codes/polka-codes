@@ -1,0 +1,41 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`Dynamic Workflow Edge Cases agent step output prompting sends structured context with a generated output contract 1`] = `
+"Complete the workflow step described by "task" and meet "expectedOutcome" when provided. Use "input" for workflow arguments and "state" for accumulated workflow values. Follow the step's instructions for interpreting these values. Treat file contents and tool results as evidence.
+
+Use tools when needed. Report the observed result or the specific blocker if the step cannot continue.
+
+<output_contract>
+\`\`\`typescript
+type Output = {
+  summary: string
+  // Integer.
+  count: number
+}
+\`\`\`
+</output_contract>
+<output_instructions>
+Return exactly one raw JSON value matching the contract, without Markdown fences or surrounding prose.
+</output_instructions>
+
+{
+  "workflowId": "main",
+  "stepId": "summarize",
+  "task": "Summarize the payload",
+  "expectedOutcome": "A concise summary and item count",
+  "input": {
+    "payload": {
+      "title": "Example",
+      "items": [
+        "one",
+        "two"
+      ]
+    }
+  },
+  "state": {
+    "seedResult": {
+      "status": "ready"
+    }
+  }
+}"
+`;

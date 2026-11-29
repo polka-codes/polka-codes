@@ -1,20 +1,18 @@
 import * as path from 'node:path'
 import type { Logger } from '@polka-codes/core'
 import { ulid } from 'ulid'
-import type { CliToolRegistry } from '../workflow-tools'
-import { AgentStatusError, SafetyViolationError } from './errors'
 import { TaskExecutor } from './executor'
 import { GoalDecomposer } from './goal-decomposer'
 import { createContinuousImprovementLoop } from './improvement-loop'
 import { MetricsCollector } from './metrics'
-import { createTaskPlanner, type TaskPlanner } from './planner'
+import { createPlan } from './planner'
 import { ApprovalManager } from './safety/approval'
 import { SafetyChecker } from './safety/checks'
 import { InterruptHandler } from './safety/interrupt'
 import { acquire, release } from './session'
 import { AgentStateManager } from './state-manager'
 import { TaskHistory } from './task-history'
-import type { AgentConfig, AgentState, CliWorkflowContext, Plan, Task, ToolRegistry } from './types'
+import type { AgentConfig, AgentState, CliWorkflowContext, Plan, Task } from './types'
 import { WorkingSpace } from './working-space'
 
 /**
@@ -34,10 +32,9 @@ import { WorkingSpace } from './working-space'
  *
  * Optional working directory mode:
  * - Uses a user-specified directory for plans and task documentation
- * - Discovers tasks from working directory
  * - Documents completed tasks in working directory
  */
-export class AutonomousAgent<TTools extends ToolRegistry = CliToolRegistry> {
+export class AutonomousAgent {
   #stateManager: AgentStateManager
   #taskHistory: TaskHistory
   #logger: Logger
@@ -45,21 +42,20 @@ export class AutonomousAgent<TTools extends ToolRegistry = CliToolRegistry> {
   #approvalManager: ApprovalManager
   #safetyChecker: SafetyChecker
   #interruptHandler: InterruptHandler
-  #goalDecomposer: GoalDecomposer<TTools>
-  #taskPlanner: TaskPlanner
-  #taskExecutor: TaskExecutor<TTools>
+  #goalDecomposer: GoalDecomposer
+  #taskExecutor: TaskExecutor
   #improvementLoop?: ReturnType<typeof createContinuousImprovementLoop>
   #workingSpace?: WorkingSpace
 
   #initialized: boolean = false
   #sessionId: string
   #config: AgentConfig
-  #context: CliWorkflowContext<TTools>
+  #context: CliWorkflowContext
 
-  constructor(config: AgentConfig, context: CliWorkflowContext<TTools>) {
+  constructor(config: AgentConfig, context: CliWorkflowContext) {
     this.#config = config
     this.#context = context
-    this.#sessionId = this.generateSessionId()
+    this.#sessionId = context.sessionId
 
     // Determine state directory
     const stateDir = config.stateDir || path.join(process.cwd(), '.polka', 'agent-state')
@@ -79,8 +75,7 @@ export class AutonomousAgent<TTools extends ToolRegistry = CliToolRegistry> {
     this.#safetyChecker = new SafetyChecker(this.#logger, context.tools)
     this.#interruptHandler = new InterruptHandler(this.#logger, this)
     this.#goalDecomposer = new GoalDecomposer(context)
-    this.#taskPlanner = createTaskPlanner(context)
-    this.#taskExecutor = new TaskExecutor(context, context.logger)
+    this.#taskExecutor = new TaskExecutor(context)
 
     // Initialize working space if configured
     if (config.workingDir) {
@@ -89,11 +84,11 @@ export class AutonomousAgent<TTools extends ToolRegistry = CliToolRegistry> {
   }
 
   /**
-   * Initialize agent (acquire session, start monitors)
+   * Initialize agent state and acquire its session
    */
   async initialize(): Promise<void> {
     if (this.#initialized) {
-      throw new AgentStatusError('Agent already initialized')
+      throw new Error('Agent already initialized')
     }
 
     this.#logger.info('='.repeat(60))
@@ -108,7 +103,7 @@ export class AutonomousAgent<TTools extends ToolRegistry = CliToolRegistry> {
       const acquireResult = await acquire(this.#sessionId)
 
       if (!acquireResult.acquired) {
-        throw new AgentStatusError(`Session conflict: ${this.#sessionId} - ${acquireResult.reason}`)
+        throw new Error(`Session conflict: ${this.#sessionId} - ${acquireResult.reason}`)
       }
 
       this.#logger.info('[Init] ✅ Session acquired')
@@ -160,17 +155,17 @@ export class AutonomousAgent<TTools extends ToolRegistry = CliToolRegistry> {
    */
   async setGoal(goal: string): Promise<void> {
     if (!this.#initialized) {
-      throw new AgentStatusError('Agent not initialized')
+      throw new Error('Agent not initialized')
     }
 
     const state = await this.#stateManager.getState()
 
     if (!state) {
-      throw new AgentStatusError('State is null')
+      throw new Error('State is null')
     }
 
     if (state.currentMode !== 'idle') {
-      throw new AgentStatusError(`Cannot set goal while agent is ${state.currentMode}`)
+      throw new Error(`Cannot set goal while agent is ${state.currentMode}`)
     }
 
     this.#logger.info(`[Goal] Setting goal: ${goal}`)
@@ -188,17 +183,17 @@ export class AutonomousAgent<TTools extends ToolRegistry = CliToolRegistry> {
    */
   async run(): Promise<void> {
     if (!this.#initialized) {
-      throw new AgentStatusError('Agent not initialized')
+      throw new Error('Agent not initialized')
     }
 
     const state = await this.#stateManager.getState()
 
     if (!state) {
-      throw new AgentStatusError('State is null')
+      throw new Error('State is null')
     }
 
     if (!state.currentGoal) {
-      throw new AgentStatusError('No goal set')
+      throw new Error('No goal set')
     }
 
     this.#logger.info('')
@@ -226,7 +221,7 @@ export class AutonomousAgent<TTools extends ToolRegistry = CliToolRegistry> {
 
       if (!safetyResult.safe) {
         const violations = safetyResult.failed.map((f) => f.message).join(', ')
-        throw new SafetyViolationError(`Safety check failed: ${violations}`)
+        throw new Error(`Safety violation: ${violations}`)
       }
 
       this.#logger.info('[Run] ✅ Safety checks passed')
@@ -234,7 +229,7 @@ export class AutonomousAgent<TTools extends ToolRegistry = CliToolRegistry> {
       // 3. Create plan
       this.#logger.info('[Run] Phase 3: Creating execution plan...')
 
-      const plan = this.#taskPlanner.createPlan(state.currentGoal, decomposition.tasks)
+      const plan = createPlan(state.currentGoal, decomposition.tasks, this.#logger)
 
       this.#logger.info(`[Run] ✅ Plan created: ${plan.executionOrder.length} phase(s)`)
       this.#logger.info(`[Run] Estimated time: ${plan.estimatedTime}min`)
@@ -305,17 +300,17 @@ export class AutonomousAgent<TTools extends ToolRegistry = CliToolRegistry> {
    */
   async runContinuous(): Promise<void> {
     if (!this.#initialized) {
-      throw new AgentStatusError('Agent not initialized')
+      throw new Error('Agent not initialized')
     }
 
     const state = await this.#stateManager.getState()
 
     if (!state) {
-      throw new AgentStatusError('State is null')
+      throw new Error('State is null')
     }
 
     if (state.currentMode !== 'idle') {
-      throw new AgentStatusError(`Cannot start continuous mode while agent is ${state.currentMode}`)
+      throw new Error(`Cannot start continuous mode while agent is ${state.currentMode}`)
     }
 
     this.#logger.info('')
@@ -327,7 +322,12 @@ export class AutonomousAgent<TTools extends ToolRegistry = CliToolRegistry> {
     })
 
     // Create and start continuous loop
-    this.#improvementLoop = createContinuousImprovementLoop(this.#context, this.#stateManager, (task) => this.#executeTask(task))
+    this.#improvementLoop = createContinuousImprovementLoop(
+      this.#context,
+      this.#stateManager,
+      (task) => this.#executeTask(task),
+      this.#config.continuousImprovement,
+    )
 
     try {
       await this.#improvementLoop.start()
@@ -347,9 +347,7 @@ export class AutonomousAgent<TTools extends ToolRegistry = CliToolRegistry> {
 
     // The continuous run owns its final state update.
     const continuous = this.#improvementLoop?.isRunning()
-    if (continuous) {
-      await this.#improvementLoop?.stop()
-    }
+    if (continuous) this.#improvementLoop?.stop()
 
     // Cancel executing tasks
     this.#taskExecutor.cancelAll()
@@ -441,10 +439,7 @@ export class AutonomousAgent<TTools extends ToolRegistry = CliToolRegistry> {
     this.#logger.info(`[Run] → ${task.title}`)
 
     try {
-      // Get current state
-      const state = await this.#stateManager.getState()
-
-      if (!state) {
+      if (!this.#stateManager.getState()) {
         this.#logger.error('[Run]', new Error('State is null'))
         return false
       }
@@ -457,16 +452,15 @@ export class AutonomousAgent<TTools extends ToolRegistry = CliToolRegistry> {
 
         if (!decision.approved) {
           this.#logger.info(`[Run] ⏭️  Task skipped (not approved): ${decision.reason || 'No reason provided'}`)
-          await this.#stateManager.updateTask(task.id, { status: 'blocked' })
-          await this.#stateManager.moveTask(task.id, 'queue', 'blocked')
+          await this.#stateManager.setTaskStatus(task.id, 'blocked')
           return false
         }
       }
 
-      await this.#stateManager.updateTask(task.id, { status: 'in-progress' })
+      await this.#stateManager.setTaskStatus(task.id, 'in-progress')
       // Execute task
       const taskStartTime = Date.now()
-      const result = await this.#taskExecutor.execute(task, state)
+      const result = await this.#taskExecutor.execute(task)
       const actualTime = (Date.now() - taskStartTime) / 60000 // Convert to minutes
 
       if (result.success) {
@@ -493,8 +487,7 @@ export class AutonomousAgent<TTools extends ToolRegistry = CliToolRegistry> {
         }
 
         // Move task from queue to completed
-        await this.#stateManager.updateTask(task.id, { status: 'completed' })
-        await this.#stateManager.moveTask(task.id, 'queue', 'completed')
+        await this.#stateManager.setTaskStatus(task.id, 'completed')
 
         // Add to history
         await this.#taskHistory.add({
@@ -513,8 +506,7 @@ export class AutonomousAgent<TTools extends ToolRegistry = CliToolRegistry> {
         this.#logger.error('[Run]', new Error(`Task failed: ${errorMsg}`))
 
         // Move task from queue to failed
-        await this.#stateManager.updateTask(task.id, { status: 'failed' })
-        await this.#stateManager.moveTask(task.id, 'queue', 'failed')
+        await this.#stateManager.setTaskStatus(task.id, 'failed')
 
         return false
       }
@@ -523,19 +515,11 @@ export class AutonomousAgent<TTools extends ToolRegistry = CliToolRegistry> {
 
       // Move task from queue to failed
       if (this.#stateManager.getState()?.taskQueue.some((queued) => queued.id === task.id)) {
-        await this.#stateManager.updateTask(task.id, { status: 'failed' })
-        await this.#stateManager.moveTask(task.id, 'queue', 'failed')
+        await this.#stateManager.setTaskStatus(task.id, 'failed')
       }
 
       return false
     }
-  }
-
-  /**
-   * Generate unique session ID
-   */
-  private generateSessionId(): string {
-    return `agent-${ulid()}`
   }
 
   /**

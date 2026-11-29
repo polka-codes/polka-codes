@@ -1,24 +1,20 @@
-export const TOOL_USAGE_INSTRUCTION =
-  'Before each tool call, state the immediate action in one short line without filler, first person, apologies, hedging, or promises.'
-
-export function AGENTS_INSTRUCTION(loadRules?: Record<string, boolean>): string {
-  // Merge with defaults to ensure consistent behavior
-  const defaultLoadRules = {
-    'AGENTS.md': true,
-    'CLAUDE.md': true,
-  }
-  const mergedRules = { ...defaultLoadRules, ...loadRules }
-
-  const enabledFiles = Object.entries(mergedRules)
+export function getRuleFiles(loadRules?: Record<string, boolean>): string[] {
+  return Object.entries({ 'AGENTS.md': true, 'CLAUDE.md': true, ...loadRules })
     .filter(([, enabled]) => enabled)
     .map(([fileName]) => fileName)
+}
 
+export function formatPromptSection(tag: string, content: string): string {
+  return `<${tag}>\n${content}${content.endsWith('\n') ? '' : '\n'}</${tag}>`
+}
+
+export const PROJECT_INSTRUCTIONS = 'Follow the supplied <project_instructions> and <rules> sections for repository conventions.'
+
+export function getProjectInstructions(loadRules?: Record<string, boolean>): string {
+  const enabledFiles = getRuleFiles(loadRules)
   if (enabledFiles.length === 0) {
-    return ''
+    return PROJECT_INSTRUCTIONS
   }
 
-  return `## Project Instructions
-
-When working in a subdirectory, check the nearest ${enabledFiles.join(' or ')} file in that directory or its parents and follow it.
-`
+  return `${PROJECT_INSTRUCTIONS} For affected subdirectories, check for applicable ${enabledFiles.join(', ')} files between the repository root and those paths. Reuse the root instructions already supplied and apply more specific instructions in their scope.`
 }

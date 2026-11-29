@@ -60,6 +60,12 @@ describe('listFiles', () => {
     expect(files).toMatchSnapshot()
   })
 
+  it('does not report truncation when the count exactly matches the limit', async () => {
+    const [files, truncated] = await listFiles(testDir, false, 3, testDir)
+    expect(files).toEqual(['.gitignore', 'file1.txt', 'file2.txt'])
+    expect(truncated).toBe(false)
+  })
+
   it('should handle empty directory', async () => {
     const emptyDir = join(testDir, 'empty')
     await fs.mkdir(emptyDir)

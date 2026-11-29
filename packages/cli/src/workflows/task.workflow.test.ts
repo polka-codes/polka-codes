@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { type AgentToolRegistry, createContext, type FullToolInfo } from '@polka-codes/core'
 import { z } from 'zod'
+import { formatModelRequest } from '../test/workflow-fixtures'
 import { taskWorkflow } from './task.workflow'
 
 describe('taskWorkflow tool permissions', () => {
@@ -38,7 +39,13 @@ describe('taskWorkflow tool permissions', () => {
     })
 
     const result = await taskWorkflow(
-      { task: 'Inspect the project.', readonly, interactive: false, additionalTools: { mcpTools } },
+      {
+        task: 'Inspect the project.',
+        readonly,
+        interactive: false,
+        additionalTools: { mcpTools },
+        config: { loadRules: { 'AGENTS.md': false, 'CLAUDE.md': false }, rules: 'Use bun.' },
+      },
       context,
     )
 
@@ -53,4 +60,32 @@ describe('taskWorkflow tool permissions', () => {
     }
     expect(dispatched).toEqual(readonly ? [] : externalNames)
   })
+})
+
+test.each([false, true])('builds the task request with readonly and JSON mode set to %s', async (readonly) => {
+  const context = createContext<AgentToolRegistry>({
+    taskEvent: async () => {},
+    invokeTool: async () => {
+      throw new Error('Unexpected tool call')
+    },
+    generateText: async (input) => {
+      expect(formatModelRequest(input)).toMatchSnapshot()
+      return {
+        requestMessages: input.messages,
+        responseMessages: [{ role: 'assistant', content: readonly ? '["src/index.ts"]' : 'Done.' }],
+      }
+    },
+  })
+  const result = await taskWorkflow(
+    {
+      task: 'List the entry points.',
+      readonly,
+      jsonMode: readonly,
+      interactive: false,
+      additionalTools: {},
+      config: { loadRules: { 'AGENTS.md': false, 'CLAUDE.md': false }, rules: 'Inspect packages before root scripts.' },
+    },
+    context,
+  )
+  expect(result.type).toBe('Exit')
 })

@@ -212,40 +212,17 @@ export class Runner {
     for (const request of message.requests) {
       const fn = async () => {
         try {
-          console.log(`Executing tool: ${request.tool} with params:`, request.params)
+          console.log(`Executing tool: ${request.tool}`)
 
           // onBeforeInvokeTool handler override for coder agent
           if (request.params.overridenAgent === 'coder' && this.provider.executeCommand) {
-            const format = typeof request.params.format === 'string' ? request.params.format : undefined
-            const check = typeof request.params.check === 'string' ? request.params.check : undefined
-            const test = typeof request.params.test === 'string' ? request.params.test : undefined
-            if (format) {
-              try {
-                // it is ok if format failed
-                // check should provide a better error message
-                await this.provider.executeCommand(format, false)
-              } catch (error) {
-                console.warn(`Failed to format code using command: ${format}`, error)
-              }
-            }
-            if (check) {
-              try {
-                const { exitCode, stdout, stderr } = await this.provider.executeCommand(check, false)
-                if (exitCode !== 0) {
-                  return responsePrompts.commandResult(check, exitCode, stdout, stderr)
-                }
-              } catch (error) {
-                console.warn(`Failed to check code using command: ${check}`, error)
-              }
-            }
-            if (test) {
-              try {
-                const { exitCode, stdout, stderr } = await this.provider.executeCommand(test, false)
-                if (exitCode !== 0) {
-                  return responsePrompts.commandResult(test, exitCode, stdout, stderr)
-                }
-              } catch (error) {
-                console.warn(`Failed to test code using command: ${test}`, error)
+            for (const phase of ['format', 'check', 'test'] as const) {
+              const command = request.params[phase]
+              if (typeof command !== 'string' || !command) continue
+              const { exitCode, stdout, stderr } = await this.provider.executeCommand(command, false)
+              // A format command can return nonzero after applying changes.
+              if (phase !== 'format' && exitCode !== 0) {
+                return responsePrompts.commandResult(command, exitCode, stdout, stderr)
               }
             }
             return {
@@ -278,13 +255,7 @@ export class Runner {
 
       const respMsg = await fn()
 
-      if (typeof respMsg === 'string') {
-        responses.push({
-          index: request.index,
-          tool: request.tool,
-          response: respMsg,
-        })
-      } else if (Array.isArray(respMsg)) {
+      if (typeof respMsg === 'string' || Array.isArray(respMsg)) {
         responses.push({
           index: request.index,
           tool: request.tool,

@@ -20,7 +20,7 @@ function takeOutput(text: string, maxBytes: number, fromEnd: boolean): string {
 }
 
 export function boundRunnerOutput(text: string): { text: string; truncated: boolean } {
-  if (Buffer.byteLength(JSON.stringify(text)) <= RUNNER_OUTPUT_MAX_JSON_BYTES) {
+  if (text.length + 2 <= RUNNER_OUTPUT_MAX_JSON_BYTES && Buffer.byteLength(JSON.stringify(text)) <= RUNNER_OUTPUT_MAX_JSON_BYTES) {
     return { text, truncated: false }
   }
 

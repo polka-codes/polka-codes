@@ -18,7 +18,7 @@ import { createLogger } from '../logger'
 import { runWorkflow } from '../runWorkflow'
 import { getBaseWorkflowOptions } from '../utils/command'
 import { initWorkflow } from '../workflows/init.workflow'
-import { initInteractiveWorkflow } from '../workflows/init-interactive.workflow'
+import { initScriptWorkflow } from '../workflows/init-script.workflow'
 
 /**
  * Create a new Agent Skill template
@@ -332,15 +332,12 @@ export const initCommand = new Command('init')
           const isGlobal = options.global ?? false
           const configPath = isGlobal ? globalConfigPath : localConfigFileName
 
-          // Run interactive workflow
           await runWorkflow(
-            initInteractiveWorkflow,
+            initScriptWorkflow,
             {
               configPath,
               scriptName: name,
               scriptInstructions,
-              generateScript: true,
-              skipConfirmation: !interactive,
             },
             {
               commandName: 'init',

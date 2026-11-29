@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test'
 import { execSync } from 'node:child_process'
 import { UserCancelledError } from '../errors'
-import { createAgentModelRound, createWorkflowTestContext } from '../test/workflow-fixtures'
+import { createAgentModelRound, createWorkflowTestContext, formatModelRequest } from '../test/workflow-fixtures'
 import { commitWorkflow } from './commit.workflow'
 
 // Check if git is available synchronously
@@ -50,7 +50,7 @@ describe.skipIf(!gitAvailable)('commitWorkflow', () => {
       ]),
     )
 
-    const result = await commitWorkflow({ ...defaultInput }, context)
+    const result = await commitWorkflow({ ...defaultInput, context: 'This helper is shared by the format and check commands.' }, context)
 
     expect(result).toBe('feat: add newFunc')
     expect(tools.printChangeFile).toHaveBeenCalled()
@@ -63,6 +63,7 @@ describe.skipIf(!gitAvailable)('commitWorkflow', () => {
       args: ['diff', '--staged'],
     })
     expect(tools.generateText).toHaveBeenCalled()
+    expect(formatModelRequest(tools.generateText.mock.calls[0][0])).toMatchSnapshot()
     expect(logger.info).toHaveBeenCalledWith('\nCommit message:\nfeat: add newFunc')
     expect(tools.createCommit).toHaveBeenCalledWith({
       message: 'feat: add newFunc',
@@ -214,5 +215,16 @@ describe.skipIf(!gitAvailable)('commitWorkflow', () => {
 
     await expect(commitWorkflow({ ...defaultInput }, context)).rejects.toThrow('Failed to generate commit message: provider unavailable')
     expect(tools.createCommit).not.toHaveBeenCalled()
+  })
+
+  test('stops before message generation when the staged diff fails', async () => {
+    const { context, tools } = createWorkflowTestContext()
+    tools.printChangeFile.mockResolvedValue({ stagedFiles: [{ path: 'src/file.ts', status: 'M' }], unstagedFiles: [] })
+    tools.executeCommand
+      .mockResolvedValueOnce({ exitCode: 0, stdout: 'M\0src/file.ts\0', stderr: '' })
+      .mockResolvedValueOnce({ exitCode: 128, stdout: '', stderr: 'index is unreadable' })
+
+    await expect(commitWorkflow(defaultInput, context)).rejects.toThrow('Could not read the staged diff: index is unreadable')
+    expect(tools.generateText).not.toHaveBeenCalled()
   })
 })

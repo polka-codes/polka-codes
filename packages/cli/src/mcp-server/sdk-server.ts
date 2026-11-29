@@ -13,7 +13,12 @@ import type { DefaultProviderConfig, McpServerTool, McpServerToolContext } from 
  * @param defaultProvider - Optional default provider configuration
  * @returns Configured MCP server instance
  */
-export function createPolkaCodesMcpServer(tools: McpServerTool[], logger?: Logger, defaultProvider?: DefaultProviderConfig): McpServer {
+export function createPolkaCodesMcpServer(
+  tools: McpServerTool[],
+  logger?: Logger,
+  defaultProvider?: DefaultProviderConfig,
+  configPaths?: string[],
+): McpServer {
   // Create server instance with SDK
   const server = new McpServer(
     {
@@ -39,65 +44,25 @@ export function createPolkaCodesMcpServer(tools: McpServerTool[], logger?: Logge
   }
 
   const context: McpServerToolContext = {
-    logger: defaultLogger,
+    logger: logger ?? defaultLogger,
     defaultProvider,
-  }
-  if (logger) {
-    context.logger = logger
+    configPaths,
   }
 
   // Register polka-codes tools
   for (const tool of tools) {
-    try {
-      server.registerTool(
-        tool.name,
-        {
-          description: tool.description,
-          inputSchema: tool.inputSchema,
-        },
-        async (args: unknown) => {
-          try {
-            // Call polka-codes tool handler with context
-            const result = await tool.handler(args as Record<string, unknown>, context)
-
-            // Return result in MCP format
-            return {
-              content: [
-                {
-                  type: 'text' as const,
-                  text: typeof result === 'string' ? result : (JSON.stringify(result, null, 2) ?? ''),
-                },
-              ],
-            }
-          } catch (error) {
-            // Log detailed error locally
-            if (logger) {
-              logger.error(`Tool '${tool.name}' execution failed: ${error instanceof Error ? error.stack : String(error)}`)
-            }
-
-            // Return tool error result (not JSON-RPC error)
-            return {
-              content: [
-                {
-                  type: 'text' as const,
-                  text: error instanceof Error ? error.message : String(error),
-                },
-              ],
-              isError: true,
-            }
-          }
-        },
-      )
-
-      if (logger) {
-        logger.debug(`Registered MCP tool: ${tool.name}`)
+    server.registerTool(tool.name, { description: tool.description, inputSchema: tool.inputSchema }, async (args: unknown) => {
+      try {
+        const result = await tool.handler(args as Record<string, unknown>, context)
+        const text = typeof result === 'string' ? result : (JSON.stringify(result, null, 2) ?? '')
+        return { content: [{ type: 'text' as const, text }] }
+      } catch (error) {
+        const text = error instanceof Error ? error.message : String(error)
+        logger?.debug(`Tool '${tool.name}' failed:`, error)
+        return { content: [{ type: 'text' as const, text }], isError: true }
       }
-    } catch (error) {
-      if (logger) {
-        logger.error(`Failed to register tool '${tool.name}': ${error instanceof Error ? error.message : String(error)}`)
-      }
-      throw error
-    }
+    })
+    logger?.debug(`Registered MCP tool: ${tool.name}`)
   }
 
   return server

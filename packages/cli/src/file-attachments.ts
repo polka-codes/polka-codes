@@ -1,99 +1,41 @@
-import type { JsonFilePart, JsonImagePart, JsonUserContent } from '@polka-codes/core'
+import { isUtf8 } from 'node:buffer'
+import { readFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
+import type { JsonUserModelMessage, JsonFilePart as ModelFilePart, JsonImagePart as ModelImagePart } from '@polka-codes/core'
+import { lookup } from 'mime-types'
 
-// Re-export for convenience
-export type { JsonFilePart, JsonImagePart }
-
-/**
- * Attach files to user message content for AI workflows
- *
- * @param content - The existing user content (string or array)
- * @param files - Optional array of files and images to attach
- * @returns The content array with files attached
- *
- * @example
- * ```ts
- * const content: JsonUserContent = 'Review these files'
- * const files = [
- *   { type: 'file', mediaType: 'text/plain', filename: 'test.ts', data: { type: 'base64', value: '...' } },
- *   { type: 'image', mediaType: 'image/png', image: { type: 'base64', value: '...' } }
- * ]
- * const withFiles = attachFilesToContent(content, files)
- * ```
- */
-export function attachFilesToContent(content: JsonUserContent, files?: (JsonFilePart | JsonImagePart)[]): JsonUserContent {
-  if (!files || files.length === 0) {
-    return content
-  }
-
-  // Convert string content to array
-  const baseContent: Array<JsonFilePart | JsonImagePart | { type: 'text'; text: string }> =
-    typeof content === 'string' ? [{ type: 'text', text: content }] : content
-
-  // Combine existing content with new files
-  return [...baseContent, ...files]
+export type JsonImagePart = {
+  type: 'image'
+  mediaType: string
+  image: string // base64 encoded
 }
 
-/**
- * Create a user message with optional file attachments
- *
- * @param text - The text message content
- * @param files - Optional array of files and images to attach
- * @returns A complete user message with content array
- *
- * @example
- * ```ts
- * const message = createUserMessageWithFiles('Review this code', [
- *   { type: 'file', mediaType: 'text/plain', filename: 'code.ts', data: '...' }
- * ])
- * ```
- */
-export function createUserMessageWithFiles(
-  text: string,
-  files?: (JsonFilePart | JsonImagePart)[],
-): { role: 'user'; content: JsonUserContent } {
-  const content: JsonUserContent = [{ type: 'text', text }]
-  return {
-    role: 'user',
-    content: attachFilesToContent(content, files),
-  }
+export type JsonFilePart = {
+  type: 'file'
+  mediaType: string
+  filename: string
+  data: string // base64 encoded
 }
 
-/**
- * Filter files by media type
- */
-export function filterFilesByMediaType(
-  files: (JsonFilePart | JsonImagePart)[],
-  mediaType: string | RegExp,
-): (JsonFilePart | JsonImagePart)[] {
-  const regex = typeof mediaType === 'string' ? new RegExp(`^${mediaType}`) : mediaType
-  return files.filter((file) => file.mediaType !== undefined && regex.test(file.mediaType))
+export async function readFileAttachments(files: string[] = [], directory = process.cwd()): Promise<(JsonFilePart | JsonImagePart)[]> {
+  return Promise.all(
+    files.map(async (filename) => {
+      const bytes = await readFile(resolve(directory, filename))
+      const mediaType = lookup(filename) || 'application/octet-stream'
+      const data = bytes.toString('base64')
+      if (mediaType.startsWith('image/')) return { type: 'image', mediaType, image: data }
+      // Common source files such as TypeScript and JSON are not classified as text by MIME lookup.
+      const text = mediaType !== 'application/pdf' && isUtf8(bytes) && !bytes.includes(0)
+      return { type: 'file', mediaType: text && !mediaType.startsWith('text/') ? 'text/plain' : mediaType, filename, data }
+    }),
+  )
 }
 
-/**
- * Get only image files from mixed file array
- */
-export function getImages(files: (JsonFilePart | JsonImagePart)[]): JsonImagePart[] {
-  return files.filter((file): file is JsonImagePart => file.type === 'image')
-}
-
-/**
- * Get only document files from mixed file array
- */
-export function getDocuments(files: (JsonFilePart | JsonImagePart)[]): JsonFilePart[] {
-  return files.filter((file): file is JsonFilePart => file.type === 'file')
-}
-
-/**
- * Count total files by type
- */
-export function countFilesByType(files: (JsonFilePart | JsonImagePart)[]): {
-  images: number
-  documents: number
-  total: number
-} {
-  return {
-    images: getImages(files).length,
-    documents: getDocuments(files).length,
-    total: files.length,
-  }
+export function createUserMessageWithFiles(text: string, files: readonly (JsonFilePart | JsonImagePart)[] = []): JsonUserModelMessage {
+  const attachments = files.map((file): ModelFilePart | ModelImagePart =>
+    file.type === 'file'
+      ? { type: 'file', mediaType: file.mediaType, filename: file.filename, data: { type: 'base64', value: file.data } }
+      : { type: 'image', mediaType: file.mediaType, image: { type: 'base64', value: file.image } },
+  )
+  return { role: 'user', content: [{ type: 'text', text }, ...attachments] }
 }

@@ -16,7 +16,7 @@ export const toolInfo = {
           .map((item) => (typeof item === 'string' ? item.trim() : item))
           .filter((item) => typeof item !== 'string' || item.length > 0)
       }, z.array(z.httpUrl()).min(1))
-      .describe('HTTP(S) URLs to fetch.'),
+      .describe('Array of HTTP(S) URLs to fetch. Each URL has its own result or error.'),
   }),
 } as const satisfies ToolInfo
 

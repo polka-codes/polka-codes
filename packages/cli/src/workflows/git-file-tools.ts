@@ -64,7 +64,7 @@ export function createGitReadFile(commit: string): FullToolInfo {
           },
           z.array(z.string().min(1)).min(1),
         )
-        .describe('Repository-relative paths. Use an array to preserve commas or surrounding whitespace; strings are comma-separated.'),
+        .describe('Array of repository-relative paths at the selected commit.'),
     }),
   } as const satisfies ToolInfo
 
@@ -305,7 +305,7 @@ export function createGitAwareDiff(commit: string): FullToolInfo {
   const toolInfo = {
     name: 'git_diff',
     description: `Show changes to one file introduced by git commit ${commit}.`,
-    parameters: gitDiff.parameters.pick({ file: true, contextLines: true, includeLineNumbers: true }),
+    parameters: gitDiff.parameters.pick({ file: true, originalPath: true, contextLines: true, includeLineNumbers: true }),
   } as const satisfies ToolInfo
 
   const handler: ToolHandler<typeof toolInfo, CommandProvider> = async (provider, args) => {
@@ -319,13 +319,13 @@ export function createGitAwareDiff(commit: string): FullToolInfo {
       }
     }
 
-    const { file, contextLines, includeLineNumbers } = toolInfo.parameters.parse(args)
+    const { file, originalPath, contextLines, includeLineNumbers } = toolInfo.parameters.parse(args)
 
     // SECURITY: Use quoteForShell to prevent command injection
     const quotedCommit = quoteForShell(commit)
 
-    const quotedFile = quoteForShell(`:(top,literal)${file}`)
-    const command = `git show --no-color --format= -U${contextLines} ${quotedCommit} -- ${quotedFile}`
+    const pathspecs = [file, ...(originalPath ? [originalPath] : [])].map((path) => quoteForShell(`:(top,literal)${path}`))
+    const command = `git show --no-color --format= -U${contextLines} ${quotedCommit} -- ${pathspecs.join(' ')}`
 
     try {
       const result = await provider.executeCommand(command, false)

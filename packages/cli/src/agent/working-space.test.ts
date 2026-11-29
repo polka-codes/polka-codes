@@ -64,7 +64,6 @@ describe('WorkingSpace', () => {
         executionOrder: [],
         estimatedTime: 10,
         risks: [],
-        dependencies: {},
       }
 
       await workingSpace.savePlan(plan)
@@ -83,7 +82,6 @@ describe('WorkingSpace', () => {
         executionOrder: [],
         estimatedTime: 5,
         risks: [],
-        dependencies: {},
       }
 
       await workingSpace.savePlan(plan)
@@ -111,7 +109,6 @@ describe('WorkingSpace', () => {
         executionOrder: [],
         estimatedTime: 5,
         risks: [],
-        dependencies: {},
       }
 
       await workingSpace.savePlan(plan)
@@ -129,7 +126,6 @@ describe('WorkingSpace', () => {
         executionOrder: [],
         estimatedTime: 45,
         risks: ['Risk 1: Something might go wrong', 'Risk 2: Another issue'],
-        dependencies: {},
       }
 
       await workingSpace.savePlan(plan)
@@ -371,7 +367,6 @@ describe('WorkingSpace', () => {
         executionOrder: [],
         estimatedTime: 5,
         risks: [],
-        dependencies: {},
       }
       await workingSpace.savePlan(plan)
 

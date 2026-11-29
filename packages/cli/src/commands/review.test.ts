@@ -52,9 +52,12 @@ test('review CLI distinguishes empty and invalid ranges and rejects malformed co
 })
 
 test('review stops iterating when applying feedback fails', async () => {
-  const review = spyOn(api, 'reviewCode').mockResolvedValue({
-    overview: 'One finding',
-    specificReviews: [{ file: 'counter.ts', lines: 'L2', review: 'Increment the counter.' }],
+  const review = spyOn(api, 'reviewCode').mockImplementation(async (options) => {
+    options?.onFollowUp?.({ base: 'original-base', pullRequestDescription: 'Fix the API contract.' })
+    return {
+      overview: 'One finding',
+      specificReviews: [{ file: 'counter.ts', lines: 'L2', review: 'Increment the counter.' }],
+    }
   })
   const apply = spyOn(api, 'code').mockResolvedValue({ success: false, reason: 'Could not update counter.ts', summaries: [] })
   const previousExitCode = process.exitCode
@@ -66,6 +69,32 @@ test('review stops iterating when applying feedback fails', async () => {
     expect(process.exitCode).toBe(1)
   } finally {
     process.exitCode = previousExitCode ?? 0
+    apply.mockRestore()
+    review.mockRestore()
+  }
+})
+
+test('review rechecks the worktree against the original PR base before applying another fix', async () => {
+  const finding = { overview: 'One finding', specificReviews: [{ file: 'deleted file.ts', lines: 'L2', review: 'Fix the caller.' }] }
+  const review = spyOn(api, 'reviewCode')
+    .mockImplementationOnce(async (options) => {
+      options?.onFollowUp?.({ base: 'original-base', pullRequestDescription: 'Fix the API contract.' })
+      return finding
+    })
+    .mockResolvedValueOnce({ overview: 'No actionable findings.', specificReviews: [] })
+  const apply = spyOn(api, 'code').mockResolvedValue({ success: true, summaries: ['Fixed.'] })
+  try {
+    await reviewCommand.parseAsync(['--pr', '17', '--loop', '2', 'deleted file.ts'], { from: 'user' })
+    expect(review.mock.calls[0][0]).toMatchObject({ pr: 17, files: ['deleted file.ts'] })
+    expect(review.mock.calls[1][0]).toMatchObject({
+      followUp: { base: 'original-base', pullRequestDescription: 'Fix the API contract.' },
+      files: ['deleted file.ts'],
+    })
+    expect(review.mock.calls[1][0]?.pr).toBeUndefined()
+    expect(apply).toHaveBeenCalledTimes(1)
+    expect(apply.mock.calls[0][0].interactive).toBe(false)
+  } finally {
+    reviewCommand.setOptionValue('pr', undefined)
     apply.mockRestore()
     review.mockRestore()
   }

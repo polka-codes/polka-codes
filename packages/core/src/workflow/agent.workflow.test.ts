@@ -142,6 +142,39 @@ test('should pass system prompts separately from ordinary model messages', async
   expect(result.messages[0]).toEqual({ role: 'system', content: 'Use the dedicated system channel.' })
 })
 
+test('keeps split assistant text intact when parsing structured output', async () => {
+  const generateText = mock(async (input: AgentToolRegistry['generateText']['input']) =>
+    createModelRound(input, [
+      {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: '{"answer":"first' },
+          { type: 'reasoning', text: 'Model reasoning' },
+          { type: 'text', text: ' half"}' },
+        ],
+      },
+    ]),
+  )
+  const result = await agentWorkflow(
+    {
+      systemPrompt: 'Answer the question.',
+      userMessage: [{ role: 'user', content: 'What is the value?' }],
+      tools: [],
+      ...structuredOutput(z.object({ answer: z.string() })),
+    },
+    createContext<AgentToolRegistry>({
+      generateText,
+      invokeTool: async () => {
+        throw new Error('Unexpected tool call')
+      },
+      taskEvent: async () => {},
+    }),
+  )
+
+  expect(result).toMatchObject({ type: 'Exit', object: { answer: 'first half' } })
+  expect(generateText).toHaveBeenCalledTimes(1)
+})
+
 test('uses tool input defaults before repairing structured output without tools', async () => {
   const parameters = z.object({ path: z.string(), limit: z.number().default(2) })
   const handler = mock(async (_provider: unknown, input: unknown): Promise<ToolResponse> => {

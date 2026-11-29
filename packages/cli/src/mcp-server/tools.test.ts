@@ -1,4 +1,9 @@
 import { describe, expect, test } from 'bun:test'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import { createPolkaCodesMcpServer } from './sdk-server'
 import { createPolkaCodesServerTools } from './tools'
 
 const logger = {
@@ -19,6 +24,39 @@ function getTool(name: string) {
 }
 
 describe('MCP tool contracts', () => {
+  test('uses server config paths and reports an explicit config error over MCP', async () => {
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    const client = new Client({ name: 'config-fixture', version: '1' })
+    const missing = join(tmpdir(), 'polka-mcp-config-missing', 'required.yml')
+    const server = createPolkaCodesMcpServer(tools, logger, undefined, [missing])
+    await server.connect(serverTransport)
+    await client.connect(clientTransport)
+    try {
+      const result = await client.callTool({ name: 'plan', arguments: { task: 'Plan a small documentation fix' } })
+      expect(result.isError).toBe(true)
+      expect(result.content).toEqual([{ type: 'text', text: expect.stringContaining(missing) }])
+    } finally {
+      await client.close()
+      await server.close()
+    }
+  })
+
+  test('exposes tool descriptions and input schemas over MCP', async () => {
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    const client = new Client({ name: 'prompt-fixture', version: '1' })
+    const server = createPolkaCodesMcpServer(tools, logger)
+    await server.connect(serverTransport)
+    await client.connect(clientTransport)
+    try {
+      const result = await client.listTools()
+      expect(result.tools).toHaveLength(tools.length)
+      expect(JSON.stringify(result.tools, null, 2)).toMatchSnapshot()
+    } finally {
+      await client.close()
+      await server.close()
+    }
+  })
+
   test('keeps argument documentation out of tool descriptions', () => {
     for (const tool of tools) {
       expect(tool.description.length).toBeGreaterThan(0)

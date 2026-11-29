@@ -2,7 +2,7 @@
 import { spawnSync } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { APICallError, type LanguageModelV4, type SharedV4ProviderOptions } from '@ai-sdk/provider'
-import { confirm as inquirerConfirm, select as inquirerSelect } from '@inquirer/prompts'
+import { select as inquirerSelect } from '@inquirer/prompts'
 import { spawnCommand } from '@polka-codes/cli-shared'
 import type {
   AgentToolRegistry,
@@ -47,7 +47,6 @@ import {
   writeToFile as writeToFileTool,
 } from '@polka-codes/core'
 import { streamText, type ToolSet } from 'ai'
-import { z } from 'zod'
 import {
   createProviderErrorFromStatus,
   MaxRetriesExceededError,
@@ -56,7 +55,6 @@ import {
   QuotaExceededError,
   UserCancelledError,
 } from './errors'
-import { McpError } from './mcp/errors'
 import type { McpManager } from './mcp/manager'
 import { createSkillContext } from './skillIntegration'
 
@@ -80,7 +78,7 @@ import {
   updateTodoItem as updateTodoItemTool,
 } from './tools'
 import { applyCacheControl } from './utils/cacheControl'
-import { getUserInput } from './utils/userInput'
+import { getConfirmation, getUserInput } from './utils/userInput'
 import type { CliToolRegistry } from './workflow-tools'
 import { getLocalChanges } from './workflows/workflow.utils'
 
@@ -155,9 +153,11 @@ export function prepareGenerateTextRequest(input: Pick<GenerateTextInput, 'messa
 }
 
 async function createPullRequest(input: { title: string; description: string }, _context: ToolCallContext) {
-  spawnSync('gh', ['pr', 'create', '--title', input.title, '--body', input.description], {
+  const result = spawnSync('gh', ['pr', 'create', '--title', input.title, '--body', input.description], {
     stdio: 'inherit',
   })
+  if (result.error) throw result.error
+  if (result.status !== 0) throw new Error(`gh pr create failed (${result.signal ?? `exit code ${result.status}`}).`)
   return { title: input.title, description: input.description }
 }
 
@@ -165,9 +165,8 @@ async function createCommit(input: { message: string }, _context: ToolCallContex
   const result = spawnSync('git', ['commit', '-m', input.message], {
     stdio: 'inherit',
   })
-  if (result.status !== 0) {
-    throw new Error('Commit failed')
-  }
+  if (result.error) throw result.error
+  if (result.status !== 0) throw new Error(`git commit failed (${result.signal ?? `exit code ${result.status}`}).`)
   return { message: input.message }
 }
 
@@ -192,15 +191,13 @@ async function printChangeFile(_input: unknown, context: ToolCallContext) {
   return { stagedFiles, unstagedFiles }
 }
 
-async function confirm(input: { message: string }, context: ToolCallContext) {
+async function confirm(input: CliToolRegistry['confirm']['input'], context: ToolCallContext) {
   if (context.yes) {
     return true
   }
 
-  // to allow ora to fully stop the spinner so inquirer can takeover the cli window
-  await new Promise((resolve) => setTimeout(resolve, 50))
   process.stderr.write('\u0007')
-  return await inquirerConfirm({ message: input.message })
+  return getConfirmation(input.message, { default: input.default, throwOnCancel: true })
 }
 
 async function input(input: { message: string; default: string }, context: ToolCallContext) {
@@ -208,8 +205,6 @@ async function input(input: { message: string; default: string }, context: ToolC
     return input.default ?? ''
   }
 
-  // to allow ora to fully stop the spinner so inquirer can takeover the cli window
-  await new Promise((resolve) => setTimeout(resolve, 50))
   process.stderr.write('\u0007')
   const result = await getUserInput(input.message, {
     default: input.default,
@@ -226,8 +221,6 @@ async function select(input: { message: string; choices: { name: string; value: 
     return input.choices[0].value
   }
 
-  // to allow ora to fully stop the spinner so inquirer can takeover the cli window
-  await new Promise((resolve) => setTimeout(resolve, 50))
   process.stderr.write('\u0007')
   return await inquirerSelect({ message: input.message, choices: input.choices })
 }
@@ -461,7 +454,7 @@ async function invokeTool(input: AgentToolRegistry['invokeTool']['input'], conte
   const tool = toolHandlers.get(input.toolName)
   if (!tool) {
     if (context.parameters.mcpManager?.hasTool(input.toolName)) {
-      return invokeMcpTool(context.parameters.mcpManager, input.toolName, input.input)
+      return context.parameters.mcpManager.invokeTool(input.toolName, input.input, input.signal)
     }
     return {
       success: false,
@@ -481,20 +474,6 @@ async function invokeTool(input: AgentToolRegistry['invokeTool']['input'], conte
         type: 'error-text',
         value: error instanceof Error ? error.message : String(error),
       },
-    }
-  }
-}
-
-async function invokeMcpTool(manager: McpManager, toolName: string, input: unknown): Promise<ToolResponse> {
-  try {
-    const result = await manager.callTool(toolName, z.record(z.string(), z.unknown()).parse(input))
-    const value = typeof result === 'string' ? result : result == null ? '' : JSON.stringify(result, null, 2)
-    return { success: true, message: { type: 'text', value } }
-  } catch (error) {
-    if (error instanceof McpError) throw error
-    return {
-      success: false,
-      message: { type: 'error-text', value: `Error: ${error instanceof Error ? error.message : String(error)}` },
     }
   }
 }
@@ -704,7 +683,7 @@ export async function toolCall(toolCall: ToolCall<CliToolRegistry>, context: Too
 
   // Check MCP tools
   if (context.parameters.mcpManager?.hasTool(toolCall.tool as string)) {
-    return invokeMcpTool(context.parameters.mcpManager, toolCall.tool as string, toolCall.input)
+    return context.parameters.mcpManager.invokeTool(toolCall.tool as string, toolCall.input)
   }
 
   // Check toolHandlers Map (for core/registered tools)

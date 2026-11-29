@@ -142,6 +142,33 @@ describe('UsageMeter', () => {
   })
 
   describe('cost calculation', () => {
+    test.each([100, undefined])('charges for cached reads and writes with reported uncached tokens %s', async (noCache) => {
+      const meter = new UsageMeter({}, { maxCost: 0.001 })
+      const modelInfo = { inputPrice: 2, outputPrice: 0, cacheReadsPrice: 1, cacheWritesPrice: 3 }
+      const usage = createMockUsage(100, 0, 200)
+      usage.inputTokens.total += 300
+      usage.inputTokens.cacheWrite = 300
+
+      await meter.addUsage(
+        createMockModel('openai', 'test'),
+        { usage: { ...usage, inputTokens: { ...usage.inputTokens, noCache } } },
+        { modelInfo },
+      )
+
+      expect(meter.usage.cost).toBeCloseTo(0.0013, 8)
+      expect(meter.isLimitExceeded().cost).toBe(true)
+    })
+
+    test('charges DeepSeek responses without legacy cache-miss metadata', async () => {
+      const modelInfo = { inputPrice: 2, outputPrice: 0, cacheReadsPrice: 1, cacheWritesPrice: 0 }
+      await meter.addUsage(
+        createMockModel('deepseek', 'test'),
+        { usage: createMockUsage(100, 0, 200), providerMetadata: { deepseek: {} } },
+        { modelInfo },
+      )
+      expect(meter.usage.cost).toBeCloseTo(0.0004, 8)
+    })
+
     test('calculates cost for default provider', () => {
       const model = createMockModel('openai', 'gpt-4')
 

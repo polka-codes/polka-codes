@@ -15,11 +15,7 @@ const logger: Logger = {
   debug: () => {},
   warn: console.log,
   error: console.log,
-  info: (...args: unknown[]) => {
-    console.log(...args)
-    if (String(args[0]).startsWith('[Continuous] Plan execution complete:') || args[0] === '[Continuous] No tasks discovered')
-      void loop.stop()
-  },
+  info: console.log,
 }
 const context: CliWorkflowContext<Record<string, never>> = {
   ...createContext({}, undefined, logger),
@@ -27,15 +23,21 @@ const context: CliWorkflowContext<Record<string, never>> = {
   workingDir: process.cwd(),
   stateDir: '.polka/state',
 }
-const loop = createContinuousImprovementLoop(context, stateManager, async (task) => {
-  executions++
-  ids.push(task.id)
-  await writeFile('source.txt', 'fixed')
-  await stateManager.moveTask(task.id, 'queue', 'completed')
-  return true
-})
+const loop = createContinuousImprovementLoop(
+  context,
+  stateManager,
+  async (task) => {
+    executions++
+    ids.push(task.id)
+    await writeFile('source.txt', 'fixed')
+    await stateManager.setTaskStatus(task.id, 'completed')
+    return true
+  },
+  { ...DEFAULT_AGENT_CONFIG.continuousImprovement, maxCycles: 1 },
+)
 const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' })
 await loop.start()
+if (loop.isRunning()) throw new Error('Loop still marked active after reaching its cycle limit')
 if (executions !== 1) throw new Error(`Expected one task for the initial failure, received ${executions}`)
 await loop.start()
 if (executions !== 1) throw new Error('Completed uncommitted fix was re-enqueued')

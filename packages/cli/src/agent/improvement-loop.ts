@@ -1,219 +1,113 @@
+import { setTimeout } from 'node:timers/promises'
 import type { CliToolRegistry } from '../workflow-tools'
-import { createTaskPlanner, type TaskPlanner } from './planner'
+import { DEFAULT_AGENT_CONFIG } from './constants'
+import { createPlan } from './planner'
 import type { AgentStateManager } from './state-manager'
-import { createTaskDiscoveryEngine, type TaskDiscoveryEngine } from './task-discovery'
+import { createTaskDiscoveryEngine } from './task-discovery'
 import { TaskPrioritizer } from './task-prioritizer'
-import type { CliWorkflowContext, Plan, Task, ToolRegistry } from './types'
+import type { CliWorkflowContext, ContinuousImprovementConfig, Plan, Task, ToolRegistry } from './types'
 
-/**
- * Continuous improvement loop state
- */
-interface ContinuousImprovementLoopState {
-  discovery: TaskDiscoveryEngine
-  planner: TaskPlanner
-  prioritizer: TaskPrioritizer
-  running: boolean
-  iterationCount: number
-}
-
-/**
- * Continuous improvement loop
- *
- * Runs autonomously to:
- * 1. Discover issues in codebase
- * 2. Create execution plan
- * 3. Execute tasks
- * 4. Wait with exponential backoff
- * 5. Repeat until interrupted
- *
- * CRITICAL v2.1 fix: Does NOT exit when no tasks found
- */
 export interface ContinuousImprovementLoop {
   start(): Promise<void>
-  stop(): Promise<void>
-  getIterationCount(): number
+  stop(): void
   isRunning(): boolean
+}
+
+async function wait(delay: number, signal: AbortSignal): Promise<void> {
+  if (delay === 0 || signal.aborted) return
+  try {
+    await setTimeout(delay, undefined, { signal })
+  } catch (error) {
+    if (!(signal.aborted && error instanceof Error && error.name === 'AbortError')) throw error
+  }
 }
 
 export function createContinuousImprovementLoop<TTools extends ToolRegistry = CliToolRegistry>(
   context: CliWorkflowContext<TTools>,
   stateManager: AgentStateManager,
   executeTask: (task: Task) => Promise<boolean>,
+  config: ContinuousImprovementConfig = DEFAULT_AGENT_CONFIG.continuousImprovement,
 ): ContinuousImprovementLoop {
-  const state: ContinuousImprovementLoopState = {
-    discovery: createTaskDiscoveryEngine(context),
-    planner: createTaskPlanner(context),
-    prioritizer: new TaskPrioritizer(),
-    running: false,
-    iterationCount: 0,
-  }
+  const discovery = createTaskDiscoveryEngine(context)
+  const prioritizer = new TaskPrioritizer()
+  const { logger } = context
+  const { maxCycles, sleepTimeBetweenTasks, sleepTimeOnNoTasks } = config
+  const maxBackoff = Math.max(sleepTimeOnNoTasks, 900_000)
+  let controller: AbortController | undefined
 
-  /**
-   * Execute a plan phase by phase
-   */
-  async function executePlan(plan: Plan): Promise<void> {
-    context.logger.info(`[Continuous] Executing plan: ${plan.highLevelPlan}`)
-
+  async function executePlan(plan: Plan, signal: AbortSignal): Promise<void> {
+    logger.info(`[Continuous] Executing plan: ${plan.highLevelPlan}`)
+    await stateManager.updateState({ taskQueue: plan.tasks })
+    const tasks = new Map(plan.tasks.map((task) => [task.id, task]))
     let completedTasks = 0
+    let hasExecuted = false
 
-    // Add all tasks to the queue first
-    await stateManager.updateState({
-      taskQueue: plan.tasks,
-    })
-
-    // Execute each phase
-    for (let i = 0; i < plan.executionOrder.length; i++) {
-      const phase = plan.executionOrder[i]
-
-      context.logger.info(`[Continuous] Phase ${i + 1}/${plan.executionOrder.length} (${phase.length} task(s))`)
-
-      // Execute tasks in phase (could be parallel in future)
+    for (const phase of plan.executionOrder) {
       for (const taskId of phase) {
-        if (!state.running) {
-          context.logger.info('[Continuous] Stopping mid-phase')
-          return
-        }
-
-        const task = plan.tasks.find((t: Task) => t.id === taskId)
-        if (!task) {
-          context.logger.warn(`[Continuous] Task not found: ${taskId}`)
-          continue
-        }
-
-        const success = await executeTask(task)
-        state.prioritizer.recordExecution(task.id, success)
-        if (success) {
-          for (const file of task.files) state.prioritizer.recordFileChange(file)
+        const task = tasks.get(taskId)
+        if (!task) throw new Error(`Planned task is missing: ${taskId}`)
+        if (hasExecuted) await wait(sleepTimeBetweenTasks, signal)
+        if (signal.aborted) return
+        hasExecuted = true
+        if (await executeTask(task)) {
+          prioritizer.recordSuccess(task)
           completedTasks++
         }
       }
     }
 
-    context.logger.info(`[Continuous] Plan execution complete: ${completedTasks}/${plan.tasks.length} task(s) succeeded`)
+    logger.info(`[Continuous] Plan execution complete: ${completedTasks}/${plan.tasks.length} task(s) succeeded`)
   }
 
-  /**
-   * Single iteration of continuous improvement
-   */
-  async function iteration(): Promise<void> {
-    state.iterationCount++
-    context.logger.info(`[Continuous] Iteration #${state.iterationCount}`)
-
+  async function runCycle(signal: AbortSignal): Promise<boolean> {
     try {
-      // 1. Discover tasks
-      const tasks = await state.discovery.discover()
-
+      const tasks = await discovery.discover()
+      if (signal.aborted) return false
       if (tasks.length === 0) {
-        context.logger.info('[Continuous] No tasks discovered')
-
-        // CRITICAL v2.1: Don't exit, increase backoff and continue
-        state.discovery.increaseBackoff()
-        return
+        logger.info('[Continuous] No tasks discovered')
+        return false
       }
 
-      // Tasks found - reset backoff
-      state.discovery.resetBackoff()
-
-      context.logger.info(`[Continuous] Discovered ${tasks.length} task(s)`)
-
-      // 2. Prioritize tasks dynamically
-      const prioritizedTasks = state.prioritizer.prioritizeTasks(tasks, tasks)
-
-      context.logger.info(`[Continuous] Prioritized ${prioritizedTasks.length} task(s)`)
-
-      // Log high priority tasks
-      const highPriority = state.prioritizer.getCriticalTasks(prioritizedTasks)
-      if (highPriority.length > 0) {
-        context.logger.info(`[Continuous] Critical tasks: ${highPriority.map((t) => t.title).join(', ')}`)
-      }
-
-      // 3. Create plan
-      const plan = state.planner.createPlan('Continuous improvement', prioritizedTasks)
-
-      context.logger.info(`[Continuous] Plan created with ${plan.executionOrder.length} phase(s)`)
-
-      // 3. Execute plan
-      await executePlan(plan)
-
-      context.logger.info(`[Continuous] Iteration #${state.iterationCount} complete`)
+      const plan = createPlan('Continuous improvement', prioritizer.prioritizeTasks(tasks), logger)
+      await executePlan(plan, signal)
+      return true
     } catch (error) {
-      context.logger.error('[Continuous] Iteration failed', error as Error)
-
-      // Continue running even on error (with backoff)
-      state.discovery.increaseBackoff()
-    }
-  }
-
-  /**
-   * Wait between iterations with exponential backoff
-   */
-  async function waitBetweenIterations(): Promise<void> {
-    const seconds = state.discovery.getBackoffSeconds()
-
-    context.logger.info(`[Continuous] Waiting ${seconds}s before next iteration...`)
-
-    // Wait in 1-second increments to check for interrupts
-    for (let i = 0; i < seconds; i++) {
-      if (!state.running) {
-        context.logger.info('[Continuous] Wait interrupted')
-        return
-      }
-
-      await new Promise((resolve) => setTimeout(resolve, 1000))
+      logger.error('[Continuous] Iteration failed', error)
+      return false
     }
   }
 
   return {
-    /**
-     * Start continuous improvement loop
-     */
     async start(): Promise<void> {
-      if (state.running) {
-        throw new Error('Loop already running')
-      }
+      if (controller) throw new Error('Loop already running')
 
-      state.running = true
-      state.iterationCount = 0
+      controller = new AbortController()
+      const { signal } = controller
+      let idleDelay = sleepTimeOnNoTasks
+      try {
+        logger.info('[Continuous] Starting continuous improvement. Press Ctrl+C to stop.')
+        for (let cycle = 1; !signal.aborted; cycle++) {
+          logger.info(`[Continuous] Iteration #${cycle}`)
+          const foundTasks = await runCycle(signal)
+          if (signal.aborted || cycle === maxCycles) break
 
-      context.logger.info('[Continuous] Starting continuous improvement loop...')
-      context.logger.info('[Continuous] Press Ctrl+C to stop')
-
-      // Main loop
-      while (state.running) {
-        await iteration()
-
-        // Check if should stop
-        if (!state.running) {
-          break
+          const delay = foundTasks ? sleepTimeBetweenTasks : idleDelay
+          idleDelay = foundTasks ? sleepTimeOnNoTasks : Math.min(idleDelay * 2, maxBackoff)
+          if (delay > 0) logger.info(`[Continuous] Waiting ${delay / 1000}s before next iteration...`)
+          await wait(delay, signal)
         }
-
-        // Wait before next iteration (with exponential backoff)
-        await waitBetweenIterations()
+      } finally {
+        controller = undefined
+        logger.info('[Continuous] Loop stopped')
       }
-
-      context.logger.info('[Continuous] Loop stopped')
     },
 
-    /**
-     * Stop the loop
-     */
-    async stop(): Promise<void> {
-      context.logger.info('[Continuous] Stopping loop...')
-      state.running = false
+    stop(): void {
+      controller?.abort()
     },
 
-    /**
-     * Get iteration count
-     */
-    getIterationCount(): number {
-      return state.iterationCount
-    },
-
-    /**
-     * Check if currently running
-     */
     isRunning(): boolean {
-      return state.running
+      return controller !== undefined
     },
   }
 }

@@ -21,7 +21,7 @@ export type Scalars = {
   /** An ISO-8601 encoded date string. */
   Date: { input: unknown; output: unknown; }
   /** An ISO-8601 encoded UTC date string. */
-  DateTime: { input: unknown; output: unknown; }
+  DateTime: { input: string; output: string; }
   /** A Git object ID. */
   GitObjectID: { input: unknown; output: unknown; }
   /** A fully qualified reference name (e.g. `refs/heads/master`). */
@@ -32420,13 +32420,7 @@ export type FetchIssueQueryVariables = Exact<{
 }>;
 
 
-export type FetchIssueQuery = { repository: { issue: { number: number, title: string, body: string, createdAt: unknown, author:
-        | { login: string }
-        | { login: string }
-        | { login: string }
-        | { login: string }
-        | { login: string }
-       | null, comments: { totalCount: number, nodes: Array<{ body: string, createdAt: unknown, author:
+export type FetchIssueQuery = { repository: { issue: { number: number, title: string, body: string, comments: { totalCount: number, nodes: Array<{ body: string, createdAt: string, minimizedReason: string | null, author:
             | { login: string }
             | { login: string }
             | { login: string }
@@ -32441,39 +32435,27 @@ export type FetchPrQueryVariables = Exact<{
 }>;
 
 
-export type FetchPrQuery = { repository: { pullRequest: { number: number, title: string, body: string, createdAt: unknown, author:
-        | { login: string }
-        | { login: string }
-        | { login: string }
-        | { login: string }
-        | { login: string }
-       | null, comments: { totalCount: number, nodes: Array<{ body: string, createdAt: unknown, minimizedReason: string | null, author:
+export type FetchPrQuery = { repository: { pullRequest: { number: number, title: string, body: string, comments: { totalCount: number, nodes: Array<{ body: string, createdAt: string, minimizedReason: string | null, author:
             | { login: string }
             | { login: string }
             | { login: string }
             | { login: string }
             | { login: string }
-           | null } | null> | null }, reviews: { totalCount: number, nodes: Array<{ body: string, createdAt: unknown, author:
+           | null } | null> | null }, reviews: { totalCount: number, nodes: Array<{ body: string, createdAt: string, author:
             | { login: string }
             | { login: string }
             | { login: string }
             | { login: string }
             | { login: string }
-           | null, comments: { totalCount: number, nodes: Array<{ body: string, createdAt: unknown, diffHunk: string, minimizedReason: string | null, outdated: boolean, author:
+           | null, comments: { totalCount: number, nodes: Array<{ body: string, createdAt: string, diffHunk: string, path: string, minimizedReason: string | null, outdated: boolean, author:
                 | { login: string }
                 | { login: string }
                 | { login: string }
                 | { login: string }
                 | { login: string }
-               | null } | null> | null } } | null> | null } | null, reviewThreads: { totalCount: number, nodes: Array<{ isResolved: boolean, comments: { totalCount: number, nodes: Array<{ body: string, createdAt: unknown, diffHunk: string, minimizedReason: string | null, outdated: boolean, author:
-                | { login: string }
-                | { login: string }
-                | { login: string }
-                | { login: string }
-                | { login: string }
-               | null } | null> | null } } | null> | null } } | null } | null };
+               | null } | null> | null } } | null> | null } | null } | null } | null };
 
-export type ReviewCommentFieldsFragment = { body: string, createdAt: unknown, diffHunk: string, minimizedReason: string | null, outdated: boolean, author:
+export type ReviewCommentFieldsFragment = { body: string, createdAt: string, diffHunk: string, path: string, minimizedReason: string | null, outdated: boolean, author:
     | { login: string }
     | { login: string }
     | { login: string }

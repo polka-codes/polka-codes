@@ -49,9 +49,12 @@ jobs:
         run: echo "release_version=$(jq -r '.version' packages/core/package.json)" >> "$GITHUB_OUTPUT"
 
       - name: Validate release version
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.release_version }}
+          EXPECTED_VERSION: ${{ inputs.version }}
         run: |
-          if [ "${{ steps.version.outputs.release_version }}" != "${{ inputs.version }}" ]; then
-            echo "Release version mismatch: repo has ${{ steps.version.outputs.release_version }}, expected ${{ inputs.version }}."
+          if [ "$RELEASE_VERSION" != "$EXPECTED_VERSION" ]; then
+            echo "Release version mismatch: repo has $RELEASE_VERSION, expected $EXPECTED_VERSION."
             exit 1
           fi
 

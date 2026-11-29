@@ -4,10 +4,6 @@ query fetchIssue($owner: String!, $repo: String!, $issueNumber: Int!) {
       number
       title
       body
-      author {
-        login
-      }
-      createdAt
       comments(last: 100) {
         totalCount
         nodes {
@@ -16,6 +12,7 @@ query fetchIssue($owner: String!, $repo: String!, $issueNumber: Int!) {
           }
           body
           createdAt
+          minimizedReason
         }
       }
     }

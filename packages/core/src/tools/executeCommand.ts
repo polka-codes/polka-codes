@@ -5,7 +5,7 @@ import { createProviderError, preprocessBoolean } from './utils.js'
 
 export const toolInfo = {
   name: 'executeCommand',
-  description: 'Run a shell command in the project root and return its exit code and output. Use for builds, tests, and diagnostics.',
+  description: 'Run a shell command in the current working directory and return its exit code and output or output summary.',
 
   parameters: z.object({
     command: z.string().min(1).describe('Exact command to run for the current operating system.'),

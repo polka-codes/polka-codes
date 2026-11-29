@@ -4,10 +4,6 @@ query fetchPR($owner: String!, $repo: String!, $prNumber: Int!) {
       number
       title
       body
-      author {
-        login
-      }
-      createdAt
       comments(last: 100) {
         totalCount
         nodes {
@@ -35,18 +31,6 @@ query fetchPR($owner: String!, $repo: String!, $prNumber: Int!) {
           }
         }
       }
-      reviewThreads(last: 100) {
-        totalCount
-        nodes {
-          isResolved
-          comments(last: 100) {
-            totalCount
-            nodes {
-              ...ReviewCommentFields
-            }
-          }
-        }
-      }
     }
   }
 }
@@ -58,6 +42,7 @@ fragment ReviewCommentFields on PullRequestReviewComment {
   body
   createdAt
   diffHunk
+  path
   minimizedReason
   outdated
 }

@@ -1,17 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { formatReviewForConsole, getAgentWorkflowFailureMessage, parseGitDiffNumStat, specificReviewSchema } from './workflow.utils'
-
-describe('getAgentWorkflowFailureMessage', () => {
-  test('preserves agent error messages', () => {
-    expect(
-      getAgentWorkflowFailureMessage({
-        type: 'Error',
-        error: { message: 'provider unavailable' },
-        messages: [],
-      }),
-    ).toBe('provider unavailable')
-  })
-})
+import { formatReviewForConsole, parseGitDiffNumStat, specificReviewSchema } from './workflow.utils'
 
 describe('parseGitDiffNumStat', () => {
   test('parses standard changes', () => {
@@ -19,7 +7,7 @@ describe('parseGitDiffNumStat', () => {
     const result = parseGitDiffNumStat(output)
 
     // Verify the file was parsed with correct stats
-    expect(result).toEqual({
+    expect(Object.fromEntries(result)).toEqual({
       'path/to/file.ts': { insertions: 1, deletions: 2 },
     })
   })
@@ -29,7 +17,7 @@ describe('parseGitDiffNumStat', () => {
     const result = parseGitDiffNumStat(output)
 
     // Binary files are represented with 0 insertions/deletions
-    expect(result).toEqual({
+    expect(Object.fromEntries(result)).toEqual({
       'path/to/image.png': { insertions: 0, deletions: 0 },
     })
   })
@@ -39,7 +27,7 @@ describe('parseGitDiffNumStat', () => {
     const result = parseGitDiffNumStat(output)
 
     // NUL-delimited output uses literal paths.
-    expect(result).toEqual({
+    expect(Object.fromEntries(result)).toEqual({
       '"path/to/file with spaces.ts"': { insertions: 1, deletions: 1 },
     })
   })
@@ -49,7 +37,7 @@ describe('parseGitDiffNumStat', () => {
     const result = parseGitDiffNumStat(output)
 
     // Statistics belong to the destination path.
-    expect(result).toEqual({
+    expect(Object.fromEntries(result)).toEqual({
       new: { insertions: 0, deletions: 0 },
     })
   })
@@ -59,7 +47,7 @@ describe('parseGitDiffNumStat', () => {
     const result = parseGitDiffNumStat(output)
 
     // Paths with tabs should be reconstructed correctly
-    expect(result).toEqual({
+    expect(Object.fromEntries(result)).toEqual({
       'path/part1\tpath/part2.ts': { insertions: 1, deletions: 1 },
     })
   })

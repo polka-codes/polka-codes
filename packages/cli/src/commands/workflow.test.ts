@@ -1,16 +1,19 @@
 import { expect, test } from 'bun:test'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
 
 const cli = fileURLToPath(new URL('../index.ts', import.meta.url))
-const requestSchema = z.object({ messages: z.array(z.unknown()), tools: z.array(z.object({ function: z.object({ name: z.string() }) })) })
+const requestSchema = z.object({
+  messages: z.array(z.unknown()),
+  tools: z.array(z.object({ function: z.object({ name: z.string() }) })).default([]),
+})
 
 for (const scenario of [
   { name: 'missing file option', content: undefined, args: [], error: 'required option' },
-  { name: 'unreadable file', content: undefined, args: ['-f', 'workflow.yml'], error: 'Error reading file' },
+  { name: 'unreadable file', content: undefined, args: ['--file', 'workflow.yml'], error: 'Error reading file' },
   { name: 'malformed YAML', content: 'workflows: [', args: ['-f', 'workflow.yml'], error: 'Failed to parse workflow' },
   {
     name: 'invalid schema',
@@ -86,15 +89,15 @@ test('workflow CLI uses supported handlers, enforces step allow-lists, and rejec
     await writeFile(join(dir, 'input.txt'), 'unique-file-content')
     await writeFile(
       join(dir, '.polkacodes.yml'),
-      `defaultProvider: openai-compatible\ndefaultModel: test\nretryCount: 0\nproviders:\n  openai-compatible:\n    apiKey: test\n    baseUrl: http://127.0.0.1:${server.port}/v1\n`,
+      `defaultProvider: openai-compatible\ndefaultModel: test\nretryCount: 0\nproviders:\n  openai-compatible:\n    apiKey: fixture-provider-key\n    baseUrl: http://127.0.0.1:${server.port}/v1\n`,
     )
     const file = join(dir, 'workflow.yml')
     await writeFile(
       file,
       'workflows:\n  main:\n    task: Read and execute\n    steps:\n      - id: inspect\n        task: Read input.txt and run a command\n        tools: [readFile, executeCommand]\n',
     )
-    const run = async () => {
-      const child = Bun.spawn([process.execPath, cli, 'workflow', '-f', file, '--yes'], {
+    const run = async (args = ['workflow', '-f', file]) => {
+      const child = Bun.spawn([process.execPath, cli, '--yes', ...args], {
         cwd: dir,
         env: { ...process.env, HOME: dir },
         stdout: 'pipe',
@@ -110,6 +113,23 @@ test('workflow CLI uses supported handlers, enforces step allow-lists, and rejec
     expect(JSON.stringify(requests.at(-1)?.messages)).toContain('unique-file-content')
     expect(await Bun.file(join(dir, 'forbidden.txt')).exists()).toBe(false)
     expect(JSON.stringify(requests.at(-1)?.messages)).toContain('writeToFile')
+
+    await appendFile(
+      join(dir, '.polkacodes.yml'),
+      'scripts:\n  inspect:\n    workflow: workflow.yml\n    input:\n      goal: Configured inspection goal\n',
+    )
+    await writeFile(
+      file,
+      'workflows:\n  main:\n    task: Inspect the goal\n    inputs: [{id: goal}]\n    steps: [{id: inspect, task: Report the goal, tools: []}]\n',
+    )
+    expect((await run(['run', 'inspect'])).code).toBe(0)
+    expect(JSON.stringify(requests.at(-1)?.messages)).toContain('Configured inspection goal')
+    expect((await run(['run', 'inspect', '--', 'Replacement goal'])).code).toBe(0)
+    expect(JSON.stringify(requests.at(-1)?.messages)).toContain('Replacement goal')
+    expect((await run(['workflow', '--file', file, 'Explicit workflow goal'])).code).toBe(0)
+    expect(JSON.stringify(requests.at(-1)?.messages)).toContain('Explicit workflow goal')
+    expect(JSON.stringify(requests)).not.toContain('fixture-provider-key')
+
     const count = requests.length
     await writeFile(
       file,

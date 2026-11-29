@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { LoadedConfig } from '@polka-codes/cli-shared'
-import { createContext, type JsonResponseMessage, type StepFn, type WorkflowTools } from '@polka-codes/core'
-import { createAgentModelRound } from '../test/workflow-fixtures'
+import { type AgentToolRegistry, createContext, type JsonResponseMessage, type StepFn, type WorkflowTools } from '@polka-codes/core'
+import { createAgentModelRound, formatModelRequest } from '../test/workflow-fixtures'
 import type { CliToolRegistry } from '../workflow-tools'
 import { codeWorkflow } from './code.workflow'
 
@@ -145,6 +145,7 @@ describe('codeWorkflow', () => {
         interactive: false,
         skipFix: true,
         additionalInstructions: 'First edit must replace the scaffold.',
+        config: { loadRules: { 'AGENTS.md': false, 'CLAUDE.md': false } },
         additionalTools: {},
       },
       harness.context,
@@ -155,6 +156,7 @@ describe('codeWorkflow', () => {
     expect(firstInput.systemPrompt).toContain('First edit must replace the scaffold.')
     expect(firstInput.systemPrompt).toContain('Implement the provided task directly')
     expect(firstInput.systemPrompt).not.toContain('approved in Phase 1')
+    expect(formatModelRequest(harness.generateTextInputs[0] as AgentToolRegistry['generateText']['input'])).toMatchSnapshot()
   })
 
   test('direct mode returns explicit needs_context failures', async () => {
@@ -361,7 +363,7 @@ describe('codeWorkflow', () => {
 
   test('planned mode preserves configured rules in the planning context', async () => {
     const harness = createHarness([
-      jsonResponse({ plan: '1. Follow the configured rule.', files: [] }),
+      jsonResponse({ plan: '1. Update the existing helper. 2. Verify its empty-input behavior.', files: ['src/helper.ts'] }),
       jsonResponse({ summary: 'Implemented with configured context.', bailReason: null }),
     ])
     const config: LoadedConfig = {
@@ -374,7 +376,11 @@ describe('codeWorkflow', () => {
 
     const result = await codeWorkflow(
       {
-        task: 'Implement through the configured planned workflow.',
+        task: 'Update the helper and preserve the existing empty-input behavior.',
+        files: [
+          { type: 'file', mediaType: 'text/plain', filename: 'requirements.txt', data: 'UHJlc2VydmUgZW1wdHkgaW5wdXQu' },
+          { type: 'image', mediaType: 'image/png', image: 'iVBORw0KGgo=' },
+        ],
         interactive: false,
         skipFix: true,
         config,
@@ -385,5 +391,11 @@ describe('codeWorkflow', () => {
 
     expect(result).toEqual({ success: true, summaries: ['Implemented with configured context.'] })
     expect(textParts(harness.generateTextInputs[0]).join('\n')).toContain('<rules>\nKeep the planner-specific contract.\n</rules>')
+    expect(textParts(harness.generateTextInputs[1]).join('\n')).toContain(
+      'Update the helper and preserve the existing empty-input behavior.',
+    )
+    for (const request of harness.generateTextInputs) {
+      expect(formatModelRequest(request as AgentToolRegistry['generateText']['input'])).toMatchSnapshot()
+    }
   })
 })

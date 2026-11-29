@@ -27,6 +27,7 @@ import {
   type WorkflowTools,
 } from '@polka-codes/core'
 import { merge } from 'lodash-es'
+import type { ModelOverride } from './ApiProviderConfig'
 import {
   AuthenticationError,
   ConfigurationError,
@@ -35,10 +36,9 @@ import {
   ProviderError,
   QuotaExceededError,
   ToolExecutionError,
-  UsageLimitExceededError,
   UserCancelledError,
 } from './errors'
-import { AiProvider, getModel } from './getModel'
+import { getModel } from './getModel'
 import { getProviderOptions } from './getProviderOptions'
 import { McpError } from './mcp/errors'
 import { McpManager } from './mcp/manager'
@@ -79,11 +79,7 @@ type RunWorkflowOptions = {
   onUsageMeterCreated?: (meter: UsageMeter) => void
   onEvent?: WorkflowProgressCallback
   /** Optional provider/model override for this workflow execution */
-  providerOverride?: {
-    provider?: string
-    model?: string
-    parameters?: Record<string, unknown>
-  }
+  providerOverride?: ModelOverride
   errorResult?: 'structured' | 'exitReason'
 }
 
@@ -220,7 +216,7 @@ export async function runWorkflow<TInput, TOutput, TTools extends ToolRegistry>(
 
   let parsedOptions: Awaited<ReturnType<typeof parseOptions>>
   try {
-    parsedOptions = await parseOptions(context, { commandName })
+    parsedOptions = await parseOptions(context, { commandName, providerOverride })
   } catch (error) {
     await finishWorkflow(false)
     if (options.errorResult === 'exitReason') {
@@ -231,7 +227,7 @@ export async function runWorkflow<TInput, TOutput, TTools extends ToolRegistry>(
     }
     throw error
   }
-  const { providerConfig, config, verbose, maxMessageCount, budget } = parsedOptions
+  const { providerConfig, commandConfig, config, verbose, maxMessageCount, budget } = parsedOptions
   const yes = context.yes
 
   const additionalTools: BaseWorkflowInput['additionalTools'] = {}
@@ -255,13 +251,11 @@ export async function runWorkflow<TInput, TOutput, TTools extends ToolRegistry>(
     onWorkflowProgress: emitProgress,
   }
 
-  // Initialize pricing service (always enabled)
-  const pricingService = new PricingService(merge({}, prices, config.prices ?? {}))
-
-  const usage = new UsageMeter(merge({}, prices, config.prices ?? {}), {
+  const modelPrices = merge({}, prices, config.prices)
+  const usage = new UsageMeter(modelPrices, {
     maxMessages: maxMessageCount,
     maxCost: budget,
-    pricingService,
+    pricingService: new PricingService(modelPrices),
   })
 
   notifyUsageMeterCreated(options.onUsageMeterCreated, usage, logger)
@@ -285,45 +279,6 @@ export async function runWorkflow<TInput, TOutput, TTools extends ToolRegistry>(
       return toStructuredWorkflowFailure(error)
     }
     throw error
-  }
-
-  // Get command config once and reuse
-  let commandConfig = providerConfig.getConfigForCommand(commandName)
-
-  // Apply provider/model overrides if provided
-  if (providerOverride) {
-    const { provider: overrideProvider, model: overrideModel, parameters: overrideParameters } = providerOverride
-
-    if (commandConfig) {
-      // Create a merged config with overrides
-      // Validate provider is a valid AiProvider enum value
-      const validProvider =
-        overrideProvider && Object.values(AiProvider).includes(overrideProvider as AiProvider)
-          ? (overrideProvider as AiProvider)
-          : commandConfig.provider
-
-      // Warn if provider override was provided but invalid
-      if (overrideProvider && validProvider !== overrideProvider) {
-        logger.warn(
-          `Invalid provider override: "${overrideProvider}". Valid providers: ${Object.values(AiProvider).join(', ')}. Falling back to configured provider.`,
-        )
-      }
-
-      commandConfig = {
-        ...commandConfig,
-        provider: validProvider,
-        model: overrideModel || commandConfig.model,
-        parameters: overrideParameters ? { ...commandConfig.parameters, ...overrideParameters } : commandConfig.parameters,
-      }
-    } else if (overrideProvider) {
-      // No base config, but overrides provided - create config from overrides
-      // resolveModelConfig will handle validation
-      commandConfig = providerConfig.resolveModelConfig({
-        provider: overrideProvider,
-        model: overrideModel,
-        parameters: overrideParameters,
-      })
-    }
   }
 
   // All workflows currently require a provider, so validate config exists
@@ -491,31 +446,10 @@ export async function runWorkflow<TInput, TOutput, TTools extends ToolRegistry>(
     logger.info(usage.getUsageText())
     await finishWorkflow(successful)
     return output
-  } catch (e) {
-    const error = e as unknown
+  } catch (error) {
     const exitReason = toTerminalExitReason(error)
-
-    // Handle different error types with appropriate messaging
     if (error instanceof UserCancelledError) {
       logger.warn('Workflow cancelled by user.')
-    } else if (error instanceof UsageLimitExceededError) {
-      logger.error(`\n❌ Error: ${error.message}`)
-    } else if (error instanceof AuthenticationError) {
-      logger.error(`\n❌ Authentication Error: ${error.message}`)
-    } else if (error instanceof ModelAccessError) {
-      logger.error(`\n❌ Model Access Error: ${error.message}`)
-    } else if (error instanceof ProviderError) {
-      // Handle all other provider errors
-      logger.error(`\n❌ Provider Error: ${error.message}`)
-    } else if (error instanceof McpError) {
-      // Handle all MCP errors
-      logger.error(`\n❌ MCP Error: ${error.message}`)
-    } else if (error instanceof ToolExecutionError) {
-      logger.error(`\n❌ Tool Error: ${error.message}`)
-    } else {
-      // Generic error handling
-      const message = errorMessage(error)
-      logger.error(`\n❌ Error: ${message}`)
     }
     await taskEventCallback({
       kind: TaskEventKind.EndTask,

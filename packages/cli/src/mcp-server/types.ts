@@ -13,6 +13,7 @@ import type { ZodType } from 'zod'
 export type McpServerToolContext = {
   logger: Logger
   defaultProvider?: DefaultProviderConfig
+  configPaths?: string[]
 }
 
 /**
@@ -48,18 +49,6 @@ export interface McpServerResource {
   description?: string
   mimeType?: string
   handler: () => Promise<string>
-}
-
-/**
- * Provider and model override options for individual tool calls
- */
-export interface ProviderOverride {
-  /** Override the AI provider for this call (e.g., 'anthropic', 'deepseek', 'openai') */
-  provider?: string
-  /** Override the model for this call (e.g., 'claude-sonnet-4-5', 'deepseek-chat') */
-  model?: string
-  /** Override model parameters for this call */
-  parameters?: Record<string, unknown>
 }
 
 /**

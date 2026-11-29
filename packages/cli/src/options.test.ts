@@ -128,6 +128,23 @@ providers:
     expect(result.providerConfig.providers[AiProvider.OpenAI]?.apiKey).toBe('cli-key')
   })
 
+  test('explicit CLI provider, model, and credentials override command configuration', async () => {
+    writeFileSync(
+      join(testDir, '.polkacodes.yml'),
+      'defaultProvider: openai\ncommands:\n  plan: { provider: anthropic, model: configured-plan-model }\n',
+    )
+    const context = { cwdArg: testDir, commandName: 'plan' }
+    const selected = await parseOptions(
+      { apiProvider: 'openai-compatible', model: 'gateway-model', apiKey: 'cli-key' },
+      context,
+      testDir,
+      {},
+    )
+    expect(selected.commandConfig).toMatchObject({ provider: 'openai-compatible', model: 'gateway-model', apiKey: 'cli-key' })
+    const commandKey = await parseOptions({ apiKey: 'cli-key' }, context, testDir, {})
+    expect(commandKey.commandConfig).toMatchObject({ provider: 'anthropic', model: 'configured-plan-model', apiKey: 'cli-key' })
+  })
+
   test('handles multiple config files', async () => {
     const configPath1 = join(testDir, 'config1.yml')
     const configPath2 = join(testDir, 'config2.yml')

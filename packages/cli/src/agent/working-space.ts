@@ -286,7 +286,6 @@ ${task.files.length > 0 ? task.files.map((f) => `- \`${f}\``).join('\n') : 'None
         executionOrder: [],
         estimatedTime,
         risks,
-        dependencies: {},
       }
     } catch {
       return null
