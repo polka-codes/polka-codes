@@ -377,68 +377,28 @@ ${JSON.stringify({ plan: generatedPlan })}
     expect(result.plan).toBe(generatedPlan)
   })
 
-  test('should regenerate the plan', async () => {
-    const task = 'Create a new component'
-    const initialPlan = '1. Create the component file.'
-    const regeneratedPlan = '1. Create a better component file.'
+  test('regenerating a plan keeps the supplied draft and starts a fresh conversation', async () => {
+    const { context, tools } = createWorkflowTestContext()
+    tools.generateText
+      .mockResolvedValueOnce(createAgentModelRound([{ role: 'assistant', content: '{"plan":"Use CSV for exports."}' }]))
+      .mockResolvedValueOnce(createAgentModelRound([{ role: 'assistant', content: '{"plan":"Keep the JSON export and verify it."}' }]))
+    tools.select.mockResolvedValueOnce('regenerate').mockResolvedValueOnce('exit')
 
-    const { context, assert: proxyAssert } = createTestProxy([
+    const result = await planWorkflow(
       {
-        toolName: 'generateText',
-        args: expect.anything(),
-        returnValue: createAgentModelRound([
-          {
-            role: 'assistant',
-            content: `\`\`\`json
-${JSON.stringify({ plan: initialPlan })}
-\`\`\``,
-          },
-        ]),
+        task: 'Improve the supplied export plan.',
+        fileContent: 'Keep JSON as the default export.',
+        interactive: true,
+        stateless: true,
+        additionalTools: {},
       },
-      {
-        toolName: 'updateMemory',
-        args: expect.anything(),
-        returnValue: undefined,
-      },
-      {
-        toolName: 'select',
-        args: {
-          message: 'What do you want to do?',
-          choices: expect.anything(),
-        },
-        returnValue: 'regenerate',
-      },
-      {
-        toolName: 'generateText',
-        args: expect.anything(),
-        returnValue: createAgentModelRound([
-          {
-            role: 'assistant',
-            content: `\`\`\`json
-${JSON.stringify({ plan: regeneratedPlan })}
-\`\`\``,
-          },
-        ]),
-      },
-      {
-        toolName: 'updateMemory',
-        args: expect.anything(),
-        returnValue: undefined,
-      },
-      {
-        toolName: 'select',
-        args: {
-          message: 'What do you want to do?',
-          choices: expect.anything(),
-        },
-        returnValue: 'exit',
-      },
-    ])
-    assert = proxyAssert
+      context,
+    )
 
-    const result = await planWorkflow({ task, mode: 'interactive', interactive: true, additionalTools: {} }, context)
-
-    expect(result.plan).toBe(regeneratedPlan)
+    expect(result.plan).toBe('Keep the JSON export and verify it.')
+    expect(tools.generateText).toHaveBeenCalledTimes(2)
+    expect(tools.generateText.mock.calls[1][0].messages).toEqual(tools.generateText.mock.calls[0][0].messages)
+    expect(formatModelRequest(tools.generateText.mock.calls[1][0])).toMatchSnapshot()
   })
 
   test('should return a plan with files', async () => {

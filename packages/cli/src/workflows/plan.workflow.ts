@@ -195,6 +195,7 @@ export const planWorkflow: WorkflowFn<PlanWorkflowInput & BaseWorkflowInput, Pla
     if (!defaultTask) return { ...draft, reason: 'A task or existing plan is required in noninteractive mode.' }
     task = defaultTask
   }
+  if (!task.trim()) return draft
 
   let messages: JsonModelMessage[] | undefined
   let userFeedback: string | undefined
@@ -250,7 +251,7 @@ export const planWorkflow: WorkflowFn<PlanWorkflowInput & BaseWorkflowInput, Pla
     const action = await step(`review-plan-${iteration}`, () => reviewPlan(draft.plan, input.filePath, context))
     if (action === 'done') return draft
     if (action === 'regenerate') {
-      draft = { plan: '', files: [] }
+      draft = { plan: input.fileContent ?? '', files: [] }
       messages = undefined
       userFeedback = undefined
     } else {

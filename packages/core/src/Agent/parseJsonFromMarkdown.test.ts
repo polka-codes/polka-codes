@@ -28,6 +28,6 @@ describe('parseJsonFromMarkdown', () => {
     '```json\n{"private text":invalid}\n```',
     'This is just a string.',
   ])('rejects invalid input without including it in the error (%j)', (text) => {
-    expect(parseJsonFromMarkdown(text)).toEqual({ success: false, error: 'No JSON object found in the string.' })
+    expect(parseJsonFromMarkdown(text)).toEqual({ success: false, error: 'Response is not valid JSON.' })
   })
 })

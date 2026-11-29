@@ -1,47 +1,36 @@
-import { readFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
 import { Command } from 'commander'
 import { plan } from '../api'
 import { getBaseWorkflowOptions } from '../utils/command'
-import { getUserInput } from '../utils/userInput'
 
 export const planCommand = new Command('plan')
   .description('Create or update a plan for a task.')
   .argument('[task]', 'The task to plan.')
   .option('-p, --plan-file <path>', 'The path to the plan file.')
-  .action(async (task: string | undefined, options: { planFile?: string }, command: Command) => {
+  .action(async (task: string | undefined, { planFile }: { planFile?: string }, command: Command) => {
     const workflowOpts = getBaseWorkflowOptions(command)
-
-    let taskInput = task
+    const { logger } = workflowOpts
     let fileContent: string | undefined
-    if (options.planFile) {
+
+    if (planFile) {
       try {
-        fileContent = readFileSync(options.planFile, 'utf-8').trim()
-      } catch {
-        // we can't read the file, maybe it doesn't exist, that's fine
+        fileContent = (await readFile(resolve(workflowOpts.baseDir ?? process.cwd(), planFile), 'utf8')).trim()
+      } catch (error) {
+        if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) {
+          logger.error(`Could not read the plan file '${planFile}': ${error instanceof Error ? error.message : String(error)}`)
+          process.exitCode = 1
+          return
+        }
       }
     }
 
-    if (!taskInput && !workflowOpts.interactive && !fileContent) {
-      workflowOpts.logger.error('Provide a task or an existing plan file.')
+    if (!task?.trim() && !workflowOpts.interactive && !fileContent) {
+      logger.error('Provide a task or an existing plan file.')
+      process.exitCode = 1
       return
     }
 
-    if (!taskInput && workflowOpts.interactive) {
-      taskInput = await getUserInput('What is the task you want to plan?')
-      if (taskInput === undefined) {
-        return
-      }
-
-      if (!taskInput.trim()) {
-        workflowOpts.logger.info('No task provided. Exiting...')
-        return
-      }
-    }
-
-    await plan({
-      task: taskInput,
-      fileContent,
-      planFile: options.planFile,
-      ...workflowOpts,
-    })
+    const result = await plan({ ...workflowOpts, task: task?.trim() || undefined, fileContent, planFile })
+    if (!result) process.exitCode = 1
   })

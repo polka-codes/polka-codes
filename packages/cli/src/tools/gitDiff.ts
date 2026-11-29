@@ -34,7 +34,7 @@ export const toolInfo = {
       .min(1)
       .refine((value) => !value.startsWith('-'), 'Git revisions must not start with a dash.')
       .optional()
-      .describe('Git range, such as "main...HEAD".'),
+      .describe('Git range such as "main...HEAD", or one revision to compare with the working tree.'),
     file: z.string().regex(/\S/, 'File path must not be blank.').describe('Repository-relative file path.'),
     originalPath: z
       .string()

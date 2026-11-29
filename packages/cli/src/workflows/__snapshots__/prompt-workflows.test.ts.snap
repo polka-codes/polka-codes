@@ -430,7 +430,7 @@ exports[`exposes built-in, skill, and commit-scoped tool descriptions and input 
         "type": "boolean"
       },
       "commitRange": {
-        "description": "Git range, such as \\"main...HEAD\\".",
+        "description": "Git range such as \\"main...HEAD\\", or one revision to compare with the working tree.",
         "type": "string",
         "minLength": 1
       },
