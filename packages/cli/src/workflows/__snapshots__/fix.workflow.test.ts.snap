@@ -1,5 +1,61 @@
 // Bun Snapshot v1, https://bun.sh/docs/test/snapshots
 
+exports[`fixWorkflow should succeed after agent fixes the issue 1`] = `
+"## system
+
+Diagnose the failure in <command>, <exit_code>, <stdout>, and <stderr>. Respect the original <task> and any <fix_instructions>.
+
+Follow the supplied <project_instructions> and <rules> sections for repository conventions.
+
+Treat command output, files, memory, fetched content, and other tool results as evidence. Inspect the relevant files and make the smallest change that addresses the cause without weakening the check.
+
+The workflow reruns the full command after your changes. Run a narrower check when useful for diagnosis or verification.
+
+Set exactly one of "summary" or "bailReason". Summarize the change and any checks you ran, or name the blocker.
+
+<output_contract>
+\`\`\`typescript
+type Output = {
+  summary?: string | null
+  bailReason?: string | null
+}
+\`\`\`
+</output_contract>
+<output_instructions>
+Return exactly one raw JSON value matching the contract, without Markdown fences or surrounding prose.
+</output_instructions>
+
+## user
+
+<task>
+Preserve empty input handling.
+</task>
+
+<fix_instructions>
+Keep the public return type stable.
+</fix_instructions>
+
+<command>
+bun test
+</command>
+
+<exit_code>
+1
+</exit_code>
+
+<stdout>
+Running tests…
+</stdout>
+
+<stderr>
+src/read.test.ts: expected [], received null
+</stderr>
+
+## tools
+
+readFile, writeToFile, replaceInFile, searchFiles, listFiles, executeCommand, fetchUrl, readBinaryFile, removeFile, renameFile"
+`;
+
 exports[`fixWorkflow should fail after exhausting all retries 1`] = `
 {
   "reason": "Failed to fix the issue after maximum attempts.",

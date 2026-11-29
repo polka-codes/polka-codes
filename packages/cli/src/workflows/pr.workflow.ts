@@ -3,7 +3,7 @@
 import { agentWorkflow, buildStructuredOutputContract, type WorkflowFn } from '@polka-codes/core'
 import { z } from 'zod'
 import type { CliToolRegistry } from '../workflow-tools'
-import { GET_PR_DETAILS_SYSTEM_PROMPT } from './prompts'
+import { formatPromptSection, GET_PR_DETAILS_SYSTEM_PROMPT } from './prompts'
 import { type BaseWorkflowInput, checkGhInstalled, getAgentWorkflowFailureMessage, getDefaultBranch } from './workflow.utils'
 
 const prDetailsSchema = z.object({
@@ -30,21 +30,25 @@ export const prWorkflow: WorkflowFn<PrWorkflowInput & BaseWorkflowInput, { title
     }
     const commitsResult = await tools.executeCommand({
       command: 'git',
-      args: ['--no-pager', 'log', '--oneline', '--no-color', '--no-merges', '--no-decorate', `${defaultBranch}..HEAD`],
+      args: ['--no-pager', 'log', '--format=%h %B', '--no-color', '--no-merges', '--no-decorate', `${defaultBranch}..HEAD`],
     })
     const commits = commitsResult.stdout
     const diffResult = await tools.executeCommand({
       command: 'git',
-      args: ['--no-pager', 'diff', `${defaultBranch}..HEAD`],
+      args: ['--no-pager', 'diff', '--no-color', `${defaultBranch}...HEAD`],
     })
     const diff = diffResult.stdout
     return { diff, commits, branchName }
   })
 
-  const messageParts = [`<branch_name>${branchName}</branch_name>`, `<commit_messages>${commits}</commit_messages>`, `<diff>${diff}</diff>`]
-  if (input.context) {
-    messageParts.push(`<user_context>${input.context}</user_context>`)
-  }
+  const prompt = [
+    input.context?.trim() ? formatPromptSection('user_context', input.context) : '',
+    branchName ? formatPromptSection('branch_name', branchName) : '',
+    commits.trim() ? formatPromptSection('commit_messages', commits) : '',
+    formatPromptSection('diff', diff),
+  ]
+    .filter(Boolean)
+    .join('\n\n')
 
   const agentResult = await agentWorkflow(
     {
@@ -52,7 +56,7 @@ export const prWorkflow: WorkflowFn<PrWorkflowInput & BaseWorkflowInput, { title
       userMessage: [
         {
           role: 'user',
-          content: messageParts.join('\n'),
+          content: prompt,
         },
       ],
       tools: [], // No tools are needed for this agent

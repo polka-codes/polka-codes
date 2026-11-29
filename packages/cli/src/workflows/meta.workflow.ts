@@ -4,7 +4,7 @@ import { agentWorkflow, buildStructuredOutputContract, type WorkflowFn } from '@
 import { z } from 'zod'
 import type { CliToolRegistry } from '../workflow-tools'
 import { codeWorkflow } from './code.workflow'
-import { META_SYSTEM_PROMPT } from './prompts'
+import { formatPromptSection, META_SYSTEM_PROMPT } from './prompts'
 import { taskWorkflow } from './task.workflow'
 import type { BaseWorkflowInput } from './workflow.utils'
 
@@ -56,7 +56,7 @@ export const metaWorkflow: WorkflowFn<MetaWorkflowInput & BaseWorkflowInput, Met
       userMessage: [
         {
           role: 'user',
-          content: `<task>${task}</task>`,
+          content: formatPromptSection('task', task),
         },
       ],
       tools: [],
@@ -92,7 +92,10 @@ export const metaWorkflow: WorkflowFn<MetaWorkflowInput & BaseWorkflowInput, Met
 
   switch (decision.workflow) {
     case 'code': {
-      const codeResult = await codeWorkflow({ task, interactive: input.interactive, additionalTools: input.additionalTools }, context)
+      const codeResult = await codeWorkflow(
+        { task, interactive: input.interactive, additionalTools: input.additionalTools, config: input.config },
+        context,
+      )
       // Return structured output
       return {
         workflow: 'code',
@@ -107,6 +110,7 @@ export const metaWorkflow: WorkflowFn<MetaWorkflowInput & BaseWorkflowInput, Met
           task,
           interactive: input.interactive,
           additionalTools: input.additionalTools,
+          config: input.config,
         },
         context,
       )

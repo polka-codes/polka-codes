@@ -6,8 +6,20 @@
  */
 
 import { mock } from 'bun:test'
-import type { AgentModelRound, BaseWorkflowContext, JsonModelMessage, JsonResponseMessage } from '@polka-codes/core'
+import type { AgentModelRound, AgentToolRegistry, BaseWorkflowContext, JsonModelMessage, JsonResponseMessage } from '@polka-codes/core'
 import type { CliToolRegistry } from '../workflow-tools'
+
+export function formatModelRequest({ systemPrompt, messages, tools }: AgentToolRegistry['generateText']['input']): string {
+  const parts = messages.map(({ role, content }) => {
+    const text =
+      typeof content === 'string' ? content : content.map((part) => (part.type === 'text' ? part.text : JSON.stringify(part))).join('\n\n')
+    return `## ${role}\n\n${text}`
+  })
+  const toolNames = Object.keys(tools)
+  return [systemPrompt && `## system\n\n${systemPrompt}`, ...parts, `## tools\n\n${toolNames.length ? toolNames.join(', ') : '(none)'}`]
+    .filter(Boolean)
+    .join('\n\n')
+}
 
 /**
  * Creates a properly typed workflow context with minimal mocking

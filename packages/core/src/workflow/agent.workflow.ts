@@ -124,15 +124,18 @@ export const agentWorkflow: WorkflowFn<AgentWorkflowInput, ExitReason, AgentTool
 
   const { tools: toolInfo, maxStructuredOutputRepairAttempts = 2 } = input
 
-  const systemPrompt = 'systemPrompt' in input ? input.systemPrompt : undefined
   if (input.outputSchema && !input.outputContract) {
     throw new Error('Structured output requires an explicit outputContract.')
   }
-  const outputContract = input.outputContract ?? ''
-  let messages: JsonModelMessage[] = 'systemPrompt' in input ? [{ role: 'system', content: input.systemPrompt }] : [...input.messages]
-  if (outputContract) {
-    messages.push({ role: 'system', content: outputContract })
+  const { outputContract } = input
+  const history = 'messages' in input ? input.messages : []
+  const systemMessages = 'systemPrompt' in input ? [input.systemPrompt] : history.filter((m) => m.role === 'system').map((m) => m.content)
+  if (outputContract && !systemMessages.some((message) => message === outputContract || message.endsWith(`\n\n${outputContract}`))) {
+    systemMessages.push(outputContract)
   }
+  const systemPrompt = systemMessages.filter(Boolean).join('\n\n') || undefined
+  const systemHistory = systemPrompt ? [{ role: 'system' as const, content: systemPrompt }] : []
+  let messages = [...systemHistory, ...history.filter((message) => message.role !== 'system')]
 
   await event('start-task', { kind: TaskEventKind.StartTask, systemPrompt: systemPrompt ?? '' })
 
@@ -165,13 +168,9 @@ export const agentWorkflow: WorkflowFn<AgentWorkflowInput, ExitReason, AgentTool
     try {
       modelRound = await step(`agent-round-${i}`, async () => {
         signal?.throwIfAborted()
-        const systemMessages = messages.filter((message) => message.role === 'system').map((message) => message.content)
-        const requestSystemPrompt = systemMessages.length > 0 ? systemMessages.join('\n\n') : undefined
-        const requestMessages = requestSystemPrompt ? messages.filter((message) => message.role !== 'system') : messages
-
         const result = await tools.generateText({
-          messages: requestMessages,
-          systemPrompt: requestSystemPrompt,
+          messages: messages.filter((message) => message.role !== 'system'),
+          systemPrompt,
           tools: structuredOutputRepairAttempts > 0 ? {} : toolSet,
           model: input.model,
           signal,
@@ -183,7 +182,11 @@ export const agentWorkflow: WorkflowFn<AgentWorkflowInput, ExitReason, AgentTool
       return await endWithError(error)
     }
 
-    messages = [...modelRound.requestMessages, ...modelRound.responseMessages]
+    messages = [
+      ...systemHistory,
+      ...modelRound.requestMessages.filter((message) => message.role !== 'system'),
+      ...modelRound.responseMessages,
+    ]
     const assistantMessage = modelRound.responseMessages
 
     const toolCalls: ToolCallPart[] = []

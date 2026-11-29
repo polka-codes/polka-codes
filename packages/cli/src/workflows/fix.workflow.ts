@@ -189,9 +189,11 @@ export const fixWorkflow: WorkflowFn<
     const result = await step(`fix-${i}`, async () => {
       let defaultContext = ''
       let memoryContext = ''
+      let loadRules: Record<string, boolean> | undefined
       if (!stateless) {
         const contextResult = await getDefaultContext(input.config, 'fix')
         defaultContext = contextResult.context
+        loadRules = contextResult.loadRules
         memoryContext = await tools.getMemoryContext()
       }
       const userPrompt = getFixUserPrompt(command, exitCode, stdout, stderr, task, prompt)
@@ -219,7 +221,7 @@ export const fixWorkflow: WorkflowFn<
 
       return await agentWorkflow(
         {
-          systemPrompt: getFixSystemPrompt(),
+          systemPrompt: getFixSystemPrompt(loadRules, stateless),
           userMessage: [
             {
               role: 'user',

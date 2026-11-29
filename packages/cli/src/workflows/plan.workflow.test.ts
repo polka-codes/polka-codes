@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test'
+import type { AgentToolRegistry } from '@polka-codes/core'
 import { UserCancelledError } from '../errors'
-import { createAgentModelRound } from '../test/workflow-fixtures'
+import { createAgentModelRound, createWorkflowTestContext, formatModelRequest } from '../test/workflow-fixtures'
 import type { CliToolRegistry } from './../workflow-tools'
 import { planWorkflow } from './plan.workflow'
 import { createTestProxy, type ExpectedToolCall } from './testing/helper'
@@ -488,4 +489,63 @@ ${JSON.stringify(generatedPlan)}
       content: fileContent,
     })
   })
+})
+
+test('retains the original planning context and only one output contract when a user clarifies the task', async () => {
+  const { context, tools } = createWorkflowTestContext()
+  tools.generateText
+    .mockImplementationOnce(({ messages }: AgentToolRegistry['generateText']['input']) =>
+      createAgentModelRound(
+        [{ role: 'assistant', content: '{"question":{"question":"Which output format should be the default?"}}' }],
+        messages,
+      ),
+    )
+    .mockResolvedValueOnce(
+      createAgentModelRound([{ role: 'assistant', content: '{"plan":"Keep text by default and add the JSON flag."}' }]),
+    )
+  tools.input.mockResolvedValueOnce('Keep plain text.').mockResolvedValueOnce('')
+  tools.getMemoryContext.mockResolvedValue('<memory topic=":default:">The CLI supports piped output.</memory>')
+
+  const result = await planWorkflow(
+    {
+      task: 'Add a JSON flag to the export command.',
+      fileContent: '1. Inspect the export command.',
+      mode: 'confirm',
+      interactive: true,
+      additionalTools: {},
+      config: { loadRules: { 'AGENTS.md': false, 'CLAUDE.md': false }, rules: 'Preserve the existing stdout contract.' },
+    },
+    context,
+  )
+
+  expect(result.plan).toBe('Keep text by default and add the JSON flag.')
+  const request = tools.generateText.mock.calls[1][0]
+  expect(request.systemPrompt.split('<output_contract>')).toHaveLength(2)
+  expect(JSON.stringify(request.messages)).toContain('Add a JSON flag to the export command.')
+  expect(formatModelRequest(request)).toMatchSnapshot()
+})
+
+test('noninteractive planning repairs a question-only response without prompting', async () => {
+  const { context, tools } = createWorkflowTestContext()
+  tools.generateText
+    .mockImplementationOnce(({ messages }: AgentToolRegistry['generateText']['input']) =>
+      createAgentModelRound([{ role: 'assistant', content: '{"question":{"question":"Which export format?"}}' }], messages),
+    )
+    .mockResolvedValueOnce(
+      createAgentModelRound([{ role: 'assistant', content: '{"reason":"The required export format is unspecified."}' }]),
+    )
+
+  const result = await planWorkflow(
+    {
+      task: 'Add the required export format.',
+      interactive: false,
+      stateless: true,
+      additionalTools: {},
+    },
+    context,
+  )
+
+  expect(result.reason).toBe('The required export format is unspecified.')
+  expect(tools.input).not.toHaveBeenCalled()
+  expect(formatModelRequest(tools.generateText.mock.calls[1][0])).toMatchSnapshot()
 })

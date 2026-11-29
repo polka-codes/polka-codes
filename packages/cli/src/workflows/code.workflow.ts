@@ -23,7 +23,7 @@ import { z } from 'zod'
 import type { CliToolRegistry } from '../workflow-tools'
 import { fixWorkflow } from './fix.workflow'
 import { planWorkflow } from './plan.workflow'
-import { getCoderSystemPrompt, getDirectCoderSystemPrompt, getDirectImplementPrompt, getImplementPrompt } from './prompts'
+import { getCoderSystemPrompt, getDirectCoderSystemPrompt, getImplementPrompt } from './prompts'
 import { type BaseWorkflowInput, getAgentWorkflowFailureMessage, getDefaultContext } from './workflow.utils'
 
 const ImplementationFailureTypeSchema = z.enum(['needs_context', 'workflow'])
@@ -44,11 +44,9 @@ export type JsonFilePart = {
 
 const ImplementOutputSchema = z
   .object({
-    summary: z.string().nullish().describe('Short summary of the changes made'),
-    bailReason: z.string().nullish().describe('Reason for bailing out of the implementation loop'),
-    errorType: ImplementationFailureTypeSchema.nullish().describe(
-      'Use needs_context when missing caller context prevents a safe edit; otherwise use workflow.',
-    ),
+    summary: z.string().nullish().describe('Concise summary of changes and any checks performed.'),
+    bailReason: z.string().nullish().describe('Specific blocker that prevented completion.'),
+    errorType: ImplementationFailureTypeSchema.nullish(),
   })
   .refine((data) => (data.summary != null) !== (data.bailReason != null), {
     message: 'Either summary or bailReason must be provided, but not both',
@@ -90,10 +88,10 @@ export const codeWorkflow: WorkflowFn<
   const isDirectMode = mode === 'direct'
   const summaries: string[] = []
 
-  let implementPrompt: string
+  let plan: string | undefined
+  let planFiles: { path: string; content: string }[] | undefined
   if (isDirectMode) {
-    logger.info('\nPhase 1: Implementing task directly...\n')
-    implementPrompt = getDirectImplementPrompt(task)
+    logger.info('\nImplementing task directly...\n')
   } else {
     // Planning phase
     logger.info('\nPhase 1: Creating implementation plan...\n')
@@ -121,30 +119,23 @@ export const codeWorkflow: WorkflowFn<
       return { success: false, reason: planResult.reason || 'Planning produced no implementation plan.', summaries }
     }
 
-    const { plan, files: planFiles } = planResult
-
-    // Implementation phase
+    plan = planResult.plan
+    planFiles = planResult.files
     logger.info('\nPhase 2: Implementing the plan...\n')
-
-    implementPrompt = getImplementPrompt(plan)
-    if (planFiles && planFiles.length > 0) {
-      const fileContentString = planFiles.map((f) => `<file path="${f.path}">${f.content}</file>`).join('\n')
-      implementPrompt += `\n\nHere are the files related to the plan:\n${fileContentString}`
-    }
   }
 
-  const userContent: JsonUserContent = [{ type: 'text', text: implementPrompt }]
+  const attachments: JsonUserContent = []
   if (files) {
     for (const file of files) {
       if (file.type === 'file') {
-        userContent.push({
+        attachments.push({
           type: 'file',
           mediaType: file.mediaType,
           filename: file.filename,
           data: { type: 'base64', value: file.data },
         })
       } else if (file.type === 'image') {
-        userContent.push({
+        attachments.push({
           type: 'image',
           mediaType: file.mediaType,
           image: { type: 'base64', value: file.image },
@@ -190,18 +181,7 @@ export const codeWorkflow: WorkflowFn<
       memoryContext = await tools.getMemoryContext()
     }
 
-    const contextText = [defaultContext, memoryContext].filter((part) => part.length > 0).join('\n')
-    if (contextText) {
-      const textContent = userContent.find((c) => c.type === 'text')
-      if (textContent && textContent.type === 'text') {
-        textContent.text = `${textContent.text}\n\n${contextText}`
-      } else {
-        userContent.push({
-          type: 'text',
-          text: contextText,
-        })
-      }
-    }
+    const text = [getImplementPrompt(task, plan, planFiles), defaultContext, memoryContext].filter(Boolean).join('\n\n')
 
     const promptOptions = stateless ? { includeProjectInstructions: false } : undefined
     const baseSystemPrompt = isDirectMode
@@ -211,7 +191,7 @@ export const codeWorkflow: WorkflowFn<
     return await agentWorkflow(
       {
         systemPrompt,
-        userMessage: [{ role: 'user', content: userContent }],
+        userMessage: [{ role: 'user', content: [{ type: 'text', text }, ...attachments] }],
         tools: agentTools,
         outputSchema: ImplementOutputSchema,
         outputContract: buildStructuredOutputContract(ImplementOutputSchema),

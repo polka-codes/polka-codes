@@ -1,4 +1,7 @@
 import { describe, expect, test } from 'bun:test'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import { createPolkaCodesMcpServer } from './sdk-server'
 import { createPolkaCodesServerTools } from './tools'
 
 const logger = {
@@ -19,6 +22,22 @@ function getTool(name: string) {
 }
 
 describe('MCP tool contracts', () => {
+  test('exposes tool descriptions and input schemas over MCP', async () => {
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    const client = new Client({ name: 'prompt-fixture', version: '1' })
+    const server = createPolkaCodesMcpServer(tools, logger)
+    await server.connect(serverTransport)
+    await client.connect(clientTransport)
+    try {
+      const result = await client.listTools()
+      expect(result.tools).toHaveLength(tools.length)
+      expect(JSON.stringify(result.tools, null, 2)).toMatchSnapshot()
+    } finally {
+      await client.close()
+      await server.close()
+    }
+  })
+
   test('keeps argument documentation out of tool descriptions', () => {
     for (const tool of tools) {
       expect(tool.description.length).toBeGreaterThan(0)

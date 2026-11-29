@@ -5,11 +5,11 @@ import type { FilesystemProvider } from './provider.js'
 export const toolInfo = {
   name: 'searchFiles',
   description:
-    'Search file contents recursively with a Rust-compatible regex and return filename, line, and context matches. Use listFiles to search by filename.',
+    'Search file contents recursively and return matching paths, line numbers, and surrounding lines. Use listFiles to discover paths by name.',
   parameters: z.object({
     path: z.string().min(1).describe('Directory path relative to the current working directory.'),
     regex: z.string().min(1).describe('Rust-compatible regular expression applied to file contents.'),
-    filePattern: z.string().min(1).optional().describe('Comma-separated file globs, such as "*.ts,*.tsx". Omit to search all files.'),
+    filePattern: z.string().min(1).optional().describe('Comma-separated file globs, such as "*.ts,*.tsx". Omit for no filename filter.'),
   }),
 } as const satisfies ToolInfo
 

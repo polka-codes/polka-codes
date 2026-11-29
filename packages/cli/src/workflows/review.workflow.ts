@@ -153,7 +153,10 @@ export const reviewWorkflow: WorkflowFn<ReviewWorkflowInput & BaseWorkflowInput,
       oid?: string
     }
 
-    const commitMessages = prDetails.commits.map((c: PRCommit) => c.messageBody).join('\n---\n')
+    const commitMessages = prDetails.commits
+      .map((commit: PRCommit) => [commit.messageHeadline, commit.messageBody].filter(Boolean).join('\n\n'))
+      .filter(Boolean)
+      .join('\n---\n')
     const allChangedFiles = await getCommitChanges(prCommitRange)
     const changedFiles = filterAndWarn(allChangedFiles, `PR #${pr}`)
 
@@ -281,7 +284,6 @@ export const reviewWorkflow: WorkflowFn<ReviewWorkflowInput & BaseWorkflowInput,
       }
 
       changeInfo = {
-        staged: hasStagedChanges,
         changedFiles,
         context: userContext,
       }
@@ -368,7 +370,7 @@ export const reviewWorkflow: WorkflowFn<ReviewWorkflowInput & BaseWorkflowInput,
     const { context: defaultContext } = await getDefaultContext(input.config, 'review')
     const memoryContext = await tools.getMemoryContext()
     const reviewInput = formatReviewToolInput(finalChangeInfo)
-    const fullContent = `${reviewInput}\n\n${defaultContext}\n${memoryContext}`
+    const fullContent = [reviewInput, defaultContext, memoryContext].filter(Boolean).join('\n\n')
 
     return await agentWorkflow(
       {

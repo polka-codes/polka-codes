@@ -1,0 +1,399 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`MCP tool contracts exposes tool descriptions and input schemas over MCP 1`] = `
+"[
+  {
+    "name": "code",
+    "description": "Implement a requested repository change. Use fix to diagnose and repair a failing project check.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "task": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Requested change and acceptance criteria."
+        },
+        "provider": {
+          "description": "AI provider override for this call.",
+          "type": "string",
+          "minLength": 1
+        },
+        "model": {
+          "description": "Model override for this call.",
+          "type": "string",
+          "minLength": 1
+        },
+        "parameters": {
+          "description": "Override model parameters for this call",
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        }
+      },
+      "required": [
+        "task"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "review",
+    "description": "Review existing changes for actionable defects. Defaults to local changes, then branch changes. A pull request review checks out its branch.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pr": {
+          "description": "Pull request number. Omit when supplying range.",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "range": {
+          "description": "Git commit or range, such as \\"origin/main...HEAD\\". Omit when supplying pr.",
+          "type": "string",
+          "minLength": 1
+        },
+        "files": {
+          "description": "Repository-relative files to review.",
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "context": {
+          "description": "Purpose, constraints, or requested review focus.",
+          "type": "string",
+          "minLength": 1
+        },
+        "provider": {
+          "description": "AI provider override for this call.",
+          "type": "string",
+          "minLength": 1
+        },
+        "model": {
+          "description": "Model override for this call.",
+          "type": "string",
+          "minLength": 1
+        },
+        "parameters": {
+          "description": "Override model parameters for this call",
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        }
+      },
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "plan",
+    "description": "Inspect the repository and produce an implementation-ready plan without modifying files.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "task": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Goal, requirements, and constraints to plan."
+        },
+        "provider": {
+          "description": "AI provider override for this call.",
+          "type": "string",
+          "minLength": 1
+        },
+        "model": {
+          "description": "Model override for this call.",
+          "type": "string",
+          "minLength": 1
+        },
+        "parameters": {
+          "description": "Override model parameters for this call",
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        }
+      },
+      "required": [
+        "task"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "fix",
+    "description": "Run the configured project checks and make targeted fixes when they fail.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "task": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Failure, expected behavior, and relevant error details."
+        },
+        "provider": {
+          "description": "AI provider override for this call.",
+          "type": "string",
+          "minLength": 1
+        },
+        "model": {
+          "description": "Model override for this call.",
+          "type": "string",
+          "minLength": 1
+        },
+        "parameters": {
+          "description": "Override model parameters for this call",
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        }
+      },
+      "required": [
+        "task"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "commit",
+    "description": "Create a Git commit from staged changes, optionally staging all or selected files first.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "message": {
+          "description": "Intent or wording to guide the generated commit message.",
+          "type": "string",
+          "minLength": 1
+        },
+        "stageFiles": {
+          "description": "Use \\"all\\" to stage all changes, or provide repository-relative files to stage.",
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "all"
+            },
+            {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          ]
+        },
+        "provider": {
+          "description": "AI provider override for this call.",
+          "type": "string",
+          "minLength": 1
+        },
+        "model": {
+          "description": "Model override for this call.",
+          "type": "string",
+          "minLength": 1
+        },
+        "parameters": {
+          "description": "Override model parameters for this call",
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        }
+      },
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "memory_read",
+    "description": "Read one project-scoped memory topic.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Absolute project directory path."
+        },
+        "topic": {
+          "default": ":default:",
+          "description": "Exact memory topic name.",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "project"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "memory_update",
+    "description": "Append, replace, or remove project-scoped memory. Single-topic removal supports * and ? wildcard patterns.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Absolute project directory path."
+        },
+        "operation": {
+          "type": "string",
+          "enum": [
+            "append",
+            "replace",
+            "remove"
+          ],
+          "description": "Memory operation."
+        },
+        "topic": {
+          "description": "Single topic or removal pattern. Omit when using topics. Defaults to \\":default:\\".",
+          "type": "string",
+          "minLength": 1
+        },
+        "topics": {
+          "description": "Exact topic names for a batch operation. Omit when using topic.",
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "content": {
+          "description": "Required for append and replace. Supply a string for every topic or one string per entry in topics, in the same order. Omit for remove.",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        }
+      },
+      "required": [
+        "project",
+        "operation"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "memory_list",
+    "description": "List project-scoped memory topics, optionally filtered by a wildcard pattern.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Absolute project directory path."
+        },
+        "pattern": {
+          "description": "Wildcard topic pattern, such as \\":plan:*\\".",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "project"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "memory_query",
+    "description": "Select or count project-scoped memory entries using content or metadata filters.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Absolute project directory path."
+        },
+        "search": {
+          "description": "Text to find in memory content.",
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "description": "Entry type filter.",
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "description": "Entry status filter.",
+          "type": "string",
+          "minLength": 1
+        },
+        "priority": {
+          "description": "Entry priority filter.",
+          "type": "string",
+          "minLength": 1
+        },
+        "tags": {
+          "description": "Tag filter.",
+          "type": "string",
+          "minLength": 1
+        },
+        "operation": {
+          "default": "select",
+          "description": "Return matching entries or only their count.",
+          "type": "string",
+          "enum": [
+            "select",
+            "count"
+          ]
+        }
+      },
+      "required": [
+        "project"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  }
+]"
+`;

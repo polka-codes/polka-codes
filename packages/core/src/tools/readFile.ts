@@ -5,18 +5,11 @@ import { createFileElement, createProviderError, preprocessBoolean } from './uti
 
 export const toolInfo = {
   name: 'readFile',
-  description:
-    'Read known text files with line numbers. Use searchFiles to locate content, listFiles to discover paths, and offset/limit for large files.',
+  description: 'Read known text files with line numbers. Use searchFiles to locate matching content or listFiles to discover paths.',
   parameters: z.object({
     path: z
       .preprocess(
         (val) => {
-          if (!val) return []
-          if (Array.isArray(val)) {
-            return val
-              .map((item) => (typeof item === 'string' ? item.trim() : item))
-              .filter((item) => typeof item !== 'string' || item.length > 0)
-          }
           if (typeof val === 'string') {
             return val
               .split(',')
@@ -27,9 +20,9 @@ export const toolInfo = {
         },
         z.array(z.string().min(1)).min(1),
       )
-      .describe('One or more file paths relative to the current working directory.'),
+      .describe('Array of paths relative to the current working directory, for example ["src/index.ts"].'),
     offset: z.number().int().nonnegative().optional().describe('Zero-based line offset; 100 starts at line 101.'),
-    limit: z.number().int().positive().optional().describe('Maximum lines to return from each file.'),
+    limit: z.number().int().positive().optional().describe('Maximum lines per file. Omit to read through the end.'),
     includeIgnored: z
       .preprocess(preprocessBoolean, z.boolean().optional())
       .describe('Allow files normally hidden by ignore rules. Defaults to false.'),

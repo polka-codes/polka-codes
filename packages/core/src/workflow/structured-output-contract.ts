@@ -4,10 +4,17 @@ import type { JSONSchema } from 'zod/v4/core'
 function schemaDescription(schema: JSONSchema.BaseSchema): string | undefined {
   const descriptions = [schema.description]
   if (schema.format) descriptions.push(`Format: ${schema.format}.`)
+  if (schema.type === 'integer') descriptions.push('Integer.')
   if (typeof schema.minLength === 'number') descriptions.push(`Minimum string length: ${schema.minLength}.`)
   if (typeof schema.maxLength === 'number') descriptions.push(`Maximum string length: ${schema.maxLength}.`)
-  if (typeof schema.minimum === 'number') descriptions.push(`Minimum value: ${schema.minimum}.`)
-  if (typeof schema.maximum === 'number') descriptions.push(`Maximum value: ${schema.maximum}.`)
+  if (typeof schema.minimum === 'number' && schema.minimum !== Number.MIN_SAFE_INTEGER)
+    descriptions.push(`Minimum value: ${schema.minimum}.`)
+  if (typeof schema.maximum === 'number' && schema.maximum !== Number.MAX_SAFE_INTEGER)
+    descriptions.push(`Maximum value: ${schema.maximum}.`)
+  if (typeof schema.exclusiveMinimum === 'number') descriptions.push(`Greater than ${schema.exclusiveMinimum}.`)
+  if (typeof schema.exclusiveMaximum === 'number') descriptions.push(`Less than ${schema.exclusiveMaximum}.`)
+  if (typeof schema.multipleOf === 'number') descriptions.push(`Multiple of ${schema.multipleOf}.`)
+  if (schema.pattern && !schema.description) descriptions.push(`Matches pattern ${JSON.stringify(schema.pattern)}.`)
   if (typeof schema.minItems === 'number') descriptions.push(`Minimum array length: ${schema.minItems}.`)
   if (typeof schema.maxItems === 'number') descriptions.push(`Maximum array length: ${schema.maxItems}.`)
   const text = descriptions.filter((value): value is string => Boolean(value)).join(' ')
@@ -102,15 +109,13 @@ export function buildStructuredOutputDeclaration(schema: z.ZodType): string {
 
 export function buildStructuredOutputContract(schema: z.ZodType): string {
   return [
-    'The model output must be one JSON value described by this contract.',
     '<output_contract>',
     '```typescript',
     buildStructuredOutputDeclaration(schema),
     '```',
     '</output_contract>',
     '<output_instructions>',
-    'When finished, return exactly one JSON value matching the contract.',
-    'Do not return TypeScript, Markdown fences, commentary, or surrounding prose.',
+    'Return exactly one raw JSON value matching the contract, without Markdown fences or surrounding prose.',
     '</output_instructions>',
   ].join('\n')
 }

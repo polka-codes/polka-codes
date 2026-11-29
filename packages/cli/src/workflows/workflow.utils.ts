@@ -10,6 +10,7 @@ import { ApiProviderConfig } from '../ApiProviderConfig'
 import { MissingDependencyError } from '../errors'
 import type { WorkflowProgressCallback } from '../workflow-events'
 import type { CliToolRegistry } from '../workflow-tools'
+import { formatPromptSection, getRuleFiles } from './prompts/shared'
 
 export type BaseWorkflowInput = {
   interactive: boolean
@@ -184,7 +185,10 @@ export function createFileStatusPrompt(changedFiles: FileChange[]): string {
 
 export const specificReviewSchema = z.object({
   file: z.string(),
-  lines: z.string().regex(/^L[1-9]\d*(?:-L[1-9]\d*)?$/),
+  lines: z
+    .string()
+    .regex(/^L[1-9]\d*(?:-L[1-9]\d*)?$/)
+    .describe('GitHub line anchor, for example L123 or L123-L126.'),
   review: z.string(),
 })
 
@@ -281,24 +285,14 @@ export async function getDefaultContext(
   const cwd = process.cwd()
   const contextParts: string[] = []
 
-  // Load rules files based on loadRules config (defaults to all enabled for backward compatibility)
   const loadRules = config?.loadRules
-  const defaultLoadRules = {
-    'AGENTS.md': true,
-    'CLAUDE.md': true,
-  }
-  const mergedRules = { ...defaultLoadRules, ...loadRules }
-
-  // Load each enabled rule file
-  for (const [fileName, shouldLoad] of Object.entries(mergedRules)) {
-    if (shouldLoad) {
-      try {
-        const content = await fs.readFile(path.join(cwd, fileName), 'utf-8')
-        const tagName = fileName.replace(/\./g, '_')
-        contextParts.push(`<${tagName}_instructions>\n${content}\n</${tagName}_instructions>`)
-      } catch {
-        // Ignore error if file doesn't exist
-      }
+  for (const fileName of getRuleFiles(loadRules)) {
+    try {
+      const content = await fs.readFile(path.join(cwd, fileName), 'utf-8')
+      if (content.trim())
+        contextParts.push(formatPromptSection('project_instructions', `Source: ${JSON.stringify(fileName)}\n\n${content.trimEnd()}`))
+    } catch (error) {
+      if (!(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') throw error
     }
   }
 
@@ -316,8 +310,8 @@ export async function getDefaultContext(
   }
 
   if (rules) {
-    contextParts.push(`<rules>\n${rules}\n</rules>`)
+    contextParts.push(formatPromptSection('rules', rules))
   }
 
-  return { context: contextParts.join('\n'), loadRules }
+  return { context: contextParts.join('\n\n'), loadRules }
 }

@@ -64,7 +64,7 @@ export function createGitReadFile(commit: string): FullToolInfo {
           },
           z.array(z.string().min(1)).min(1),
         )
-        .describe('Repository-relative paths. Use an array to preserve commas or surrounding whitespace; strings are comma-separated.'),
+        .describe('Array of repository-relative paths at the selected commit.'),
     }),
   } as const satisfies ToolInfo
 

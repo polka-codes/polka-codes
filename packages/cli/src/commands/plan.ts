@@ -21,7 +21,12 @@ export const planCommand = new Command('plan')
       }
     }
 
-    if (!taskInput) {
+    if (!taskInput && !workflowOpts.interactive && !fileContent) {
+      workflowOpts.logger.error('Provide a task or an existing plan file.')
+      return
+    }
+
+    if (!taskInput && workflowOpts.interactive) {
       taskInput = await getUserInput('What is the task you want to plan?')
       if (taskInput === undefined) {
         return

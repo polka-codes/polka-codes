@@ -21,7 +21,7 @@ describe('buildStructuredOutputContract', () => {
     expect(contract).toContain('Maximum array length: 3.')
     expect(contract).toContain('<output_contract>')
     expect(contract).toContain('<output_instructions>')
-    expect(contract).toContain('When finished, return exactly one JSON value matching the contract.')
+    expect(contract).toContain('Return exactly one raw JSON value matching the contract')
     expect(contract).not.toContain('JSON Schema')
   })
 

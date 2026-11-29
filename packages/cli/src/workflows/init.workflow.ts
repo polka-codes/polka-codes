@@ -2,9 +2,8 @@
 import { type Config, loadConfigAtPath } from '@polka-codes/cli-shared'
 import { agentWorkflow, buildStructuredOutputContract, listFiles, readFile, searchFiles, type WorkflowFn } from '@polka-codes/core'
 import { parse, stringify } from 'yaml'
-import { z } from 'zod'
 import type { CliToolRegistry } from '../workflow-tools'
-import { INIT_WORKFLOW_ANALYZE_SYSTEM_PROMPT } from './prompts'
+import { INIT_ANALYSIS_USER_MESSAGE, INIT_WORKFLOW_ANALYZE_SYSTEM_PROMPT, InitAnalysisSchema } from './prompts'
 import { type BaseWorkflowInput, getAgentWorkflowFailureMessage } from './workflow.utils'
 
 export type InitWorkflowInput = {
@@ -14,8 +13,6 @@ export type InitWorkflowInput = {
 type InitWorkflowOutput = {
   configPath: string
 }
-
-const InitAnalysisSchema = z.object({ yaml: z.string() })
 
 export const initWorkflow: WorkflowFn<InitWorkflowInput & BaseWorkflowInput, InitWorkflowOutput, CliToolRegistry> = async (
   input,
@@ -33,7 +30,7 @@ export const initWorkflow: WorkflowFn<InitWorkflowInput & BaseWorkflowInput, Ini
         userMessage: [
           {
             role: 'user',
-            content: 'Please provide a valid polkacodes YAML configuration for the project.',
+            content: INIT_ANALYSIS_USER_MESSAGE,
           },
         ],
         tools: [readFile, listFiles, searchFiles],

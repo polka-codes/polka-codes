@@ -7,12 +7,12 @@ const questionObject = z.object({
   options: z
     .array(z.string().trim().min(1))
     .optional()
-    .describe('Ordered, mutually exclusive suggested answers. Omit for free-text input.'),
+    .describe('Short, mutually exclusive answers in suggested order. Omit for free-text input.'),
 })
 
 export const toolInfo = {
   name: 'askFollowupQuestion',
-  description: 'Ask concise questions when missing information blocks safe progress. Offer short, mutually exclusive options when useful.',
+  description: 'Ask the user for information or a decision needed to continue.',
   parameters: z.object({
     questions: z.array(questionObject).min(1).describe('Questions that must be answered before work can continue.'),
   }),

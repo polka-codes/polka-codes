@@ -4,6 +4,7 @@ import { afterEach, describe, expect, mock, spyOn, test } from 'bun:test'
 import { z } from 'zod'
 import {
   createWorkflowTestContext,
+  formatModelRequest,
   mockAgentResponse,
   mockCommandAttempts,
   mockFailedCommand,
@@ -134,14 +135,26 @@ describe('fixWorkflow', () => {
   test('should succeed after agent fixes the issue', async () => {
     const { context, tools } = createWorkflowTestContext()
 
-    mockCommandAttempts(tools, [1, 0])
+    tools.executeCommand
+      .mockResolvedValueOnce({ exitCode: 1, stdout: 'Running tests…\n', stderr: 'src/read.test.ts: expected [], received null\n' })
+      .mockResolvedValueOnce({ exitCode: 0, stdout: 'All tests passed\n', stderr: '' })
     mockAgentResponse(tools, 'I did a fix')
 
-    const result = await fixWorkflow({ ...defaultInput, command: 'bun test' }, context)
+    const result = await fixWorkflow(
+      {
+        ...defaultInput,
+        command: 'bun test',
+        task: 'Preserve empty input handling.',
+        prompt: 'Keep the public return type stable.',
+        config: { loadRules: { 'AGENTS.md': false, 'CLAUDE.md': false } },
+      },
+      context,
+    )
 
     expect(tools.executeCommand).toHaveBeenCalledTimes(2)
     expect(tools.generateText).toHaveBeenCalledTimes(1)
     expect(result).toStrictEqual({ success: true, summaries: ['I did a fix'] })
+    expect(formatModelRequest(tools.generateText.mock.calls[0][0])).toMatchSnapshot()
   })
 
   test('stateless mode skips memory in the fix agent pass', async () => {

@@ -1,0 +1,893 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`exposes built-in, skill, and commit-scoped tool descriptions and input schemas: askFollowupQuestion 1`] = `
+"{
+  "description": "Ask the user for information or a decision needed to continue.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "questions": {
+        "minItems": 1,
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "prompt": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Concise question for the user."
+            },
+            "options": {
+              "description": "Short, mutually exclusive answers in suggested order. Omit for free-text input.",
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "required": [
+            "prompt"
+          ]
+        },
+        "description": "Questions that must be answered before work can continue."
+      }
+    },
+    "required": [
+      "questions"
+    ]
+  }
+}"
+`;
+
+exports[`exposes built-in, skill, and commit-scoped tool descriptions and input schemas: executeCommand 1`] = `
+"{
+  "description": "Run a shell command in the current working directory and return its exit code and output or output summary.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "command": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Exact command to run for the current operating system."
+      },
+      "requiresApproval": {
+        "description": "Request provider approval before execution. Use true for destructive or external side effects. Providers without approval support may ignore this request.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "command"
+    ]
+  }
+}"
+`;
+
+exports[`exposes built-in, skill, and commit-scoped tool descriptions and input schemas: fetchUrl 1`] = `
+"{
+  "description": "Fetch text or Markdown from known HTTP(S) URLs. Use search to discover sources.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "url": {
+        "description": "Array of HTTP(S) URLs to fetch. Each URL has its own result or error.",
+        "minItems": 1,
+        "type": "array",
+        "items": {
+          "type": "string",
+          "format": "uri"
+        }
+      }
+    },
+    "required": [
+      "url"
+    ]
+  }
+}"
+`;
+
+exports[`exposes built-in, skill, and commit-scoped tool descriptions and input schemas: listFiles 1`] = `
+"{
+  "description": "List files under a directory. Recurses by default and reports when the result is truncated.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Directory path relative to the current working directory."
+      },
+      "maxCount": {
+        "description": "Maximum files to return. Defaults to 2000.",
+        "type": "integer",
+        "exclusiveMinimum": 0,
+        "maximum": 9007199254740991
+      },
+      "recursive": {
+        "description": "Set false to return only direct child files. Defaults to true.",
+        "type": "boolean"
+      },
+      "includeIgnored": {
+        "description": "Include files normally hidden by ignore rules. Defaults to false.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "path"
+    ]
+  }
+}"
+`;
+
+exports[`exposes built-in, skill, and commit-scoped tool descriptions and input schemas: readBinaryFile 1`] = `
+"{
+  "description": "Return an image, PDF, or other binary file as an attachment. Use readFile for text.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "url": {
+        "anyOf": [
+          {
+            "type": "string",
+            "format": "uri"
+          },
+          {
+            "type": "string",
+            "pattern": "^file:\\\\/\\\\/.+"
+          }
+        ],
+        "description": "HTTP(S) URL or a project-local path prefixed with file://."
+      }
+    },
+    "required": [
+      "url"
+    ]
+  }
+}"
+`;
+
+exports[`exposes built-in, skill, and commit-scoped tool descriptions and input schemas: readFile 1`] = `
+"{
+  "description": "Read known text files with line numbers. Use searchFiles to locate matching content or listFiles to discover paths.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "path": {
+        "description": "Array of paths relative to the current working directory, for example [\\"src/index.ts\\"].",
+        "minItems": 1,
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "offset": {
+        "description": "Zero-based line offset; 100 starts at line 101.",
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+      },
+      "limit": {
+        "description": "Maximum lines per file. Omit to read through the end.",
+        "type": "integer",
+        "exclusiveMinimum": 0,
+        "maximum": 9007199254740991
+      },
+      "includeIgnored": {
+        "description": "Allow files normally hidden by ignore rules. Defaults to false.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "path"
+    ]
+  }
+}"
+`;
+
+exports[`exposes built-in, skill, and commit-scoped tool descriptions and input schemas: readMemory 1`] = `
+"{
+  "description": "Read a memory topic, using the default topic when omitted.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "topic": {
+        "description": "Topic name. Omit for \\":default:\\".",
+        "anyOf": [
+          {
+            "type": "string",
+            "minLength": 1
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    }
+  }
+}"
+`;
+
+exports[`exposes built-in, skill, and commit-scoped tool descriptions and input schemas: listMemoryTopics 1`] = `
+"{
+  "description": "List memory topics available to read.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {}
+  }
+}"
+`;
+
+exports[`exposes built-in, skill, and commit-scoped tool descriptions and input schemas: updateMemory 1`] = `
+"{
+  "description": "Append, replace, or remove durable context in a memory topic.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "operation": {
+        "type": "string",
+        "enum": [
+          "append",
+          "replace",
+          "remove"
+        ],
+        "description": "Memory operation."
+      },
+      "topic": {
+        "description": "Topic name. Omit for \\":default:\\".",
+        "anyOf": [
+          {
+            "type": "string",
+            "minLength": 1
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "content": {
+        "description": "Content for append or replace. Omit for remove.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "operation"
+    ]
+  }
+}"
+`;
+
+exports[`exposes built-in, skill, and commit-scoped tool descriptions and input schemas: removeFile 1`] = `
+"{
+  "description": "Permanently delete one file or symbolic link. This does not remove directories.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string",
+        "minLength": 1,
+        "description": "File path relative to the current working directory."
+      }
+    },
+    "required": [
+      "path"
+    ]
+  }
+}"
+`;
+
+exports[`exposes built-in, skill, and commit-scoped tool descriptions and input schemas: renameFile 1`] = `
+"{
+  "description": "Move or rename one file. The target parent directory must already exist.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "source_path": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Current file path relative to the working directory."
+      },
+      "target_path": {
+        "type": "string",
+        "minLength": 1,
+        "description": "New file path relative to the working directory."
+      }
+    },
+    "required": [
+      "source_path",
+      "target_path"
+    ]
+  }
+}"
+`;
+
+exports[`exposes built-in, skill, and commit-scoped tool descriptions and input schemas: replaceInFile 1`] = `
+"{
+  "description": "Apply targeted edits to an existing text file using SEARCH/REPLACE blocks. Use writeToFile to create or overwrite a whole file.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string",
+        "minLength": 1,
+        "description": "File path relative to the current working directory."
+      },
+      "diff": {
+        "type": "string",
+        "minLength": 1,
+        "description": "One or more raw SEARCH/REPLACE blocks, without Markdown fences:\\n<<<<<<< SEARCH\\nconst enabled = false\\n=======\\nconst enabled = true\\n>>>>>>> REPLACE\\nCopy SEARCH text from a recent read without the displayed line numbers. Each block must match exactly once, including whitespace, against the file after earlier blocks. An empty replacement deletes the match. All blocks must match before the file is written."
+      }
+    },
+    "required": [
+      "path",
+      "diff"
+    ]
+  }
+}"
+`;
+
+exports[`exposes built-in, skill, and commit-scoped tool descriptions and input schemas: search 1`] = `
+"{
+  "description": "Search the web for current or external information. Use fetchUrl for a known URL.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "query": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Specific web search question, including relevant scope or dates."
+      }
+    },
+    "required": [
+      "query"
+    ]
+  }
+}"
+`;
+
+exports[`exposes built-in, skill, and commit-scoped tool descriptions and input schemas: searchFiles 1`] = `
+"{
+  "description": "Search file contents recursively and return matching paths, line numbers, and surrounding lines. Use listFiles to discover paths by name.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Directory path relative to the current working directory."
+      },
+      "regex": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Rust-compatible regular expression applied to file contents."
+      },
+      "filePattern": {
+        "description": "Comma-separated file globs, such as \\"*.ts,*.tsx\\". Omit for no filename filter.",
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "required": [
+      "path",
+      "regex"
+    ]
+  }
+}"
+`;
+
+exports[`exposes built-in, skill, and commit-scoped tool descriptions and input schemas: writeToFile 1`] = `
+"{
+  "description": "Create or overwrite a text file with the complete supplied content; parent directories are created. Use replaceInFile for targeted edits.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string",
+        "minLength": 1,
+        "description": "File path relative to the current working directory."
+      },
+      "content": {
+        "type": "string",
+        "description": "Complete intended file content, including unchanged sections."
+      }
+    },
+    "required": [
+      "path",
+      "content"
+    ]
+  }
+}"
+`;
+
+exports[`exposes built-in, skill, and commit-scoped tool descriptions and input schemas: git_diff 1`] = `
+"{
+  "description": "Show changes to one file from the working tree, index, or commit range. Defaults to unstaged changes.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "staged": {
+        "description": "Set true to review staged changes. Omit when supplying a commit range.",
+        "default": false,
+        "type": "boolean"
+      },
+      "commitRange": {
+        "description": "Git range, such as \\"main...HEAD\\".",
+        "type": "string",
+        "minLength": 1
+      },
+      "file": {
+        "type": "string",
+        "pattern": "\\\\S",
+        "description": "Repository-relative file path."
+      },
+      "contextLines": {
+        "default": 5,
+        "description": "Number of unchanged lines around each change.",
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+      },
+      "includeLineNumbers": {
+        "description": "Include old and new line numbers for locating changes.",
+        "default": true,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "file"
+    ]
+  }
+}"
+`;
+
+exports[`exposes built-in, skill, and commit-scoped tool descriptions and input schemas: getTodoItem 1`] = `
+"{
+  "description": "Get one to-do item and its direct children by id.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "minLength": 1,
+        "description": "To-do item id."
+      }
+    },
+    "required": [
+      "id"
+    ]
+  }
+}"
+`;
+
+exports[`exposes built-in, skill, and commit-scoped tool descriptions and input schemas: listTodoItems 1`] = `
+"{
+  "description": "List root to-do items, or the direct children of one item, optionally filtered by status.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "id": {
+        "description": "Parent item id. Omit to list root items.",
+        "anyOf": [
+          {
+            "type": "string",
+            "minLength": 1
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "status": {
+        "description": "Status filter.",
+        "anyOf": [
+          {
+            "type": "string",
+            "enum": [
+              "open",
+              "completed",
+              "closed"
+            ]
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    }
+  }
+}"
+`;
+
+exports[`exposes built-in, skill, and commit-scoped tool descriptions and input schemas: updateTodoItem 1`] = `
+"{
+  "description": "Add a to-do item or change fields on an existing item.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "operation": {
+        "type": "string",
+        "enum": [
+          "add",
+          "update"
+        ],
+        "description": "Add a new item or update an existing item."
+      },
+      "id": {
+        "description": "Item id. Required for update.",
+        "anyOf": [
+          {
+            "type": "string",
+            "minLength": 1
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "parentId": {
+        "description": "Parent id for a child item.",
+        "anyOf": [
+          {
+            "type": "string",
+            "minLength": 1
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "title": {
+        "description": "Item title. Required for add.",
+        "anyOf": [
+          {
+            "type": "string",
+            "minLength": 1
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "description": {
+        "description": "Item details.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "status": {
+        "description": "Item status.",
+        "anyOf": [
+          {
+            "type": "string",
+            "enum": [
+              "open",
+              "completed",
+              "closed"
+            ]
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "operation"
+    ]
+  }
+}"
+`;
+
+exports[`exposes built-in, skill, and commit-scoped tool descriptions and input schemas: listSkills 1`] = `
+"{
+  "description": "Discover available skills and their exact names before loading a skill.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "filter": {
+        "description": "Filter by skill name or description.",
+        "type": "string"
+      }
+    }
+  }
+}"
+`;
+
+exports[`exposes built-in, skill, and commit-scoped tool descriptions and input schemas: loadSkill 1`] = `
+"{
+  "description": "Load exact skill instructions and list its bundled files.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "skillName": {
+        "type": "string",
+        "description": "Exact skill name returned by listSkills."
+      }
+    },
+    "required": [
+      "skillName"
+    ]
+  }
+}"
+`;
+
+exports[`exposes built-in, skill, and commit-scoped tool descriptions and input schemas: readSkillFile 1`] = `
+"{
+  "description": "Read a text file listed by loadSkill.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "skillName": {
+        "type": "string",
+        "description": "Exact skill name."
+      },
+      "filename": {
+        "type": "string",
+        "description": "Exact file name listed by loadSkill."
+      }
+    },
+    "required": [
+      "skillName",
+      "filename"
+    ]
+  }
+}"
+`;
+
+exports[`exposes built-in, skill, and commit-scoped tool descriptions and input schemas: readFile (commit scope) 1`] = `
+"{
+  "description": "Read one or more text files as they existed at git commit 0123456789abcdef.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "path": {
+        "description": "Array of repository-relative paths at the selected commit.",
+        "minItems": 1,
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "required": [
+      "path"
+    ]
+  }
+}"
+`;
+
+exports[`exposes built-in, skill, and commit-scoped tool descriptions and input schemas: listFiles (commit scope) 1`] = `
+"{
+  "description": "List repository-relative files as they existed at git commit 0123456789abcdef.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "path": {
+        "description": "Repository-relative directory. Defaults to the repository root.",
+        "type": "string",
+        "pattern": "\\\\S"
+      },
+      "maxCount": {
+        "default": 2000,
+        "description": "Maximum number of paths to return.",
+        "type": "integer",
+        "exclusiveMinimum": 0,
+        "maximum": 9007199254740991
+      }
+    }
+  }
+}"
+`;
+
+exports[`exposes built-in, skill, and commit-scoped tool descriptions and input schemas: readBinaryFile (commit scope) 1`] = `
+"{
+  "description": "Read one binary file as it existed at git commit 0123456789abcdef.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "url": {
+        "type": "string",
+        "pattern": "\\\\S",
+        "description": "Repository-relative file path; URLs are not supported."
+      }
+    },
+    "required": [
+      "url"
+    ]
+  }
+}"
+`;
+
+exports[`exposes built-in, skill, and commit-scoped tool descriptions and input schemas: git_diff (commit scope) 1`] = `
+"{
+  "description": "Show changes to one file introduced by git commit 0123456789abcdef.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "pattern": "\\\\S",
+        "description": "Repository-relative file path."
+      },
+      "contextLines": {
+        "default": 5,
+        "description": "Number of unchanged lines around each change.",
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+      },
+      "includeLineNumbers": {
+        "description": "Include old and new line numbers for locating changes.",
+        "default": true,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "file"
+    ]
+  }
+}"
+`;
+
+exports[`config analysis sends the same instructions and YAML output contract through both entry points 1`] = `
+"## system
+
+Analyze the project for a minimal Polka Codes configuration. Inspect dependency manifests, existing scripts, formatter and linter settings, and CI. Treat inspected files and tool results as evidence.
+
+Include only settings supported by the project. Omit any examples that do not apply. Use this YAML shape:
+
+\`\`\`yaml
+scripts:
+  format:
+    command: "<formatter cmd>"
+    description: "Format code"
+  check:
+    command: "<linter cmd>"
+    description: "Static checks"
+  test:
+    command: "<test cmd>"
+    description: "Run tests"
+rules:
+  - "<key project convention>"
+excludeFiles:
+  - ".env"
+  - ".env.*"
+  - "*.pem"
+  - "*.key"
+  - ".npmrc"
+\`\`\`
+
+Use excludeFiles for secret-bearing paths not already ignored. Derive exclusions from filenames and ignore rules. Omit credentials and provider settings.
+
+<output_contract>
+\`\`\`typescript
+type Output = {
+  // YAML document text without Markdown fences. Use {} when there are no additions.
+  yaml: string
+}
+\`\`\`
+</output_contract>
+<output_instructions>
+Return exactly one raw JSON value matching the contract, without Markdown fences or surrounding prose.
+</output_instructions>
+
+## user
+
+Identify the project’s existing commands, conventions, and secret-bearing paths to exclude.
+
+## tools
+
+readFile, listFiles, searchFiles"
+`;
+
+exports[`script generation sends the requested name, requirements, and TypeScript output contract 1`] = `
+"## system
+
+Generate a TypeScript Polka Codes script for the supplied name and requirements.
+
+Inspect relevant project files and conventions as needed. Treat inspected content as evidence. When askFollowupQuestion is available, use it only for a missing requirement that blocks a useful script.
+
+Use public @polka-codes/cli APIs and import only what the script needs. Common options are code({ task }), fix({ command, task }), reviewCode({ pr, range, files, context }), commit({ all, files, context }), and plan({ task, fileContent }). Set interactive: false for unattended calls and handle unsuccessful results before dependent actions.
+
+Minimal shape:
+\`\`\`typescript
+import { code } from '@polka-codes/cli'
+
+export async function main(args: string[]) {
+  const result = await code({ task: args.join(' '), interactive: false })
+  if (!result.success) throw new Error(result.reason)
+}
+
+if (import.meta.main) {
+  await main(process.argv.slice(2))
+}
+\`\`\`
+
+<output_contract>
+\`\`\`typescript
+type Output = {
+  // Concise summary of how the script meets the requirements.
+  plan: string
+  // Complete TypeScript source without Markdown fences.
+  script: string
+  // Configuration to suggest only when necessary to run the script.
+  config?: Record<string, unknown>
+}
+\`\`\`
+</output_contract>
+<output_instructions>
+Return exactly one raw JSON value matching the contract, without Markdown fences or surrounding prose.
+</output_instructions>
+
+## user
+
+{
+  "name": "check-export",
+  "requirements": "Run the export check headlessly and report failures."
+}
+
+## tools
+
+readFile, listFiles, searchFiles, askFollowupQuestion"
+`;
+
+exports[`routing receives the request and a classification contract without task execution tools 1`] = `
+"## system
+
+Classify the request in <task>. Select a workflow without performing the task.
+
+- Use "code" when the user wants an implementation or a change to repository files, including bug fixes and adding tests.
+- Use "task" for questions, analysis, and standalone commands such as running existing tests. For mixed requests, use "code" if completing the request requires edits.
+
+<output_contract>
+\`\`\`typescript
+type Output = {
+  workflow: "code" | "task"
+}
+\`\`\`
+</output_contract>
+<output_instructions>
+Return exactly one raw JSON value matching the contract, without Markdown fences or surrounding prose.
+</output_instructions>
+
+## user
+
+<task>
+Run the existing export tests.
+</task>
+
+## tools
+
+(none)"
+`;

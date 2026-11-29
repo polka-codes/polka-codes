@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createContext } from '@polka-codes/core'
 import { z } from 'zod'
+import { formatModelRequest } from '../test/workflow-fixtures'
 import { toolHandlers } from '../tool-implementations'
 import type { CliToolRegistry } from '../workflow-tools'
 import { createGitAwareDiff, createGitReadFile } from './git-file-tools'
@@ -18,6 +19,7 @@ test('single commits use their own changes and metadata, including clean HEAD an
   const dir = await mkdtemp(join(tmpdir(), 'review-commit-'))
   const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' })
   const requests: string[] = []
+  const modelRequests: string[] = []
   let inspectCommit = false
   const provider = {
     executeCommand: async (command: string) => ({
@@ -37,8 +39,10 @@ test('single commits use their own changes and metadata, including clean HEAD an
       if (input.shell) return provider.executeCommand(input.command)
       return { stdout: execFileSync(input.command, input.args, { cwd: dir, encoding: 'utf8' }), stderr: '', exitCode: 0 }
     },
-    generateText: async ({ messages }) => {
+    generateText: async (input) => {
+      const { messages } = input
       requests.push(JSON.stringify(messages))
+      modelRequests.push(formatModelRequest(input))
       if (inspectCommit && messages.at(-1)?.role === 'user') {
         return {
           requestMessages: messages,
@@ -155,6 +159,21 @@ test('single commits use their own changes and metadata, including clean HEAD an
     )
     expect(content.message).toMatchObject({ type: 'text', value: expect.stringContaining('root\n') })
     expect(requests).toHaveLength(7)
+
+    git('add', 'next.txt')
+    await writeFile(join(dir, 'next.txt'), 'further unstaged changes\n')
+    await writeFile(join(dir, 'untracked.txt'), 'new file\n')
+    const mixedReview = await reviewWorkflow(
+      {
+        interactive: false,
+        additionalTools: {},
+        context: 'Check for regressions in file exports.',
+        config: { loadRules: { 'AGENTS.md': false, 'CLAUDE.md': false } },
+      },
+      context,
+    )
+    expect(mixedReview.overview).toBe('Reviewed')
+    expect(modelRequests.at(-1)).toMatchSnapshot()
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

@@ -1,0 +1,62 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`decomposed dependencies are accepted by the real planner and analysis remains a planning task 1`] = `
+"## system
+
+Turn <goal> into the fewest repository-grounded tasks needed to achieve it. Inspect the project as needed and use <codebase_context> and tool results as evidence.
+
+Give each task a unique title and a description that an agent can execute, including its acceptance criteria and relevant constraints. Use dependencies only for real prerequisites, with no cycles. Include material risks and use an empty array when there are none.
+
+Use critical priority for data loss, security regressions, or broken builds, high for other major failures, and medium for routine work. Reserve low and trivial for low-impact work. Use low complexity under 30 minutes, medium for 30–60 minutes, and high above 60 minutes.
+
+<output_contract>
+\`\`\`typescript
+type Output = {
+  // Minimum array length: 1.
+  requirements: Array<string>
+  // Minimum string length: 10.
+  highLevelPlan: string
+  // Minimum array length: 1.
+  tasks: Array<{
+    // Minimum string length: 5.
+    title: string
+    // Minimum string length: 10.
+    description: string
+    type: "feature" | "bugfix" | "refactor" | "test" | "docs" | "other"
+    priority: "critical" | "high" | "medium" | "low" | "trivial"
+    complexity: "low" | "medium" | "high"
+    // Estimated effort in minutes. Minimum value: 1.
+    estimatedTime: number
+    // Likely project-relative paths. Omit if unknown.
+    files?: Array<string>
+    // Exact titles of prerequisite tasks in this response.
+    dependencies?: Array<string>
+  }>
+  risks: Array<string>
+}
+\`\`\`
+</output_contract>
+<output_instructions>
+Return exactly one raw JSON value matching the contract, without Markdown fences or surrounding prose.
+</output_instructions>
+
+## user
+
+<goal>
+Add session validation
+</goal>
+
+<codebase_context>
+Tracked file sample:
+- "packages/auth/src/login.ts"
+- "package.json"
+
+Package: demo
+
+Description: Session validation fixture
+</codebase_context>
+
+## tools
+
+listFiles, readFile, searchFiles"
+`;

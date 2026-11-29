@@ -58,7 +58,7 @@ export async function listSkills(input: ListSkillsInput, context: SkillContext):
  */
 export const listSkillsToolInfo = {
   name: 'listSkills',
-  description: 'List available skills, optionally filtered by name or description. Use when the required skill name is unknown.',
+  description: 'Discover available skills and their exact names before loading a skill.',
   parameters: ListSkillsInputSchema,
   returns: ListSkillsOutputSchema,
 } as const

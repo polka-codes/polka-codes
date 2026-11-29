@@ -27,7 +27,7 @@ export const toolInfo = {
   name: 'git_diff',
   description: 'Show changes to one file from the working tree, index, or commit range. Defaults to unstaged changes.',
   parameters: z.object({
-    staged: booleanOption(false).describe('Show staged changes instead of unstaged changes.'),
+    staged: booleanOption(false).describe('Set true to review staged changes. Omit when supplying a commit range.'),
     commitRange: z
       .string()
       .trim()
@@ -36,8 +36,8 @@ export const toolInfo = {
       .optional()
       .describe('Git range, such as "main...HEAD".'),
     file: z.string().regex(/\S/, 'File path must not be blank.').describe('Repository-relative file path.'),
-    contextLines: z.coerce.number().int().min(0).default(5).describe('Context lines around each change.'),
-    includeLineNumbers: booleanOption(true).describe('Annotate additions and deletions with line numbers.'),
+    contextLines: z.coerce.number().int().min(0).default(5).describe('Number of unchanged lines around each change.'),
+    includeLineNumbers: booleanOption(true).describe('Include old and new line numbers for locating changes.'),
   }),
 } as const satisfies ToolInfo
 

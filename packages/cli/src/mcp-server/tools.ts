@@ -284,8 +284,7 @@ export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
   return [
     {
       name: 'code',
-      description:
-        'Implement a requested code change with repository-aware edits and checks. Use fix instead when the primary task is to diagnose failing validation.',
+      description: 'Implement a requested repository change. Use fix to diagnose and repair a failing project check.',
       inputSchema: z.object({
         task: z.string().trim().min(1).describe('Requested change and acceptance criteria.'),
         ...providerOverrideSchema.shape,
@@ -302,11 +301,11 @@ export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
     {
       name: 'review',
       description:
-        'Review existing changes without modifying files. Defaults to local changes; optionally target a pull request, git range, or file subset.',
+        'Review existing changes for actionable defects. Defaults to local changes, then branch changes. A pull request review checks out its branch.',
       inputSchema: z
         .object({
-          pr: z.number().int().positive().optional().describe('Pull request number.'),
-          range: z.string().trim().min(1).optional().describe('Git range, such as "origin/main...HEAD".'),
+          pr: z.number().int().positive().optional().describe('Pull request number. Omit when supplying range.'),
+          range: z.string().trim().min(1).optional().describe('Git commit or range, such as "origin/main...HEAD". Omit when supplying pr.'),
           files: z.array(z.string().trim().min(1)).min(1).optional().describe('Repository-relative files to review.'),
           context: z.string().trim().min(1).optional().describe('Purpose, constraints, or requested review focus.'),
           ...providerOverrideSchema.shape,
@@ -389,8 +388,7 @@ export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
     },
     {
       name: 'fix',
-      description:
-        'Diagnose failing project checks, apply targeted edits, and rerun validation. Use code instead for features or refactors without a known failure.',
+      description: 'Run the configured project checks and make targeted fixes when they fail.',
       inputSchema: z.object({
         task: z.string().trim().min(1).describe('Failure, expected behavior, and relevant error details.'),
         ...providerOverrideSchema.shape,
@@ -406,10 +404,9 @@ export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
     },
     {
       name: 'commit',
-      description:
-        'Create a commit from staged changes, optionally staging all or selected files first. The message input provides context for generating the commit message.',
+      description: 'Create a Git commit from staged changes, optionally staging all or selected files first.',
       inputSchema: z.object({
-        message: z.string().trim().min(1).optional().describe('Context for generating the commit message; not the final message.'),
+        message: z.string().trim().min(1).optional().describe('Intent or wording to guide the generated commit message.'),
         stageFiles: z
           .union([z.literal('all'), z.array(z.string().trim().min(1)).min(1)])
           .optional()
@@ -454,10 +451,10 @@ export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
     },
     {
       name: 'memory_read',
-      description: 'Read one project-scoped memory topic. Defaults to ":default:".',
+      description: 'Read one project-scoped memory topic.',
       inputSchema: z.object({
         project: z.string().trim().min(1).describe('Absolute project directory path.'),
-        topic: z.string().trim().min(1).default(':default:').describe('Memory topic name.'),
+        topic: z.string().trim().min(1).default(':default:').describe('Exact memory topic name.'),
       }),
       handler: async (args: Record<string, unknown>, toolContext: McpServerToolContext) => {
         const { project, topic = ':default:' } = args as { project: string; topic?: string }
@@ -486,12 +483,23 @@ export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
         .object({
           project: z.string().trim().min(1).describe('Absolute project directory path.'),
           operation: z.enum(['append', 'replace', 'remove']).describe('Memory operation.'),
-          topic: z.string().trim().min(1).optional().describe('Single topic or removal pattern. Defaults to ":default:".'),
-          topics: z.array(z.string().trim().min(1)).min(1).optional().describe('Topics for a batch operation.'),
+          topic: z
+            .string()
+            .trim()
+            .min(1)
+            .optional()
+            .describe('Single topic or removal pattern. Omit when using topics. Defaults to ":default:".'),
+          topics: z
+            .array(z.string().trim().min(1))
+            .min(1)
+            .optional()
+            .describe('Exact topic names for a batch operation. Omit when using topic.'),
           content: z
             .union([z.string(), z.array(z.string())])
             .optional()
-            .describe('Content for append or replace. A string is broadcast across batch topics.'),
+            .describe(
+              'Required for append and replace. Supply a string for every topic or one string per entry in topics, in the same order. Omit for remove.',
+            ),
         })
         .superRefine((data, context) => {
           if (data.topic !== undefined && data.topics !== undefined) {

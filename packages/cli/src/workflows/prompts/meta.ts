@@ -1,5 +1,4 @@
-export const META_SYSTEM_PROMPT = `Choose the workflow for the task in \`<task>\`.
+export const META_SYSTEM_PROMPT = `Classify the request in <task>. Select a workflow without performing the task.
 
-- Use "code" for code changes, multi-file edits, bug fixes, tests, or implementation work.
-- Use "task" for simple single-action requests such as answering a question or running a command.
-`
+- Use "code" when the user wants an implementation or a change to repository files, including bug fixes and adding tests.
+- Use "task" for questions, analysis, and standalone commands such as running existing tests. For mixed requests, use "code" if completing the request requires edits.`

@@ -3,7 +3,6 @@
 import type { LoadedConfig } from '@polka-codes/cli-shared'
 import {
   agentWorkflow,
-  askFollowupQuestion,
   type BaseWorkflowContext,
   buildStructuredOutputContract,
   type FullToolInfo,
@@ -19,7 +18,7 @@ import {
 import { UserCancelledError } from '../errors'
 import type { CliToolRegistry } from '../workflow-tools'
 import type { JsonFilePart, JsonImagePart } from './code.workflow'
-import { getPlannerSystemPrompt, getPlanPrompt, PlanSchema } from './prompts'
+import { getPlannerSystemPrompt, getPlanPrompt, NoninteractivePlanSchema, PlanSchema } from './prompts'
 import { type BaseWorkflowInput, getAgentWorkflowFailureMessage, getDefaultContext } from './workflow.utils'
 
 type CreatePlanInput = {
@@ -58,7 +57,7 @@ async function createPlan(input: CreatePlanInput, context: BaseWorkflowContext<C
         loadRules = contextResult.loadRules
         memoryContext = await tools.getMemoryContext()
       }
-      const prompt = [memoryContext, getPlanPrompt(task, inputPlan), defaultContext].filter((part) => part.length > 0).join('\n\n')
+      const prompt = [getPlanPrompt(task, inputPlan), defaultContext, memoryContext].filter(Boolean).join('\n\n')
       const userContent: JsonUserContent = [{ type: 'text', text: prompt }]
       if (files) {
         for (const file of files) {
@@ -80,7 +79,7 @@ async function createPlan(input: CreatePlanInput, context: BaseWorkflowContext<C
       }
 
       return {
-        systemPrompt: getPlannerSystemPrompt(loadRules, stateless ? { includeProjectInstructions: false } : undefined),
+        systemPrompt: getPlannerSystemPrompt(loadRules, { includeProjectInstructions: !stateless, interactive }),
         userMessage: [{ role: 'user', content: userContent }],
       } as const
     }
@@ -93,40 +92,37 @@ async function createPlan(input: CreatePlanInput, context: BaseWorkflowContext<C
   if (additionalTools?.mcpTools) {
     agentTools.push(...additionalTools.mcpTools)
   }
-  if (interactive) {
-    agentTools.push(askFollowupQuestion)
-  }
-
   const inputMessages = await getMessages()
+  const outputSchema = interactive ? PlanSchema : NoninteractivePlanSchema
 
   const result = await step('plan', async () => {
     return await agentWorkflow(
       {
         ...inputMessages,
         tools: agentTools,
-        outputSchema: PlanSchema,
-        outputContract: buildStructuredOutputContract(PlanSchema),
+        outputSchema,
+        outputContract: buildStructuredOutputContract(outputSchema),
       },
       context,
     )
   })
 
   if (result.type === 'Exit' && result.object) {
-    const { plan, question, reason, files: filePaths } = result.object
+    const { plan, reason, files: filePaths } = result.object
 
     if (reason) {
       return { reason, messages: result.messages }
     }
 
-    if (question) {
-      return { plan: plan || inputPlan, question, messages: result.messages }
+    if ('question' in result.object && result.object.question) {
+      return { plan: inputPlan, question: result.object.question, messages: result.messages }
     }
 
     const outputFiles: { path: string; content: string }[] = []
     if (filePaths) {
       for (const path of filePaths) {
         const content = await tools.readFile({ path })
-        if (content) {
+        if (content != null) {
           outputFiles.push({ path, content })
         }
       }
@@ -201,6 +197,13 @@ export const planWorkflow: WorkflowFn<
     state = await step(`plan-iteration-${count++}`, async () => {
       switch (state) {
         case 'Generating': {
+          if (!currentTask && mode === 'noninteractive') {
+            if (!plan) {
+              reason = 'A task or existing plan is required in noninteractive mode.'
+              return 'Done'
+            }
+            currentTask = 'Review and improve the plan'
+          }
           if (!currentTask) {
             const message = plan ? 'How would you like to improve the plan?' : 'What is the task you want to plan?'
             const defaultTask = plan ? 'Review and improve the plan' : undefined
