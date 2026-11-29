@@ -9,18 +9,6 @@ import type { Skill, SkillContext, SkillMetadata, SkillReference } from './types
 import { SkillDiscoveryError, skillMetadataSchema } from './types.js'
 
 /**
- * PERFORMANCE CONSIDERATION
- *
- * The current implementation eagerly loads all skill files into memory during
- * discovery. This means every CLI command reads the full content of all skills
- * from disk, which can cause performance degradation with many skills.
- *
- * Future optimization: Implement lazy loading where discoverAll() only reads
- * SKILL.md metadata, and full skill content is loaded on-demand when the loadSkill
- * tool is called. This would significantly improve CLI startup time.
- */
-
-/**
  * List of binary file extensions that should not be loaded as text
  */
 const BINARY_EXTENSIONS = [
@@ -190,8 +178,7 @@ export class SkillDiscoveryService {
    * Discover skills in a specific directory
    */
   async discoverInDirectory(dir: string, source: 'personal' | 'project' | 'plugin'): Promise<SkillReference[]> {
-    const exists = typeof this.fs.exists === 'boolean' ? this.fs.exists(dir) : await this.fs.exists(dir)
-    if (!exists) {
+    if (!(await this.fs.exists(dir))) {
       return []
     }
 
@@ -206,8 +193,7 @@ export class SkillDiscoveryService {
       const skillPath = this.fs.join(dir, entry.name)
       const skillMdPath = this.fs.join(skillPath, 'SKILL.md')
 
-      const skillMdExists = typeof this.fs.exists === 'boolean' ? this.fs.exists(skillMdPath) : await this.fs.exists(skillMdPath)
-      if (!skillMdExists) {
+      if (!(await this.fs.exists(skillMdPath))) {
         continue
       }
 
@@ -228,7 +214,7 @@ export class SkillDiscoveryService {
 
         if (error instanceof SkillDiscoveryError) {
           message = error.message
-          path = error.path
+          path = error.path || skillPath
         } else if (error instanceof ZodError) {
           message = error.issues[0]?.message ?? 'Invalid skill metadata'
         } else if (error instanceof Error) {
@@ -249,11 +235,6 @@ export class SkillDiscoveryService {
     const skills: SkillReference[] = []
 
     for (const pluginDir of this.pluginSkillsDirs) {
-      const exists = typeof this.fs.exists === 'boolean' ? this.fs.exists(pluginDir) : await this.fs.exists(pluginDir)
-      if (!exists) {
-        continue
-      }
-
       const pluginSkills = await this.discoverInDirectory(pluginDir, 'plugin')
       skills.push(...pluginSkills)
     }
@@ -267,62 +248,15 @@ export class SkillDiscoveryService {
   async loadSkill(skillPath: string, source: 'personal' | 'project' | 'plugin'): Promise<Skill> {
     const skillMdPath = this.fs.join(skillPath, 'SKILL.md')
 
-    const skillMdExists = typeof this.fs.exists === 'boolean' ? this.fs.exists(skillMdPath) : await this.fs.exists(skillMdPath)
-    if (!skillMdExists) {
+    if (!(await this.fs.exists(skillMdPath))) {
       throw new SkillDiscoveryError('SKILL.md not found', skillPath)
     }
 
     const content = await this.fs.readFile(skillMdPath)
     const { metadata, content: instructions } = this.parseSkillMd(content)
 
-    // Load additional files
     const files = new Map<string, string>()
-    let totalSize = 0
-    const entries = await this.fs.readdir(skillPath)
-
-    for (const entry of entries) {
-      if (entry.name === 'SKILL.md') {
-        continue
-      }
-
-      const filePath = this.fs.join(skillPath, entry.name)
-
-      if (entry.isFile) {
-        // Skip binary files to avoid corruption
-        if (isBinaryFile(entry.name)) {
-          continue
-        }
-
-        // Check file size before reading to prevent OOM
-        const fileStats = await this.fs.stat(filePath)
-        const fileSize = fileStats.size
-        if (fileSize > SKILL_LIMITS.MAX_FILE_SIZE) {
-          throw new SkillDiscoveryError(`File size exceeds limit (${fileSize} > ${SKILL_LIMITS.MAX_FILE_SIZE}): ${entry.name}`, skillPath)
-        }
-
-        // Check if we would exceed the total skill size limit
-        if (totalSize + fileSize > SKILL_LIMITS.MAX_SKILL_SIZE) {
-          throw new SkillDiscoveryError(
-            `Total skill size exceeds limit (${totalSize + fileSize} > ${SKILL_LIMITS.MAX_SKILL_SIZE}): ${skillPath}`,
-            skillPath,
-          )
-        }
-
-        const fileContent = await tryReadTextFile(filePath, this.fs)
-        if (fileContent === null) {
-          // Skip binary files - don't count them towards total size
-          continue
-        }
-
-        // Track cumulative size to prevent resource exhaustion
-        totalSize += fileSize
-
-        files.set(entry.name, fileContent)
-      } else if (entry.isDirectory) {
-        // Recursively load directory contents and update total size
-        totalSize = await this.loadDirectoryFiles(filePath, entry.name, files, 0, totalSize)
-      }
-    }
+    await this.#loadDirectoryFiles(skillPath, '', files, 0, 0)
 
     return {
       metadata,
@@ -349,59 +283,30 @@ export class SkillDiscoveryService {
     const frontmatter = match[1] ?? ''
     const instructions = match[2] ?? ''
 
-    const metadata = this.parseMetadata(frontmatter)
-    return { metadata, content: instructions }
-  }
-
-  /**
-   * Parse and validate YAML frontmatter
-   */
-  private parseMetadata(frontmatter: string): SkillMetadata {
-    const parsed = parse(frontmatter)
-    return skillMetadataSchema.parse(parsed)
+    return { metadata: skillMetadataSchema.parse(parse(frontmatter)), content: instructions }
   }
 
   /**
    * Recursively load files from a directory into the files map
    * @returns The total size of all files loaded (in bytes)
    */
-  private async loadDirectoryFiles(
+  async #loadDirectoryFiles(
     dirPath: string,
     prefix: string,
     files: Map<string, string>,
-    depth = 0,
-    currentTotal: number = 0,
+    depth: number,
+    currentTotal: number,
   ): Promise<number> {
     const { MAX_DEPTH, MAX_FILES } = SKILL_LIMITS
     let totalSize = currentTotal
+    if (depth > MAX_DEPTH + 1 || files.size >= MAX_FILES) return totalSize
 
-    // Prevent stack overflow from deep recursion
-    if (depth > MAX_DEPTH) {
-      return totalSize
-    }
-
-    // Prevent memory exhaustion from too many files
-    if (files.size >= MAX_FILES) {
-      return totalSize
-    }
-
-    // Check if the current directory (from prefix) should be ignored
-    const currentDirName = prefix.split('/').pop() ?? prefix
-    if ((IGNORED_DIRECTORIES as readonly string[]).includes(currentDirName)) {
-      return totalSize
-    }
-
-    const entries = await this.fs.readdir(dirPath)
-
-    for (const entry of entries) {
-      // Check file count limit before processing each entry
-      if (files.size >= MAX_FILES) {
-        break
-      }
+    for (const entry of await this.fs.readdir(dirPath)) {
+      if (files.size >= MAX_FILES) break
+      if (!prefix && entry.name === 'SKILL.md') continue
 
       const filePath = this.fs.join(dirPath, entry.name)
-      // Normalize key to avoid double slashes
-      const key = `${prefix}/${entry.name}`.replace(/\/+/g, '/')
+      const key = prefix ? `${prefix}/${entry.name}` : entry.name
 
       if (entry.isFile) {
         // Skip binary files to avoid corruption
@@ -439,7 +344,7 @@ export class SkillDiscoveryService {
         if ((IGNORED_DIRECTORIES as readonly string[]).includes(entry.name)) {
           continue
         }
-        totalSize = await this.loadDirectoryFiles(filePath, key, files, depth + 1, totalSize)
+        totalSize = await this.#loadDirectoryFiles(filePath, key, files, depth + 1, totalSize)
       }
     }
 

@@ -1,6 +1,5 @@
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
-import { ulid } from 'ulid'
 import { StateCorruptionError } from './errors'
 import type { AgentConfig, AgentState, Task } from './types'
 
@@ -12,8 +11,10 @@ export class AgentStateManager {
   #stateFilePath: string
   #saveTimer: NodeJS.Timeout | null = null
   #checkpointDir: string
+  readonly #sessionId: string
 
-  constructor(stateDir: string, _sessionId: string) {
+  constructor(stateDir: string, sessionId: string) {
+    this.#sessionId = sessionId
     this.#stateFilePath = path.join(stateDir, 'agent-state.json')
     this.#checkpointDir = path.join(stateDir, 'checkpoints')
   }
@@ -23,7 +24,7 @@ export class AgentStateManager {
    */
   async initialize(config: AgentConfig): Promise<AgentState> {
     this.#state = {
-      sessionId: this.generateSessionId(),
+      sessionId: this.#sessionId,
       currentMode: 'idle',
       config,
       taskQueue: [],
@@ -40,7 +41,7 @@ export class AgentStateManager {
         modeTransitions: [],
       },
       session: {
-        id: this.generateSessionId(),
+        id: this.#sessionId,
         iterationCount: 0,
         parentPid: process.ppid,
         pid: process.pid,
@@ -275,13 +276,6 @@ export class AgentStateManager {
     } catch {
       // Ignore if file doesn't exist
     }
-  }
-
-  /**
-   * Generate unique session ID using ULID
-   */
-  private generateSessionId(): string {
-    return `session-${ulid()}`
   }
 
   /**

@@ -120,7 +120,7 @@ skillsCommand
       if (skill.files.size > 0) {
         logger.info('')
         logger.info(`Supporting Files (${skill.files.size}):`)
-        for (const [name] of skill.files.keys()) {
+        for (const name of skill.files.keys()) {
           logger.info(`  - ${name}`)
         }
         logger.info('')

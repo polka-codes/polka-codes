@@ -1269,76 +1269,73 @@ export function createDynamicWorkflow<
   const validation = validateWorkflowFile(definition, options.toolInfo && new Set(options.toolInfo.map((tool) => tool.name)))
   if (!validation.success) throw new Error(`Workflow validation failed:\n${validation.errors.join('\n')}`)
 
-  const runInternal = async (
-    workflowId: string,
-    input: Record<string, unknown>,
-    context: TContext,
-    inheritedState: Record<string, unknown>,
-  ): Promise<unknown> => {
-    context = withStepScope(context, `workflow:${encodeURIComponent(workflowId)}`)
-    const workflow = definition.workflows[workflowId]
-    if (!workflow) {
-      const builtIn = options.builtInWorkflows?.[workflowId]
-      if (builtIn) {
-        context.logger.info(`[Workflow] Delegating to built-in workflow '${workflowId}'`)
-        // Built-in workflows are typed as WorkflowFn<any, any, any>, so we need to cast context
-        // TODO: Improve built-in workflow typing to preserve context type constraints
-        return await builtIn(input, context as BaseWorkflowContext<ToolRegistry>)
+  return async (workflowId: string, input: Record<string, unknown>, context: TContext, builtInInput?: Record<string, unknown>) => {
+    const runInternal = async (
+      workflowId: string,
+      input: Record<string, unknown>,
+      context: TContext,
+      inheritedState: Record<string, unknown>,
+    ): Promise<unknown> => {
+      context = withStepScope(context, `workflow:${encodeURIComponent(workflowId)}`)
+      const workflow = definition.workflows[workflowId]
+      if (!workflow) {
+        const builtIn = options.builtInWorkflows?.[workflowId]
+        if (builtIn) {
+          context.logger.info(`[Workflow] Delegating to built-in workflow '${workflowId}'`)
+          return await builtIn({ ...input, ...builtInInput }, context)
+        }
+        throw new Error(`Workflow '${workflowId}' not found`)
       }
-      throw new Error(`Workflow '${workflowId}' not found`)
-    }
 
-    // Validate inputs and apply defaults
-    const validatedInput = validateAndApplyDefaults(workflowId, workflow, input)
+      // Validate inputs and apply defaults
+      const validatedInput = validateAndApplyDefaults(workflowId, workflow, input)
 
-    context.logger.info(`[Workflow] Starting workflow '${workflowId}'`)
-    context.logger.debug(`[Workflow] Input: ${JSON.stringify(validatedInput)}`)
-    context.logger.debug(`[Workflow] Inherited state: ${JSON.stringify(inheritedState)}`)
-    context.logger.debug(`[Workflow] Steps: ${workflow.steps.map((s) => ('id' in s ? s.id : '<control flow>')).join(', ')}`)
+      context.logger.info(`[Workflow] Starting workflow '${workflowId}'`)
+      context.logger.debug(`[Workflow] Input: ${JSON.stringify(validatedInput)}`)
+      context.logger.debug(`[Workflow] Inherited state: ${JSON.stringify(inheritedState)}`)
+      context.logger.debug(`[Workflow] Steps: ${workflow.steps.map((s) => ('id' in s ? s.id : '<control flow>')).join(', ')}`)
 
-    const state: Record<string, unknown> = { ...inheritedState }
-    let lastOutput: unknown
+      const state: Record<string, unknown> = { ...inheritedState }
+      let lastOutput: unknown
 
-    for (let i = 0; i < workflow.steps.length; i++) {
-      const stepDef = workflow.steps[i]
-      const stepId = getStepId(stepDef)
+      for (let i = 0; i < workflow.steps.length; i++) {
+        const stepDef = workflow.steps[i]
+        const stepId = getStepId(stepDef)
 
-      context.logger.info(`[Workflow] Step ${i + 1}/${workflow.steps.length}: ${stepId}`)
+        context.logger.info(`[Workflow] Step ${i + 1}/${workflow.steps.length}: ${stepId}`)
 
-      // Execute control flow step
-      const { result } = await executeControlFlowStep(
-        stepDef,
-        workflowId,
-        validatedInput,
-        state,
-        withStepScope(context, `step:${i}`),
-        options,
-        runInternal,
-        0, // loop depth
-      )
-
-      lastOutput = result
-
-      // Store output if specified
-      storeStepOutput(stepDef, result, state)
-
-      if ('id' in stepDef && stepDef.output) {
-        context.logger.debug(
-          `[Workflow] Step output stored as '${stepDef.output}': ${typeof lastOutput === 'object' ? JSON.stringify(lastOutput).substring(0, 200) : lastOutput}`,
+        // Execute control flow step
+        const { result } = await executeControlFlowStep(
+          stepDef,
+          workflowId,
+          validatedInput,
+          state,
+          withStepScope(context, `step:${i}`),
+          options,
+          runInternal,
+          0, // loop depth
         )
+
+        lastOutput = result
+
+        // Store output if specified
+        storeStepOutput(stepDef, result, state)
+
+        if ('id' in stepDef && stepDef.output) {
+          context.logger.debug(
+            `[Workflow] Step output stored as '${stepDef.output}': ${typeof lastOutput === 'object' ? JSON.stringify(lastOutput).substring(0, 200) : lastOutput}`,
+          )
+        }
       }
-    }
 
-    context.logger.info(`[Workflow] Completed workflow '${workflowId}'`)
-    if (workflow.output) {
-      context.logger.debug(`[Workflow] Returning output field: ${workflow.output}`)
-      return state[workflow.output]
+      context.logger.info(`[Workflow] Completed workflow '${workflowId}'`)
+      if (workflow.output) {
+        context.logger.debug(`[Workflow] Returning output field: ${workflow.output}`)
+        return state[workflow.output]
+      }
+      context.logger.debug(`[Workflow] Returning full state with keys: ${Object.keys(state).join(', ')}`)
+      return state
     }
-    context.logger.debug(`[Workflow] Returning full state with keys: ${Object.keys(state).join(', ')}`)
-    return state
-  }
-
-  return async (workflowId: string, input: Record<string, unknown>, context: TContext) => {
     return await runInternal(workflowId, input, context, {})
   }
 }

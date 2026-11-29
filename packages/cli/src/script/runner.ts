@@ -21,7 +21,7 @@
  */
 
 import { existsSync } from 'node:fs'
-import { relative, resolve } from 'node:path'
+import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { Logger, ScriptConfig } from '@polka-codes/core'
 import { createErrorClass } from '@polka-codes/core'
@@ -138,7 +138,7 @@ export function validateScriptPath(scriptPath: string, projectRoot: string = pro
   const relativePath = relative(normalizedRoot, normalizedScript)
 
   // Check for path traversal attempts (.. segments at start or in path components)
-  if (relativePath.startsWith('..')) {
+  if (relativePath === '..' || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath)) {
     throw new ScriptValidationError(`Script path '${scriptPath}' is outside project directory`)
   }
 
@@ -253,7 +253,8 @@ export class ScriptRunner {
     const { scriptPath, args, logger, timeout = 300000, context } = options
 
     // Validate script path
-    validateScriptPath(scriptPath)
+    const projectRoot = context.projectRoot ?? process.cwd()
+    validateScriptPath(scriptPath, projectRoot)
 
     // Log execution start
     logger.debug(`Executing script: ${scriptPath}`)
@@ -262,9 +263,8 @@ export class ScriptRunner {
 
     try {
       // Execute with timeout
-      const returnValue = await this.withTimeout(timeout, async () => {
+      const returnValue = await this.#withTimeout(scriptPath, timeout, async () => {
         // Resolve script path relative to project root (where config was loaded)
-        const projectRoot = context.projectRoot || process.cwd()
         const absolutePath = resolve(projectRoot, scriptPath)
 
         // Cache busting ensures we reload the script on each execution
@@ -289,9 +289,9 @@ export class ScriptRunner {
 
         // Build script context with logger and project root
         const scriptContext: ScriptContext = {
+          ...context,
           logger,
           projectRoot,
-          ...context, // Spread additional context (config, etc.)
         }
 
         // Execute the main function with args and context
@@ -322,7 +322,7 @@ export class ScriptRunner {
       }
 
       // Show helpful hint for debugging
-      logger.info(`💡 Tip: Run with --verbose=1 for more details`)
+      logger.info('Run with --verbose for more details.')
 
       return {
         success: false,
@@ -339,22 +339,13 @@ export class ScriptRunner {
    * @returns Promise<T>
    * @throws {ScriptTimeoutError} if timeout is exceeded
    */
-  private withTimeout<T>(ms: number, fn: () => Promise<T>): Promise<T> {
+  #withTimeout<T>(scriptPath: string, ms: number, fn: () => Promise<T>): Promise<T> {
     let timeoutHandle: ReturnType<typeof setTimeout> | undefined
     const timeoutPromise = new Promise<never>((_, reject) => {
-      timeoutHandle = setTimeout(() => reject(new ScriptTimeoutError('script', ms)), ms)
+      timeoutHandle = setTimeout(() => reject(new ScriptTimeoutError(scriptPath, ms)), ms)
     })
 
-    return Promise.race([fn(), timeoutPromise]).then(
-      (result) => {
-        if (timeoutHandle) clearTimeout(timeoutHandle)
-        return result
-      },
-      (error) => {
-        if (timeoutHandle) clearTimeout(timeoutHandle)
-        throw error
-      },
-    )
+    return Promise.race([fn(), timeoutPromise]).finally(() => clearTimeout(timeoutHandle))
   }
 
   /**

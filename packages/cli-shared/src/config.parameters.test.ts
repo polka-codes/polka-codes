@@ -249,11 +249,10 @@ providers:
   })
 
   describe('loadConfig edge cases', () => {
-    test('returns undefined on missing config file', async () => {
+    test('allows an absent default config but reports a missing explicit config', async () => {
       const configPath = join(testSubDir, 'nonexistent.yml')
-      const result = await loadConfig(configPath, testSubDir, testHomeDir)
-      // Missing config files should not throw - they should return undefined
-      expect(result).toBeUndefined()
+      expect(await loadConfig([], testSubDir, testHomeDir)).toBeUndefined()
+      await expect(loadConfig(configPath, testSubDir, testHomeDir)).rejects.toThrow('nonexistent.yml')
     })
 
     test('throws on invalid YAML', async () => {

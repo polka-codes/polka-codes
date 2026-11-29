@@ -49,7 +49,7 @@ function isIgnored(path: string, directory: boolean, layers: IgnoreLayer[]): boo
  *
  * Returns `[files, limitReached]`:
  *   - `files` is the array of file paths (relative to `cwd`)
- *   - `limitReached` is `true` if `maxCount` was hit, otherwise `false`
+ *   - `limitReached` is `true` if any files were omitted
  *   - When truncated, adds markers like `path/to/dir/(files omitted)` for truncated directories
  */
 export async function listFiles(
@@ -73,9 +73,6 @@ export async function listFiles(
   // Final results (relative to `cwd`) and indicator if we reached the limit
   const results: string[] = []
 
-  // Track directories we've seen to avoid duplicate "(files omitted)" markers
-  const processedDirs = new Set<string>()
-
   // BFS queue
   // Each entry holds the directory path, patterns, and relative path
   const queue: Array<{ path: string; layers: IgnoreLayer[]; relPath: string }> = [
@@ -90,9 +87,6 @@ export async function listFiles(
   while (queue.length > 0) {
     // biome-ignore lint/style/noNonNullAssertion: checked above
     const { path: currentPath, layers: parentLayers, relPath: currentRelPath } = queue.shift()!
-
-    // Mark this directory as processed
-    processedDirs.add(currentRelPath)
 
     // Merge parent's patterns with local .gitignore
     const currentLayers = includeIgnored ? parentLayers : await extendLayers(parentLayers, currentPath)
@@ -118,35 +112,12 @@ export async function listFiles(
           })
         }
       } else {
-        results.push(relPath)
         if (results.length >= maxCount) {
-          // We've hit the limit, add "(files omitted)" markers for directories
-          // still in the queue and the current directory if we haven't processed all its files
-
-          // First, check if there are remaining files in the current directory
-          const remainingEntries = entries.slice(entries.indexOf(entry) + 1)
-          const hasRemainingFiles = remainingEntries.some(
-            (e) => !e.isDirectory() && !isIgnored(join(currentPath, e.name), false, currentLayers),
-          )
-
-          if (hasRemainingFiles) {
-            const marker = `${currentRelPath}/(files omitted)`
-            results.push(marker)
-          }
-
-          // Then add markers for all directories still in the queue
-          for (const queueItem of queue) {
-            // Only add markers for directories we haven't processed yet
-            if (!processedDirs.has(queueItem.relPath)) {
-              const marker = `${queueItem.relPath}/(files omitted)`
-              results.push(marker)
-              processedDirs.add(queueItem.relPath) // Mark as processed to avoid duplicates
-            }
-          }
-
+          results.push(`${currentRelPath}/(files omitted)`, ...queue.map((item) => `${item.relPath}/(files omitted)`))
           results.sort()
           return [results, true]
         }
+        results.push(relPath)
       }
     }
   }

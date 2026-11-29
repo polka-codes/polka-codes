@@ -55,7 +55,7 @@ export class AutonomousAgent {
   constructor(config: AgentConfig, context: CliWorkflowContext) {
     this.#config = config
     this.#context = context
-    this.#sessionId = this.generateSessionId()
+    this.#sessionId = context.sessionId
 
     // Determine state directory
     const stateDir = config.stateDir || path.join(process.cwd(), '.polka', 'agent-state')
@@ -524,13 +524,6 @@ export class AutonomousAgent {
 
       return false
     }
-  }
-
-  /**
-   * Generate unique session ID
-   */
-  private generateSessionId(): string {
-    return `agent-${ulid()}`
   }
 
   /**

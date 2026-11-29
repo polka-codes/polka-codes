@@ -143,6 +143,12 @@ scripts:
     permissions:
       fs: write
       network: true
+
+  # YAML workflow with a default input
+  inspect:
+    workflow: examples/planner.yml
+    input:
+      goal: Inspect the project setup
 ```
 
 ### Running Scripts
@@ -212,74 +218,11 @@ scripts:
 
 The following command names are reserved and cannot be used for custom scripts:
 
-- `code`, `commit`, `pr`, `review`, `fix`, `plan`, `workflow`, `run`, `init`, `meta`
+- `code`, `commit`, `pr`, `review`, `fix`, `plan`, `task`, `workflow`, `run`, `init`, `agent`, `mcp-server`, `memory`, `meta`, `skills`
 
-## Checkpoint & Resume
+## Agent State
 
-Polka Codes automatically creates checkpoints during agent runs, allowing you to save your work state and resume later.
-
-### Listing Checkpoints
-
-View all available checkpoints:
-
-```bash
-polka checkpoints
-```
-
-Output example:
-
-```
-Found 2 checkpoint(s):
-
-1. feature-complete - Jan 4, 2025, 3:00:00 PM (5m ago)
-   Completed: 10 task(s)
-
-2. initial-state - Jan 4, 2025, 2:00:00 PM (1h 5m ago)
-   Queue: 15 task(s)
-   Next: Implement user authentication
-
-Resume with:
-  bun polka continue feature-complete
-```
-
-For more details:
-
-```bash
-polka checkpoints --verbose
-```
-
-### Resuming from Checkpoints
-
-Resume from the most recent checkpoint:
-
-```bash
-polka continue
-```
-
-Resume from a specific checkpoint:
-
-```bash
-polka continue feature-complete
-```
-
-The continue command will show you:
-
-- What tasks were completed
-- What tasks failed
-- What tasks are pending
-- Instructions to manually restore and continue
-
-**Note**: Full automatic resume is planned for a future release. Currently, the command provides clear instructions for manual restoration.
-
-### Working Directory
-
-Checkpoints are stored in your project's `.polka/agent-state/checkpoints/` directory. Each checkpoint contains:
-
-- Session ID and timestamp
-- Task queue status
-- Completed and failed tasks
-- Execution history
-- Metrics and performance data
+The experimental `polka agent` command writes its current session, task queue, history, and metrics to `.polka/agent-state/agent-state.json` in the project directory.
 
 ## MCP Integration
 

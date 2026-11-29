@@ -141,39 +141,6 @@ polka workflow -f my-workflow.workflow
 polka workflow -f custom.workflow -w customWorkflow
 ```
 
-### Checkpoint Commands
-
-#### `checkpoints`
-
-List available checkpoints for resuming work.
-
-```bash
-polka checkpoints              # List all checkpoints
-polka checkpoints --verbose    # Show detailed info
-```
-
-**Output shows:**
-
-- Checkpoint name and timestamp
-- Completed, failed, and pending tasks
-- Instructions to resume
-
-#### `continue`
-
-Resume work from a checkpoint.
-
-```bash
-polka continue                    # Resume latest checkpoint
-polka continue <checkpoint-name>  # Resume specific checkpoint
-polka continue --list             # List checkpoints in continue mode
-```
-
-**Features:**
-
-- Shows task status (completed, failed, pending)
-- Provides instructions to restore state
-- Helps continue from where you left off
-
 ### Utility Commands
 
 #### `init`
@@ -202,8 +169,8 @@ polka run deploy -- --prod    # Pass arguments to script
 Manage agent skills.
 
 ```bash
-polka skills                   # List available skills
-polka skills create            # Create new skill
+polka skills list              # List available skills
+polka init skill my-skill      # Create a skill
 ```
 
 ### Advanced Commands

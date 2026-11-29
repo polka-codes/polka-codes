@@ -155,9 +155,11 @@ export function prepareGenerateTextRequest(input: Pick<GenerateTextInput, 'messa
 }
 
 async function createPullRequest(input: { title: string; description: string }, _context: ToolCallContext) {
-  spawnSync('gh', ['pr', 'create', '--title', input.title, '--body', input.description], {
+  const result = spawnSync('gh', ['pr', 'create', '--title', input.title, '--body', input.description], {
     stdio: 'inherit',
   })
+  if (result.error) throw result.error
+  if (result.status !== 0) throw new Error(`gh pr create failed (${result.signal ?? `exit code ${result.status}`}).`)
   return { title: input.title, description: input.description }
 }
 
@@ -165,9 +167,8 @@ async function createCommit(input: { message: string }, _context: ToolCallContex
   const result = spawnSync('git', ['commit', '-m', input.message], {
     stdio: 'inherit',
   })
-  if (result.status !== 0) {
-    throw new Error('Commit failed')
-  }
+  if (result.error) throw result.error
+  if (result.status !== 0) throw new Error(`git commit failed (${result.signal ?? `exit code ${result.status}`}).`)
   return { message: input.message }
 }
 

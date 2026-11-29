@@ -19,7 +19,10 @@ export class PricingService {
   #cache: Map<string, CachedPricing> | null = null
   #loadPromise: Promise<void> | null = null
 
-  constructor(fallbackPrices: Record<string, Record<string, Partial<ModelInfo>>> = {}) {
+  constructor(
+    fallbackPrices: Record<string, Record<string, Partial<ModelInfo>>> = {},
+    cacheFile = join(homedir(), '.config', 'polkacodes', 'pricing-cache.json'),
+  ) {
     // Normalize fallback price keys (remove dots and dashes) to match lookup behavior
     const normalized: Record<string, Record<string, ModelInfo>> = {}
     for (const [provider, providerInfo] of Object.entries(fallbackPrices)) {
@@ -36,7 +39,7 @@ export class PricingService {
       }
     }
     this.#fallbackPrices = normalized
-    this.#cacheFile = join(homedir(), '.config', 'polkacodes', 'pricing-cache.json')
+    this.#cacheFile = cacheFile
   }
 
   async #load(): Promise<void> {

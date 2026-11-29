@@ -48,6 +48,14 @@ defaultModel: claude-3-opus
     expect(config?.defaultModel).toBe('claude-3-opus')
   })
 
+  test('resolves a named config and its rule file from the selected directory', async () => {
+    writeFileSync(join(testSubDir, 'custom.yml'), 'rules:\n  - path: local-rules.md\n')
+    writeFileSync(join(testSubDir, 'local-rules.md'), 'Prefer explicit names.')
+
+    const config = await loadConfig('custom.yml', testSubDir, testHomeDir)
+    expect(config?.rules).toBe('Prefer explicit names.')
+  })
+
   test('rejects malformed project YAML for both discovered and explicit paths', async () => {
     const configPath = join(testSubDir, '.polkacodes.yml')
     writeFileSync(configPath, 'rules: [broken')
@@ -315,12 +323,9 @@ rules: local-rule
   })
 
   test('parses example.polkacodes.yml successfully', async () => {
-    const fetchSpy = spyOn(global, 'fetch').mockImplementation((() => Promise.resolve(new Response('mock rule content'))) as any)
-    try {
-      await loadConfig('example.polkacodes.yml')
-    } finally {
-      fetchSpy.mockRestore()
-    }
+    const config = await loadConfig('example.polkacodes.yml', process.cwd(), testHomeDir)
+    expect(config?.scripts?.['plan-change']).toMatchObject({ workflow: 'examples/planner.yml' })
+    expect(config?.rules).toContain('# AGENTS.md')
   })
 
   test('handles both string and array rules formats', async () => {

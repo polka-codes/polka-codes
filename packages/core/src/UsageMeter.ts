@@ -82,9 +82,9 @@ export class UsageMeter {
     const metadata = (providerMetadata?.[providerMetadataKey] ?? {}) as Record<string, unknown>
 
     // Provider format: inputTokens: { total, noCache, cacheRead, cacheWrite }
-    const inputTokens = usage.inputTokens?.noCache ?? usage.inputTokens?.total ?? 0
-    const cachedReadTokens = usage.inputTokens?.cacheRead ?? 0
-    const cachedWriteTokens = usage.inputTokens?.cacheWrite ?? 0
+    const cachedReadTokens = usage.inputTokens.cacheRead ?? 0
+    const cachedWriteTokens = usage.inputTokens.cacheWrite ?? 0
+    const inputTokens = usage.inputTokens.noCache ?? Math.max(0, (usage.inputTokens.total ?? 0) - cachedReadTokens - cachedWriteTokens)
     const outputTokens = usage.outputTokens?.total ?? (usage.outputTokens?.text ?? 0) + (usage.outputTokens?.reasoning ?? 0)
 
     return this.#calculateCost(inputTokens, outputTokens, cachedReadTokens, cachedWriteTokens, providerMetadataKey, metadata, modelInfo)
@@ -97,9 +97,9 @@ export class UsageMeter {
     // AI package format: inputTokens: number, inputTokenDetails: { noCacheTokens, cacheReadTokens, cacheWriteTokens }
     const details = usage.inputTokenDetails
     const outputDetails = usage.outputTokenDetails
-    const inputTokens = details?.noCacheTokens ?? usage.inputTokens ?? 0
     const cachedReadTokens = details?.cacheReadTokens ?? 0
     const cachedWriteTokens = details?.cacheWriteTokens ?? 0
+    const inputTokens = details?.noCacheTokens ?? Math.max(0, (usage.inputTokens ?? 0) - cachedReadTokens - cachedWriteTokens)
     const outputTokens = usage.outputTokens ?? (outputDetails?.textTokens ?? 0) + (outputDetails?.reasoningTokens ?? 0)
 
     return this.#calculateCost(inputTokens, outputTokens, cachedReadTokens, cachedWriteTokens, providerMetadataKey, metadata, modelInfo)
@@ -114,56 +114,34 @@ export class UsageMeter {
     metadata: Record<string, unknown>,
     modelInfo: ModelInfo,
   ) {
-    const getNumber = (obj: Record<string, unknown>, key: string): number | undefined => {
-      const value = obj[key]
-      return typeof value === 'number' ? value : undefined
+    let input = inputTokens
+    let uncached = inputTokens
+    let cacheWrite = cachedWriteTokens
+    const legacyCacheMiss = typeof metadata.promptCacheMissTokens === 'number' ? metadata.promptCacheMissTokens : undefined
+    if (providerMetadataKey === 'anthropic') {
+      cacheWrite = legacyCacheMiss ?? cacheWrite
+      input += cacheWrite + cachedReadTokens
+    } else if (providerMetadataKey === 'deepseek') {
+      uncached = legacyCacheMiss ?? uncached
+      cacheWrite = 0
     }
 
-    switch (providerMetadataKey) {
-      case 'openrouter': {
-        const usage = metadata.usage
-        const cost = typeof usage === 'object' && usage !== null && 'cost' in usage && typeof usage.cost === 'number' ? usage.cost : 0
-        return {
-          input: inputTokens,
-          output: outputTokens,
-          cachedRead: cachedReadTokens,
-          cost,
-        }
-      }
-      case 'anthropic': {
-        const cacheWrite = getNumber(metadata, 'promptCacheMissTokens') ?? cachedWriteTokens
-        return {
-          input: inputTokens + cacheWrite + cachedReadTokens,
-          output: outputTokens,
-          cachedRead: cachedReadTokens,
-          cost:
-            (inputTokens * modelInfo.inputPrice +
-              outputTokens * modelInfo.outputPrice +
-              cacheWrite * modelInfo.cacheWritesPrice +
-              cachedReadTokens * modelInfo.cacheReadsPrice) /
-            TOKENS_PER_UNIT,
-        }
-      }
-      case 'deepseek': {
-        const cacheWrite = getNumber(metadata, 'promptCacheMissTokens') ?? cachedWriteTokens
-        return {
-          input: inputTokens,
-          output: outputTokens,
-          cachedRead: cachedReadTokens,
-          cost:
-            (outputTokens * modelInfo.outputPrice + cacheWrite * modelInfo.inputPrice + cachedReadTokens * modelInfo.cacheReadsPrice) /
-            TOKENS_PER_UNIT,
-        }
-      }
-      default: {
-        return {
-          input: inputTokens,
-          output: outputTokens,
-          cachedRead: cachedReadTokens,
-          cost: (inputTokens * modelInfo.inputPrice + outputTokens * modelInfo.outputPrice) / TOKENS_PER_UNIT,
-        }
-      }
-    }
+    const estimate =
+      (uncached * modelInfo.inputPrice +
+        outputTokens * modelInfo.outputPrice +
+        cachedReadTokens * modelInfo.cacheReadsPrice +
+        cacheWrite * modelInfo.cacheWritesPrice) /
+      TOKENS_PER_UNIT
+    const usage = metadata.usage
+    const reportedCost =
+      providerMetadataKey === 'openrouter' &&
+      typeof usage === 'object' &&
+      usage !== null &&
+      'cost' in usage &&
+      typeof usage.cost === 'number'
+        ? usage.cost
+        : undefined
+    return { input, output: outputTokens, cachedRead: cachedReadTokens, cost: reportedCost ?? estimate }
   }
 
   addUsage(

@@ -216,4 +216,15 @@ describe.skipIf(!gitAvailable)('commitWorkflow', () => {
     await expect(commitWorkflow({ ...defaultInput }, context)).rejects.toThrow('Failed to generate commit message: provider unavailable')
     expect(tools.createCommit).not.toHaveBeenCalled()
   })
+
+  test('stops before message generation when the staged diff fails', async () => {
+    const { context, tools } = createWorkflowTestContext()
+    tools.printChangeFile.mockResolvedValue({ stagedFiles: [{ path: 'src/file.ts', status: 'M' }], unstagedFiles: [] })
+    tools.executeCommand
+      .mockResolvedValueOnce({ exitCode: 0, stdout: 'M\0src/file.ts\0', stderr: '' })
+      .mockResolvedValueOnce({ exitCode: 128, stdout: '', stderr: 'index is unreadable' })
+
+    await expect(commitWorkflow(defaultInput, context)).rejects.toThrow('Could not read the staged diff: index is unreadable')
+    expect(tools.generateText).not.toHaveBeenCalled()
+  })
 })

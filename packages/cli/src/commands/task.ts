@@ -15,6 +15,7 @@ export async function runTask(taskInput: string | undefined, options: { json?: b
     jsonMode: options.json === true,
     ...workflowOpts,
   })
+  if (result.type === 'Error') process.exitCode = 1
 
   // Output JSON if requested
   if (options.json) {

@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'bun:test'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { createPolkaCodesMcpServer } from './sdk-server'
@@ -22,6 +24,23 @@ function getTool(name: string) {
 }
 
 describe('MCP tool contracts', () => {
+  test('uses server config paths and reports an explicit config error over MCP', async () => {
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    const client = new Client({ name: 'config-fixture', version: '1' })
+    const missing = join(tmpdir(), 'polka-mcp-config-missing', 'required.yml')
+    const server = createPolkaCodesMcpServer(tools, logger, undefined, [missing])
+    await server.connect(serverTransport)
+    await client.connect(clientTransport)
+    try {
+      const result = await client.callTool({ name: 'plan', arguments: { task: 'Plan a small documentation fix' } })
+      expect(result.isError).toBe(true)
+      expect(result.content).toEqual([{ type: 'text', text: expect.stringContaining(missing) }])
+    } finally {
+      await client.close()
+      await server.close()
+    }
+  })
+
   test('exposes tool descriptions and input schemas over MCP', async () => {
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
     const client = new Client({ name: 'prompt-fixture', version: '1' })

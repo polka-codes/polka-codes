@@ -28,7 +28,7 @@ async function main(): Promise<void> {
   )
 
   const output = await codegen({
-    config: {},
+    config: { scalars: { DateTime: 'string' } },
     documents,
     filename: fileURLToPath(outputUrl),
     pluginMap: {

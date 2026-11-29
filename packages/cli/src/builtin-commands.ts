@@ -15,6 +15,9 @@ export const BUILT_IN_COMMANDS = [
   'workflow',
   'run',
   'init',
+  'agent',
+  'mcp-server',
+  'memory',
   'meta',
   'skills',
 ] as const

@@ -72,7 +72,7 @@ export const getModel = (config: ModelConfig, debugLogging = false): LanguageMod
 
           if (debugLogging) {
             console.error('-> Request URL:', url)
-            console.error('-> Request Headers:', options?.headers)
+            console.error('-> Request Headers:', redactHeaders(headersToObject(options?.headers)))
             console.error('-> Request Body:')
             console.error(inspect(requestBody, { depth: null, colors: process.stderr.isTTY }))
           }

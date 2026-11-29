@@ -23,6 +23,7 @@ export const prWorkflow: WorkflowFn<PrWorkflowInput & BaseWorkflowInput, { title
   const { diff, commits, branchName } = await step('get-git-info', async () => {
     await checkGhInstalled(tools.executeCommand)
     const branchResult = await tools.executeCommand({ command: 'git', args: ['rev-parse', '--abbrev-ref', 'HEAD'] })
+    if (branchResult.exitCode !== 0) throw new Error(`Could not read the current branch: ${branchResult.stderr.trim()}`)
     const branchName = branchResult.stdout.trim()
     const defaultBranch = await getDefaultBranch(tools.executeCommand)
     if (!defaultBranch) {
@@ -32,11 +33,13 @@ export const prWorkflow: WorkflowFn<PrWorkflowInput & BaseWorkflowInput, { title
       command: 'git',
       args: ['--no-pager', 'log', '--format=%h %B', '--no-color', '--no-merges', '--no-decorate', `${defaultBranch}..HEAD`],
     })
+    if (commitsResult.exitCode !== 0) throw new Error(`Could not read commits for '${defaultBranch}..HEAD': ${commitsResult.stderr.trim()}`)
     const commits = commitsResult.stdout
     const diffResult = await tools.executeCommand({
       command: 'git',
       args: ['--no-pager', 'diff', '--no-color', `${defaultBranch}...HEAD`],
     })
+    if (diffResult.exitCode !== 0) throw new Error(`Could not read the PR diff: ${diffResult.stderr.trim()}`)
     const diff = diffResult.stdout
     return { diff, commits, branchName }
   })

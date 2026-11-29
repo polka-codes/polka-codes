@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { UserCancelledError } from '../errors'
 import type { CliToolRegistry } from '../workflow-tools'
 import { COMMIT_MESSAGE_SYSTEM_PROMPT, formatPromptSection } from './prompts'
-import { type BaseWorkflowInput, type FileChange, formatChangedFiles, parseGitDiffNameStatus } from './workflow.utils'
+import { type BaseWorkflowInput, formatChangedFiles, parseGitDiffNameStatus } from './workflow.utils'
 
 export type CommitWorkflowInput = {
   all?: boolean
@@ -20,74 +20,31 @@ export const commitWorkflow: WorkflowFn<CommitWorkflowInput & BaseWorkflowInput,
   const { step, tools, logger } = context
   const { stagedFiles, unstagedFiles } = await tools.printChangeFile()
 
-  let hasStaged = stagedFiles.length > 0
-  const hasUnstaged = unstagedFiles.length > 0
-
-  // Handle explicit file staging (even if files are already staged)
-  if (input.files && input.files.length > 0) {
-    await step('stage-files', async () => {
-      const result = await tools.executeCommand({
-        command: 'git',
-        args: ['--literal-pathspecs', 'add', '--', ...(input.files ?? [])],
-      })
-      if (result.exitCode !== 0) {
-        throw new Error(`Failed to stage files: ${result.stderr}`)
-      }
-    })
-    hasStaged = true
-  } else if (input.all) {
-    await step('stage-all', async () => {
-      const result = await tools.executeCommand({ command: 'git', args: ['add', '.'] })
-      if (result.exitCode !== 0) {
-        throw new Error(`Failed to stage files: ${result.stderr}`)
-      }
-    })
-    hasStaged = true
-  } else if (!hasStaged && hasUnstaged) {
-    let confirmed = false
-    if (input.interactive !== false) {
-      confirmed = await tools.confirm({
-        message: 'No staged files found. Stage all files?',
-        default: false,
-      })
-    }
-
-    if (confirmed) {
-      await step('stage-all', async () => {
-        const result = await tools.executeCommand({
-          command: 'git',
-          args: ['add', '.'],
-        })
-        if (result.exitCode !== 0) {
-          throw new Error(`Failed to stage files: ${result.stderr}`)
-        }
-      })
-      hasStaged = true
-    } else if (input.interactive !== false) {
-      throw new UserCancelledError()
-    }
+  const files = input.files?.length ? input.files : undefined
+  let stageAll = input.all
+  if (!files && !stageAll && stagedFiles.length === 0 && unstagedFiles.length > 0 && input.interactive) {
+    stageAll = await step('confirm-staging', () => tools.confirm({ message: 'No staged files found. Stage all files?', default: false }))
+    if (!stageAll) throw new UserCancelledError()
   }
 
-  if (!hasStaged) {
+  if (files || stageAll) {
+    await step(files ? 'stage-files' : 'stage-all', async () => {
+      const args = files ? ['--literal-pathspecs', 'add', '--', ...files] : ['add', '.']
+      const result = await tools.executeCommand({ command: 'git', args })
+      if (result.exitCode !== 0) throw new Error(`Failed to stage files: ${result.stderr.trim()}`)
+    })
+  } else if (stagedFiles.length === 0) {
     throw new Error('No files to commit. Aborting.')
   }
 
   const { changedFiles, diff } = await step('get-diff', async () => {
-    // List staged changes for visibility
-    let changedFiles: FileChange[] = []
-    const diffNameStatusResult = await tools.executeCommand({
-      command: 'git',
-      args: ['diff', '--name-status', '-z', '--no-color', '--staged'],
-    })
-    if (diffNameStatusResult.exitCode === 0) {
-      changedFiles = parseGitDiffNameStatus(diffNameStatusResult.stdout)
-    }
-    const diffResult = await tools.executeCommand({
-      command: 'git',
-      args: ['diff', '--staged'],
-    })
-    const diff = diffResult.stdout
-    return { changedFiles, diff }
+    const status = await tools.executeCommand({ command: 'git', args: ['diff', '--name-status', '-z', '--no-color', '--staged'] })
+    if (status.exitCode !== 0) throw new Error(`Could not list staged files: ${status.stderr.trim()}`)
+    if (!status.stdout) throw new Error('No files to commit. Aborting.')
+
+    const patch = await tools.executeCommand({ command: 'git', args: ['diff', '--staged'] })
+    if (patch.exitCode !== 0) throw new Error(`Could not read the staged diff: ${patch.stderr.trim()}`)
+    return { changedFiles: parseGitDiffNameStatus(status.stdout), diff: patch.stdout }
   })
 
   const fileList = formatChangedFiles(changedFiles)

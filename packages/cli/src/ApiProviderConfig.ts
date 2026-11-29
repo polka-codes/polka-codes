@@ -12,6 +12,12 @@ export const DEFAULT_MODELS = {
   [AiProvider.Google]: 'gemini-2.5-pro',
 } as const satisfies Record<AiProvider, string>
 
+export type ModelOverride = {
+  provider?: string
+  model?: string
+  parameters?: Record<string, unknown>
+}
+
 export class ApiProviderConfig {
   readonly defaultProvider?: AiProvider
   readonly providers: Readonly<Partial<Record<AiProvider, ProviderConfig>>>
@@ -25,11 +31,20 @@ export class ApiProviderConfig {
     this.commands = config.commands
   }
 
-  getConfigForCommand(command: string) {
+  getConfigForCommand(command: string, override?: ModelOverride) {
     const commandConfig = this.commands?.[command]
     const defaultConfig = this.commands?.default
     const mergedConfig = { ...defaultConfig, ...commandConfig }
-    return this.resolveModelConfig(mergedConfig)
+    if (!override) return this.resolveModelConfig(mergedConfig)
+
+    const provider = override.provider ?? mergedConfig.provider ?? this.defaultProvider
+    const sameProvider = provider === (mergedConfig.provider ?? this.defaultProvider)
+    return this.resolveModelConfig({
+      ...mergedConfig,
+      provider,
+      model: override.model ?? (sameProvider ? mergedConfig.model : undefined),
+      parameters: { ...(sameProvider ? mergedConfig.parameters : undefined), ...override.parameters },
+    })
   }
 
   resolveModelConfig(config: {

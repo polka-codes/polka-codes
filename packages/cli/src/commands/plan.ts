@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { Command } from 'commander'
 import { plan } from '../api'
+import { readFileAttachments } from '../file-attachments'
 import { getBaseWorkflowOptions } from '../utils/command'
 
 export const planCommand = new Command('plan')
@@ -15,7 +16,7 @@ export const planCommand = new Command('plan')
 
     if (planFile) {
       try {
-        fileContent = (await readFile(resolve(workflowOpts.baseDir ?? process.cwd(), planFile), 'utf8')).trim()
+        fileContent = await readFile(resolve(workflowOpts.baseDir ?? process.cwd(), planFile), 'utf8')
       } catch (error) {
         if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) {
           logger.error(`Could not read the plan file '${planFile}': ${error instanceof Error ? error.message : String(error)}`)
@@ -25,12 +26,13 @@ export const planCommand = new Command('plan')
       }
     }
 
-    if (!task?.trim() && !workflowOpts.interactive && !fileContent) {
+    if (!task?.trim() && !workflowOpts.interactive && !fileContent?.trim()) {
       logger.error('Provide a task or an existing plan file.')
       process.exitCode = 1
       return
     }
 
-    const result = await plan({ ...workflowOpts, task: task?.trim() || undefined, fileContent, planFile })
+    const files = await readFileAttachments(workflowOpts.file, workflowOpts.baseDir)
+    const result = await plan({ ...workflowOpts, task: task?.trim() || undefined, fileContent, planFile, files })
     if (!result) process.exitCode = 1
   })
