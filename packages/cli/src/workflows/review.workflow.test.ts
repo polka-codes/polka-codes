@@ -7,9 +7,10 @@ import { createContext } from '@polka-codes/core'
 import { z } from 'zod'
 import { formatModelRequest } from '../test/workflow-fixtures'
 import { toolHandlers } from '../tool-implementations'
+import { gitDiff } from '../tools'
 import type { CliToolRegistry } from '../workflow-tools'
 import { createGitAwareDiff, createGitReadFile } from './git-file-tools'
-import { reviewWorkflow } from './review.workflow'
+import { type ReviewFollowUp, reviewWorkflow } from './review.workflow'
 
 const unused = async () => {
   throw new Error('Unexpected tool call')
@@ -21,6 +22,7 @@ test('single commits use their own changes and metadata, including clean HEAD an
   const requests: string[] = []
   const modelRequests: string[] = []
   let inspectCommit = false
+  let inspectFollowUp: string | undefined
   const provider = {
     executeCommand: async (command: string) => ({
       stdout: execFileSync('sh', ['-c', command], { cwd: dir, encoding: 'utf8' }),
@@ -64,6 +66,27 @@ test('single commits use their own changes and metadata, including clean HEAD an
         expect(reply).toContain('+root')
         expect(reply).not.toContain('unrelated worktree content')
         expect(reply).toContain('error-text')
+      }
+      if (inspectFollowUp) {
+        if (messages.at(-1)?.role === 'user') {
+          return {
+            requestMessages: messages,
+            responseMessages: [
+              {
+                role: 'assistant',
+                content: [
+                  {
+                    type: 'tool-call',
+                    toolCallId: 'worktree-diff',
+                    toolName: 'git_diff',
+                    input: { file: 'next.txt', commitRange: inspectFollowUp },
+                  },
+                ],
+              },
+            ],
+          }
+        }
+        expect(JSON.stringify(messages.at(-1))).toContain('+further unstaged changes')
       }
       return {
         requestMessages: messages,
@@ -145,8 +168,12 @@ test('single commits use their own changes and metadata, including clean HEAD an
       files: [join(git('rev-parse', '--show-toplevel').trim(), destination)],
     }
     expect((await reviewWorkflow(selectedInput, context)).overview).toBe('Reviewed')
+    const stagedRename = await gitDiff.handler(provider, { file: destination, originalPath: 'root.txt', staged: true })
+    expect(stagedRename.message).toMatchObject({ type: 'text', value: expect.stringContaining('rename from root.txt') })
     git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'Rename root')
     expect((await reviewWorkflow({ ...selectedInput, range: `${head}..HEAD` }, context)).overview).toBe('Reviewed')
+    const committedRename = await createGitAwareDiff('HEAD').handler(provider, { file: destination, originalPath: 'root.txt' })
+    expect(committedRename.message).toMatchObject({ type: 'text', value: expect.stringContaining('rename from root.txt') })
     const content = await createGitReadFile('HEAD').handler(
       {
         executeCommand: async (command: string) => ({
@@ -174,6 +201,27 @@ test('single commits use their own changes and metadata, including clean HEAD an
     )
     expect(mixedReview.overview).toBe('Reviewed')
     expect(modelRequests.at(-1)).toMatchSnapshot()
+
+    const followUpInput = {
+      interactive: false,
+      additionalTools: {},
+      config: { loadRules: { 'AGENTS.md': false, 'CLAUDE.md': false } },
+    }
+    let followUp: ReviewFollowUp | undefined
+    await reviewWorkflow(
+      {
+        ...followUpInput,
+        range: `${root}...HEAD`,
+        onFollowUp: (target) => {
+          followUp = target
+        },
+      },
+      context,
+    )
+    expect(followUp?.base).toBe(root)
+    inspectFollowUp = root
+    await reviewWorkflow({ ...followUpInput, followUp }, context)
+    expect(modelRequests.at(-2)?.replaceAll(root, '<base-commit>')).toMatchSnapshot()
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

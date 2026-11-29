@@ -439,6 +439,11 @@ exports[`exposes built-in, skill, and commit-scoped tool descriptions and input 
         "pattern": "\\\\S",
         "description": "Repository-relative file path."
       },
+      "originalPath": {
+        "description": "Previous repository-relative path for a rename or copy.",
+        "type": "string",
+        "pattern": "\\\\S"
+      },
       "contextLines": {
         "default": 5,
         "description": "Number of unchanged lines around each change.",
@@ -739,6 +744,11 @@ exports[`exposes built-in, skill, and commit-scoped tool descriptions and input 
         "type": "string",
         "pattern": "\\\\S",
         "description": "Repository-relative file path."
+      },
+      "originalPath": {
+        "description": "Previous repository-relative path for a rename or copy.",
+        "type": "string",
+        "pattern": "\\\\S"
       },
       "contextLines": {
         "default": 5,

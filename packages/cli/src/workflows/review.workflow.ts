@@ -22,6 +22,7 @@ import { CODE_REVIEW_SYSTEM_PROMPT, formatReviewToolInput, type ReviewToolInput 
 import {
   type BaseWorkflowInput,
   type FileChange,
+  getDefaultBranch,
   getProjectContext,
   parseGitDiffNameStatus,
   parseGitDiffNumStat,
@@ -31,11 +32,17 @@ import {
   reviewOutputSchema,
 } from './workflow.utils'
 
+export type ReviewFollowUp = Pick<ReviewToolInput, 'pullRequestTitle' | 'pullRequestDescription' | 'commitMessages'> & {
+  base: string | null
+}
+
 export type ReviewWorkflowInput = {
   pr?: number
   range?: string
   context?: string
   files?: string[]
+  followUp?: ReviewFollowUp
+  onFollowUp?: (target: ReviewFollowUp) => void
 }
 
 export const reviewWorkflow: WorkflowFn<ReviewWorkflowInput & BaseWorkflowInput, ReviewResult, CliToolRegistry> = async (
@@ -43,7 +50,7 @@ export const reviewWorkflow: WorkflowFn<ReviewWorkflowInput & BaseWorkflowInput,
   context,
 ) => {
   const { step, tools, logger } = context
-  const { pr, range, context: userContext, files } = input
+  const { pr, range, context: userContext, files, followUp, onFollowUp } = input
   let changeInfo: ReviewToolInput
   let resolvedCommit: string | undefined
 
@@ -64,33 +71,47 @@ export const reviewWorkflow: WorkflowFn<ReviewWorkflowInput & BaseWorkflowInput,
     return relativePath.split(path.sep).join('/')
   }
 
-  // Normalize input file paths
-  const normalizedFiles = files?.map(normalizeFilePath)
-
-  // Helper function to filter files if specific files are requested
-  const filterFiles = (changedFiles: FileChange[]): FileChange[] => {
-    if (!normalizedFiles || normalizedFiles.length === 0) {
-      return changedFiles
-    }
-    // Filter to only include files that match the provided file list
-    return changedFiles.filter((file) => normalizedFiles.includes(file.path))
-  }
+  const normalizedFiles = files?.length ? files.map(normalizeFilePath) : undefined
 
   const filterAndWarn = (changedFiles: FileChange[], source: string): FileChange[] => {
-    const filteredFiles = filterFiles(changedFiles)
+    if (!normalizedFiles) return changedFiles
 
-    if (normalizedFiles && normalizedFiles.length > 0) {
-      const foundFiles = new Set(filteredFiles.map((f) => f.path))
-      const missingFiles = normalizedFiles.filter((f) => !foundFiles.has(f))
-      if (missingFiles.length > 0) {
-        if (filteredFiles.length === 0) {
-          logger.warn(`Warning: None of the specified files were found in ${source}: ${missingFiles.join(', ')}`)
-        } else {
-          logger.warn(`Warning: Some files not found in ${source}: ${missingFiles.join(', ')}`)
-        }
-      }
+    const foundFiles = new Set(changedFiles.flatMap(({ path, originalPath }) => (originalPath ? [path, originalPath] : [path])))
+    const missingFiles = normalizedFiles.filter((file) => !foundFiles.has(file))
+    if (missingFiles.length > 0) {
+      logger.warn(`Some requested paths were not found in ${source}: ${missingFiles.join(', ')}`)
     }
-    return filteredFiles
+    return changedFiles.filter(
+      ({ path, originalPath }) => normalizedFiles.includes(path) || (originalPath !== undefined && normalizedFiles.includes(originalPath)),
+    )
+  }
+
+  async function resolveCommit(revision: string): Promise<string | undefined> {
+    const result = await tools.executeCommand({
+      command: 'git',
+      args: ['rev-parse', '--verify', '--end-of-options', `${revision}^{commit}`],
+    })
+    return result.exitCode === 0 ? result.stdout.trim() : undefined
+  }
+
+  async function resolveReviewBase(revision: string): Promise<string | undefined> {
+    const symmetric = revision.includes('...')
+    const [from, to = 'HEAD'] = revision.split(symmetric ? '...' : '..')
+    if (resolvedCommit || (to && to !== 'HEAD')) {
+      const head = await resolveCommit('HEAD')
+      if (!head || head !== (resolvedCommit ?? (await resolveCommit(to)))) return undefined
+    }
+    const base = await resolveCommit(resolvedCommit ? `${resolvedCommit}^` : from || 'HEAD')
+    if (!base || !symmetric) return base
+
+    const result = await tools.executeCommand({ command: 'git', args: ['merge-base', base, 'HEAD'] })
+    return result.exitCode === 0 ? result.stdout.trim() : undefined
+  }
+
+  async function readStatus(): Promise<string> {
+    const result = await tools.executeCommand({ command: 'git', args: ['status', '--porcelain=v1', '-z', '--untracked-files=all'] })
+    if (result.exitCode !== 0) throw new Error(`Could not read Git status: ${result.stderr.trim()}`)
+    return result.stdout
   }
 
   function getCommitChanges(revision: string, command: 'diff' | 'show' = 'diff') {
@@ -114,7 +135,17 @@ export const reviewWorkflow: WorkflowFn<ReviewWorkflowInput & BaseWorkflowInput,
     })
   }
 
-  if (pr) {
+  if (followUp?.base) {
+    const { base, ...reviewContext } = followUp
+    const tracked = await getCommitChanges(base)
+    const untracked = parseGitStatus(await readStatus()).filter((file) => file.status === 'Untracked')
+    const changedFiles = filterAndWarn([...tracked, ...untracked], 'working-tree changes')
+    printChangedFiles(logger, changedFiles)
+    if (changedFiles.length === 0) {
+      return { overview: 'No changes to review in the working tree.', specificReviews: [] }
+    }
+    changeInfo = { ...reviewContext, workingTreeBase: base, changedFiles, context: userContext }
+  } else if (pr) {
     const ghCheckResult = await tools.executeCommand({ command: 'gh', args: ['--version'] })
     if (ghCheckResult.exitCode !== 0) {
       throw new MissingDependencyError('gh', 'GitHub CLI (gh) is not installed. Please install it from https://cli.github.com/')
@@ -134,8 +165,9 @@ export const reviewWorkflow: WorkflowFn<ReviewWorkflowInput & BaseWorkflowInput,
     const prDetails = await step('Fetching pull request details...', async () => {
       const result = await tools.executeCommand({
         command: 'gh',
-        args: ['pr', 'view', pr.toString(), '--json', 'title,body,commits,baseRefName,baseRefOid'],
+        args: ['pr', 'view', pr.toString(), '--json', 'title,body,commits,baseRefOid'],
       })
+      if (result.exitCode !== 0) throw new Error(`Could not read PR #${pr}: ${result.stderr.trim()}`)
       try {
         return JSON.parse(result.stdout)
       } catch (error) {
@@ -180,7 +212,6 @@ export const reviewWorkflow: WorkflowFn<ReviewWorkflowInput & BaseWorkflowInput,
       context: userContext,
     }
   } else if (range) {
-    await step(`Reviewing git range '${range}'...`, async () => {})
     logger.info(`Reviewing commit range: ${range}`)
 
     if (!range.includes('..')) {
@@ -220,8 +251,7 @@ export const reviewWorkflow: WorkflowFn<ReviewWorkflowInput & BaseWorkflowInput,
       context: userContext,
     }
   } else {
-    const statusResult = await tools.executeCommand({ command: 'git', args: ['status', '--porcelain=v1', '-z', '--untracked-files=all'] })
-    const gitStatus = statusResult.stdout
+    const gitStatus = await readStatus()
     const statusLines = parseGitPorcelain(gitStatus)
     const hasLocalChanges = statusLines.length > 0
 
@@ -287,26 +317,16 @@ export const reviewWorkflow: WorkflowFn<ReviewWorkflowInput & BaseWorkflowInput,
         context: userContext,
       }
     } else {
-      await step('No local changes detected. Falling back to branch diff...', async () => {})
-
-      const ghCheckResult = await tools.executeCommand({ command: 'gh', args: ['--version'] })
-      if (ghCheckResult.exitCode !== 0) {
-        throw new Error(
-          'Error: GitHub CLI (gh) is not installed, and there are no local changes to review. Please install it from https://cli.github.com/ to review branch changes.',
-        )
-      }
-
-      const defaultBranchResult = await tools.executeCommand({
-        command: 'gh',
-        args: ['repo', 'view', '--json', 'defaultBranchRef', '--jq', '.defaultBranchRef.name'],
-      })
-      const defaultBranch = defaultBranchResult.stdout.trim()
+      if (followUp) return { overview: 'No local changes to review.', specificReviews: [] }
+      logger.debug('No local changes detected. Reviewing branch changes.')
+      const defaultBranch = await getDefaultBranch(tools.executeCommand)
+      if (!defaultBranch) throw new Error('Could not determine a default branch. Specify a review target with --range.')
 
       const currentBranchResult = await tools.executeCommand({ command: 'git', args: ['rev-parse', '--abbrev-ref', 'HEAD'] })
+      if (currentBranchResult.exitCode !== 0) throw new Error(`Could not read the current branch: ${currentBranchResult.stderr.trim()}`)
       const currentBranch = currentBranchResult.stdout.trim()
 
       if (currentBranch === defaultBranch) {
-        await step(`No changes to review. You are on the default branch ('${defaultBranch}').`, async () => {})
         logger.info(`No changes to review. You are on the default branch ('${defaultBranch}').`)
         return {
           overview: `No changes to review. You are on the default branch ('${defaultBranch}').`,
@@ -337,6 +357,12 @@ export const reviewWorkflow: WorkflowFn<ReviewWorkflowInput & BaseWorkflowInput,
         context: userContext,
       }
     }
+  }
+
+  if (onFollowUp) {
+    const { commitRange, pullRequestTitle, pullRequestDescription, commitMessages } = changeInfo
+    const base = commitRange ? await resolveReviewBase(commitRange) : ((await resolveCommit('HEAD')) ?? null)
+    if (base !== undefined) onFollowUp({ base, pullRequestTitle, pullRequestDescription, commitMessages })
   }
 
   const finalChangeInfo = resolvedCommit ? { ...changeInfo, targetCommit: resolvedCommit } : changeInfo

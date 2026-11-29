@@ -36,6 +36,11 @@ export const toolInfo = {
       .optional()
       .describe('Git range, such as "main...HEAD".'),
     file: z.string().regex(/\S/, 'File path must not be blank.').describe('Repository-relative file path.'),
+    originalPath: z
+      .string()
+      .regex(/\S/, 'Original file path must not be blank.')
+      .optional()
+      .describe('Previous repository-relative path for a rename or copy.'),
     contextLines: z.coerce.number().int().min(0).default(5).describe('Number of unchanged lines around each change.'),
     includeLineNumbers: booleanOption(true).describe('Include old and new line numbers for locating changes.'),
   }),
@@ -52,7 +57,7 @@ export const handler: ToolHandler<typeof toolInfo, CommandProvider> = async (pro
     }
   }
 
-  const { staged, file, commitRange, contextLines, includeLineNumbers } = toolInfo.parameters.parse(args)
+  const { staged, file, originalPath, commitRange, contextLines, includeLineNumbers } = toolInfo.parameters.parse(args)
 
   const gitArgs = ['diff', '--no-color', `-U${contextLines}`]
   if (staged) {
@@ -62,6 +67,7 @@ export const handler: ToolHandler<typeof toolInfo, CommandProvider> = async (pro
     gitArgs.push(commitRange)
   }
   gitArgs.push('--', `:(top,literal)${file}`)
+  if (originalPath) gitArgs.push(`:(top,literal)${originalPath}`)
 
   try {
     const result = await provider.executeFile('git', gitArgs)

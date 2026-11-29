@@ -66,7 +66,7 @@ polka pr
 
 ## Code Review
 
-The `review` command provides AI-powered code reviews for your projects. It can be used to review GitHub pull requests or local changes. The command can also attempt to automatically fix the issues it finds. Use the `--loop` option to have it re-review its own changes until the review is clean or the loop limit is reached.
+The `review` command provides AI-powered code reviews for your projects. It can be used to review GitHub pull requests or local changes. The command can also attempt to automatically fix the issues it finds. Use `--loop <count>` to apply fixes between reviews and check the working tree against the original base. If the final review still finds issues, the command reports them and exits with status 1.
 
 ### Reviewing Pull Requests
 
@@ -76,7 +76,7 @@ To review a pull request, use the `--pr` option with the pull request number. Th
 # Review a pull request by number
 polka review --pr 123
 
-# Review and automatically apply feedback in a loop (up to 3 times)
+# Run up to three reviews, applying feedback between reviews
 polka review --pr 123 --loop 3
 ```
 
@@ -86,8 +86,9 @@ To review local changes, run the `review` command without any arguments. It will
 
 1. Staged changes (`git diff --staged`)
 2. Unstaged changes (`git diff`)
+3. Untracked files
 
-If no local changes are found, it will fall back to reviewing the diff between the current branch and the repository's default branch (e.g., `main` or `master`). This also requires `gh`.
+With a clean working tree, review compares the current branch with the repository's default branch. Use `--range` to choose the comparison explicitly.
 
 ```bash
 # Review staged or unstaged changes

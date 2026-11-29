@@ -443,7 +443,7 @@ export async function code(options: CodeOptions): Promise<CodeResult> {
 /**
  * Options for reviewCode function
  */
-export interface ReviewCodeOptions extends BaseOptions {
+export interface ReviewCodeOptions extends BaseOptions, Pick<ReviewWorkflowInput, 'followUp' | 'onFollowUp'> {
   /**
    * Pull request number to review (if not provided, reviews local changes)
    */
@@ -487,7 +487,7 @@ export interface ReviewCodeOptions extends BaseOptions {
  * ```
  */
 async function reviewCodeWithRunner(options: ReviewCodeOptions = {}, executeWorkflow: WorkflowRunner): Promise<ReviewResult | undefined> {
-  const { pr, range, files, context: reviewContext, interactive, onUsage, onEvent, ...context } = options
+  const { pr, range, files, context: reviewContext, followUp, onFollowUp, interactive, onUsage, onEvent, ...context } = options
 
   const verbose = context.silent ? -1 : (context.verbose ?? 0)
   const logger = createLogger({ verbose })
@@ -497,6 +497,8 @@ async function reviewCodeWithRunner(options: ReviewCodeOptions = {}, executeWork
     range,
     files,
     context: reviewContext,
+    followUp,
+    onFollowUp,
   }
 
   return executeWorkflow(reviewWorkflow, workflowInput, {

@@ -1,8 +1,8 @@
-import { existsSync } from 'node:fs'
 import { checkbox, select } from '@inquirer/prompts'
 import { Command, InvalidOptionArgumentError, Option } from 'commander'
 import { code, reviewCode } from '../api'
 import { getBaseWorkflowOptions } from '../utils/command'
+import type { ReviewFollowUp } from '../workflows/review.workflow'
 import { formatReviewForConsole, type ReviewResult } from '../workflows/workflow.utils'
 
 function positiveInteger(value: string): number {
@@ -45,13 +45,13 @@ async function chooseFindings(findings: Findings): Promise<Findings> {
 export const reviewCommand = new Command('review')
   .description('Review a GitHub pull request or local changes')
   .argument('[files...]', 'Specific files to review (use --context for review instructions)')
-  .option('--pr <pr>', 'The pull request number to review', positiveInteger)
+  .addOption(new Option('--pr <pr>', 'The pull request number to review').argParser(positiveInteger).conflicts('range'))
   .option('--range <range>', 'Git range to review (e.g., HEAD~3..HEAD, origin/main..HEAD)')
   .option('--context <context>', 'Additional context for the review')
   .option('--json', 'Output the review in JSON format', false)
   .option('-y, --yes', 'Automatically apply review feedback', false)
   .addOption(
-    new Option('--loop [count]', 'Run up to this many reviews. Counts above 1 automatically apply feedback.')
+    new Option('--loop [count]', 'Run up to this many reviews, automatically applying feedback between reviews.')
       .default(1)
       .preset('1')
       .argParser(positiveInteger),
@@ -62,23 +62,27 @@ export const reviewCommand = new Command('review')
       options: { pr?: number; range?: string; context?: string; json: boolean; yes: boolean; loop: number },
       command: Command,
     ) => {
-      const { json, pr, range, loop } = options
+      const { json, pr, range, loop, context } = options
       const workflowOpts = getBaseWorkflowOptions(command)
       const { logger } = workflowOpts
-      if (json) workflowOpts.interactive = false
+      const automatic = options.yes || loop > 1
+      if (json || automatic) workflowOpts.interactive = false
 
-      let context = options.context
-      if (files.length === 1 && !existsSync(files[0]) && files[0].includes(' ') && !context) {
-        logger.warn(
-          'Warning: The argument looks like context but was passed as a file. Treating it as context. Please use --context for review instructions in the future.',
-        )
-        context = files[0]
-        files = []
+      let followUp: ReviewFollowUp | undefined
+      const onFollowUp = (target: ReviewFollowUp) => {
+        followUp = target
       }
-
       for (let iteration = 1; iteration <= loop; iteration++) {
         if (iteration > 1) logger.debug(`Re-running review (iteration ${iteration} of ${loop})...`)
-        const review = await reviewCode({ ...workflowOpts, pr, range, files: files.length ? files : undefined, context })
+        const review = await reviewCode({
+          ...workflowOpts,
+          pr: followUp ? undefined : pr,
+          range: followUp ? undefined : range,
+          followUp,
+          onFollowUp: loop > 1 && !json && !followUp ? onFollowUp : undefined,
+          files: files.length ? files : undefined,
+          context,
+        })
         if (!review) {
           process.exitCode = 1
           return
@@ -94,14 +98,27 @@ export const reviewCommand = new Command('review')
           if (loop > 1) logger.debug('No more review feedback to apply. Exiting loop.')
           return
         }
-        if (!options.yes && loop === 1) {
+        if (loop > 1 && iteration === loop) {
+          logger.error(`Review limit reached with ${findings.length} unresolved finding(s).`)
+          process.exitCode = 1
+          return
+        }
+        if (loop > 1 && !followUp) {
+          logger.error('Could not establish a working-tree comparison for this target. Use a range from a base commit to HEAD.')
+          process.exitCode = 1
+          return
+        }
+        if (!automatic) {
           if (!process.stdin.isTTY || !workflowOpts.interactive) return
           findings = await chooseFindings(findings)
           if (!findings.length) return
         }
 
         const feedback = formatReviewForConsole({ ...review, specificReviews: findings })
-        const result = await code({ ...workflowOpts, task: `please address the review result:\n\n${feedback}` })
+        const result = await code({
+          ...workflowOpts,
+          task: `Address these review findings. Leave the fixes in the working tree.\n\n${feedback}`,
+        })
         if (!result.success) {
           logger.error(result.reason)
           process.exitCode = 1
