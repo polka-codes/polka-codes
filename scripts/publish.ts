@@ -29,25 +29,24 @@ async function readPackageJson(packageJsonPath: string): Promise<PackageJson> {
   return (await Bun.file(packageJsonPath).json()) as PackageJson
 }
 
-async function sleep(milliseconds: number): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, milliseconds))
-}
-
 export function packageTarballUrl(packageName: string, version: string): string {
   const packageBasename = packageName.slice(packageName.lastIndexOf('/') + 1)
   return `${registryUrl}${packageName}/-/${packageBasename}-${version}.tgz`
 }
 
-async function isVersionPublished(packageName: string, version: string): Promise<boolean> {
+export async function isVersionPublished(packageName: string, version: string): Promise<boolean> {
+  let response: Response
   try {
-    const response = await fetch(packageTarballUrl(packageName, version), {
+    response = await fetch(packageTarballUrl(packageName, version), {
       method: 'HEAD',
       signal: AbortSignal.timeout(10_000),
     })
-    return response.ok
-  } catch {
-    return false
+  } catch (cause) {
+    throw new Error(`Could not check ${packageName}@${version} in the npm registry.`, { cause })
   }
+  if (response.ok) return true
+  if (response.status === 404) return false
+  throw new Error(`Could not check ${packageName}@${version} in the npm registry (HTTP ${response.status}).`)
 }
 
 export function isStagedPublishConflict(output: string): boolean {
@@ -67,17 +66,18 @@ async function waitForPublishedVersion(packageName: string, version: string): Pr
     if (elapsedMs + delayMs > publishVisibilityTimeoutMs) {
       throw new Error(
         `Timed out waiting for ${packageName}@${version} to become installable after ${Math.round(elapsedMs / 1_000)} seconds. ` +
-          'The package may still be staged by npm; rerun the release workflow after registry propagation completes.',
+          'If the version is staged, approve it in npm, then rerun the release workflow.',
       )
     }
 
     console.log(`Waiting for ${packageName}@${version} to become installable on npm; retrying in ${delayMs / 1_000}s...`)
-    await sleep(delayMs)
+    await Bun.sleep(delayMs)
     delayMs = Math.min(delayMs * 2, publishVisibilityMaxDelayMs)
   }
 }
 
-async function listPublishablePackages(packagesRoot = resolve('packages')): Promise<WorkspacePackage[]> {
+async function listPublishablePackages(): Promise<WorkspacePackage[]> {
+  const packagesRoot = join(projectRoot, 'packages')
   const packageDirs = readdirSync(packagesRoot, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => join(packagesRoot, entry.name))
@@ -134,8 +134,6 @@ function sortPackagesForPublish(packages: WorkspacePackage[]): WorkspacePackage[
 }
 
 async function main(): Promise<void> {
-  process.chdir(projectRoot)
-
   const publishablePackages = await listPublishablePackages()
   const versions = new Set(publishablePackages.map(({ packageJson }) => packageJson.version))
 
@@ -158,12 +156,13 @@ async function main(): Promise<void> {
 
     const publishResult = await $.cwd(directory)`npm publish --access public --registry=${registryUrl}`.nothrow()
     if (publishResult.exitCode !== 0) {
-      const stderr = publishResult.stderr.toString().trim()
-      const stdout = publishResult.stdout.toString().trim()
-      const output = stderr || stdout
+      const output = [publishResult.stderr, publishResult.stdout]
+        .map((stream) => stream.toString().trim())
+        .filter(Boolean)
+        .join('\n')
 
       if (isStagedPublishConflict(output)) {
-        console.log(`${packageJson.name}@${releaseVersion} is already staged by npm; waiting for it to become installable.`)
+        console.log(`${packageJson.name}@${releaseVersion} is staged. Approve it in npm to continue this release.`)
         await waitForPublishedVersion(packageJson.name, releaseVersion)
         continue
       }

@@ -1,19 +1,21 @@
 import type { Logger } from '@polka-codes/core'
 import { type Plan, Priority, type Task } from './types'
 
-function resolveDependencies(tasks: Task[], logger: Logger): Task[] {
+function resolveDependencies(tasks: Task[]): Task[] {
   const taskIds = new Set(tasks.map((task) => task.id))
+  if (taskIds.size !== tasks.length) throw new Error('Task IDs must be unique.')
+
   return tasks.map((task) => {
-    const dependencies: string[] = []
-    for (const dependency of task.dependencies) {
-      const id = taskIds.has(dependency) ? dependency : tasks.find((candidate) => candidate.title === dependency)?.id
-      if (id === undefined) {
-        logger.warn(`[Planner] Dependency not found: ${dependency}`)
-      } else {
-        dependencies.push(id)
+    const dependencies = task.dependencies.map((dependency) => {
+      if (taskIds.has(dependency)) return dependency
+      const matches = tasks.filter((candidate) => candidate.title === dependency)
+      if (matches.length !== 1) {
+        const problem = matches.length === 0 ? 'Unknown' : 'Ambiguous'
+        throw new Error(`${problem} prerequisite "${dependency}" for task "${task.title}".`)
       }
-    }
-    return { ...task, dependencies }
+      return matches[0].id
+    })
+    return { ...task, dependencies: [...new Set(dependencies)] }
   })
 }
 
@@ -95,7 +97,7 @@ function formatPlan(goal: string, tasks: Task[], phases: string[][]): string {
 
 export function createPlan(goal: string, tasks: Task[], logger: Logger): Plan {
   logger.info(`[Planner] Creating plan with ${tasks.length} tasks`)
-  const resolvedTasks = resolveDependencies(tasks, logger)
+  const resolvedTasks = resolveDependencies(tasks)
   const executionOrder = createExecutionPhases(resolvedTasks)
   const dependencies = Object.fromEntries(
     resolvedTasks.filter((task) => task.dependencies.length > 0).map((task) => [task.id, task.dependencies]),

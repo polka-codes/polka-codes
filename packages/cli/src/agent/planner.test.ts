@@ -106,7 +106,7 @@ describe('Planner', () => {
       expect(plan.tasks[1].dependencies).toEqual(['task-1'])
     })
 
-    it('should handle missing dependencies', () => {
+    it('rejects a plan with a missing prerequisite', () => {
       const tasks = [
         createMockTask({
           title: 'Task',
@@ -114,9 +114,17 @@ describe('Planner', () => {
         }),
       ]
 
-      const plan = createPlan('Test', tasks, logger)
+      expect(() => createPlan('Test', tasks, logger)).toThrow('Unknown prerequisite "Non-existent task" for task "Task".')
+    })
 
-      expect(plan.tasks[0].dependencies).toEqual([])
+    it('requires IDs when a prerequisite title is ambiguous', () => {
+      const first = createMockTask({ title: 'Update fixture' })
+      const second = createMockTask({ title: first.title })
+      const verify = createMockTask({ title: 'Verify result', dependencies: [first.title] })
+
+      expect(() => createPlan('Test', [first, second, verify], logger)).toThrow('Ambiguous prerequisite "Update fixture"')
+      const plan = createPlan('Test', [first, second, { ...verify, dependencies: [second.id] }], logger)
+      expect(plan.executionOrder).toEqual([[first.id, second.id], [verify.id]])
     })
 
     it('should create phases for tasks with no dependencies', () => {
