@@ -5,7 +5,7 @@ import { parseGitPorcelain } from '@polka-codes/cli-shared'
 import {
   type AgentToolRegistry,
   agentWorkflow,
-  buildStructuredOutputContract,
+  buildStructuredOutput,
   listFiles,
   readBinaryFile,
   readFile,
@@ -22,8 +22,7 @@ import { CODE_REVIEW_SYSTEM_PROMPT, formatReviewToolInput, type ReviewToolInput 
 import {
   type BaseWorkflowInput,
   type FileChange,
-  getAgentWorkflowFailureMessage,
-  getDefaultContext,
+  getProjectContext,
   parseGitDiffNameStatus,
   parseGitDiffNumStat,
   parseGitStatus,
@@ -367,7 +366,7 @@ export const reviewWorkflow: WorkflowFn<ReviewWorkflowInput & BaseWorkflowInput,
   }
 
   const result = await step('review', async () => {
-    const { context: defaultContext } = await getDefaultContext(input.config, 'review')
+    const defaultContext = await getProjectContext(input.config, 'review')
     const memoryContext = await tools.getMemoryContext()
     const reviewInput = formatReviewToolInput(finalChangeInfo)
     const fullContent = [reviewInput, defaultContext, memoryContext].filter(Boolean).join('\n\n')
@@ -382,22 +381,14 @@ export const reviewWorkflow: WorkflowFn<ReviewWorkflowInput & BaseWorkflowInput,
           },
         ],
         tools: reviewTools,
-        outputSchema: reviewOutputSchema,
-        outputContract: buildStructuredOutputContract(reviewOutputSchema),
+        ...buildStructuredOutput(reviewOutputSchema),
       },
       { ...context, tools: agentTools },
     )
   })
 
-  if (result.type === 'Exit') {
-    const reviewResult = result.object as ReviewResult
-
-    if (!reviewResult) {
-      return { overview: 'AI agent failed to produce a review.', specificReviews: [] }
-    }
-
-    return reviewResult
+  if (result.type !== 'Exit') {
+    throw new Error(`Failed to generate review: ${result.error.message}`)
   }
-
-  throw new Error(`Failed to generate review: ${getAgentWorkflowFailureMessage(result)}`)
+  return result.object
 }

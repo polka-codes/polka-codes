@@ -1,4 +1,4 @@
-import type { FileChange } from '../workflow.utils'
+import { type FileChange, formatChangedFiles } from '../workflow.utils'
 import { formatPromptSection, PROJECT_INSTRUCTIONS } from './shared'
 
 export const CODE_REVIEW_SYSTEM_PROMPT = `Review the changes in <file_status> using <review_instructions>. Apply <user_context> as the requested focus and scope.
@@ -31,17 +31,10 @@ function getReviewInstructions(params: ReviewToolInput): string {
 }
 
 export function formatReviewToolInput(params: ReviewToolInput): string {
-  const fileList = params.changedFiles
-    .map(({ path, status, originalPath, insertions, deletions }) => {
-      const stats = insertions !== undefined || deletions !== undefined ? ` (+${insertions ?? 0}/-${deletions ?? 0})` : ''
-      return `${status}: ${originalPath ? `${JSON.stringify(originalPath)} -> ` : ''}${JSON.stringify(path)}${stats}`
-    })
-    .join('\n')
-
   const parts = [
     ['review_instructions', getReviewInstructions(params)],
     ['user_context', params.context],
-    ['file_status', fileList],
+    ['file_status', formatChangedFiles(params.changedFiles)],
     ['pr_title', params.pullRequestTitle],
     ['pr_description', params.pullRequestDescription],
     ['commit_messages', params.commitMessages],

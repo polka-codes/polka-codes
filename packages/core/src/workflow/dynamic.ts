@@ -16,7 +16,7 @@ import {
   WorkflowFileSchema,
   type WorkflowStepDefinition,
 } from './dynamic-types.js'
-import { buildStructuredOutputContract } from './structured-output-contract.js'
+import { buildStructuredOutput } from './structured-output-contract.js'
 import type { BaseWorkflowContext, Logger, StepFn, StepOptions, ToolRegistry, WorkflowFn, WorkflowTools } from './workflow.js'
 
 /**
@@ -865,12 +865,7 @@ Use tools when needed. Report the observed result or the specific blocker if the
       tools: toolsForAgent,
       systemPrompt,
       userMessage: [{ role: 'user', content: userContent }],
-      ...(outputSchema
-        ? {
-            outputSchema,
-            outputContract: buildStructuredOutputContract(outputSchema),
-          }
-        : {}),
+      ...(outputSchema ? buildStructuredOutput(outputSchema) : {}),
       maxStructuredOutputRepairAttempts: options.maxStructuredOutputRepairAttempts,
       model: options.model,
     },

@@ -77,6 +77,10 @@ Update the helper and preserve the existing empty-input behavior.
 Keep the planner-specific contract.
 </rules>
 
+{"type":"file","mediaType":"text/plain","filename":"requirements.txt","data":{"type":"base64","value":"UHJlc2VydmUgZW1wdHkgaW5wdXQu"}}
+
+{"type":"image","mediaType":"image/png","image":{"type":"base64","value":"iVBORw0KGgo="}}
+
 ## tools
 
 readFile, listFiles, searchFiles, readBinaryFile, fetchUrl"
@@ -129,6 +133,10 @@ file content
 <rules>
 Keep the planner-specific contract.
 </rules>
+
+{"type":"file","mediaType":"text/plain","filename":"requirements.txt","data":{"type":"base64","value":"UHJlc2VydmUgZW1wdHkgaW5wdXQu"}}
+
+{"type":"image","mediaType":"image/png","image":{"type":"base64","value":"iVBORw0KGgo="}}
 
 ## tools
 

@@ -377,6 +377,10 @@ describe('codeWorkflow', () => {
     const result = await codeWorkflow(
       {
         task: 'Update the helper and preserve the existing empty-input behavior.',
+        files: [
+          { type: 'file', mediaType: 'text/plain', filename: 'requirements.txt', data: 'UHJlc2VydmUgZW1wdHkgaW5wdXQu' },
+          { type: 'image', mediaType: 'image/png', image: 'iVBORw0KGgo=' },
+        ],
         interactive: false,
         skipFix: true,
         config,

@@ -1,7 +1,6 @@
 import * as path from 'node:path'
 import type { Logger } from '@polka-codes/core'
 import { ulid } from 'ulid'
-import type { CliToolRegistry } from '../workflow-tools'
 import { AgentStatusError, SafetyViolationError } from './errors'
 import { TaskExecutor } from './executor'
 import { GoalDecomposer } from './goal-decomposer'
@@ -14,7 +13,7 @@ import { InterruptHandler } from './safety/interrupt'
 import { acquire, release } from './session'
 import { AgentStateManager } from './state-manager'
 import { TaskHistory } from './task-history'
-import type { AgentConfig, AgentState, CliWorkflowContext, Plan, Task, ToolRegistry } from './types'
+import type { AgentConfig, AgentState, CliWorkflowContext, Plan, Task } from './types'
 import { WorkingSpace } from './working-space'
 
 /**
@@ -36,7 +35,7 @@ import { WorkingSpace } from './working-space'
  * - Uses a user-specified directory for plans and task documentation
  * - Documents completed tasks in working directory
  */
-export class AutonomousAgent<TTools extends ToolRegistry = CliToolRegistry> {
+export class AutonomousAgent {
   #stateManager: AgentStateManager
   #taskHistory: TaskHistory
   #logger: Logger
@@ -44,17 +43,17 @@ export class AutonomousAgent<TTools extends ToolRegistry = CliToolRegistry> {
   #approvalManager: ApprovalManager
   #safetyChecker: SafetyChecker
   #interruptHandler: InterruptHandler
-  #goalDecomposer: GoalDecomposer<TTools>
-  #taskExecutor: TaskExecutor<TTools>
+  #goalDecomposer: GoalDecomposer
+  #taskExecutor: TaskExecutor
   #improvementLoop?: ReturnType<typeof createContinuousImprovementLoop>
   #workingSpace?: WorkingSpace
 
   #initialized: boolean = false
   #sessionId: string
   #config: AgentConfig
-  #context: CliWorkflowContext<TTools>
+  #context: CliWorkflowContext
 
-  constructor(config: AgentConfig, context: CliWorkflowContext<TTools>) {
+  constructor(config: AgentConfig, context: CliWorkflowContext) {
     this.#config = config
     this.#context = context
     this.#sessionId = this.generateSessionId()

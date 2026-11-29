@@ -3,7 +3,7 @@
 import {
   type AgentToolRegistry,
   agentWorkflow,
-  buildStructuredOutputContract,
+  buildStructuredOutput,
   type ExitReason,
   executeCommand,
   type FullToolInfo,
@@ -20,7 +20,7 @@ import {
 } from '@polka-codes/core'
 import { z } from 'zod'
 import { formatPromptSection, PROJECT_INSTRUCTIONS } from './prompts/shared'
-import { type BaseWorkflowInput, getDefaultContext } from './workflow.utils'
+import { type BaseWorkflowInput, getProjectContext } from './workflow.utils'
 
 export type TaskWorkflowInput = {
   task: string
@@ -61,7 +61,7 @@ Running generic agent${readonly ? ' in READ-ONLY mode' : ''}...
   }
 
   const result = await step('agent', async () => {
-    const { context: defaultContext } = await getDefaultContext(input.config, 'task')
+    const defaultContext = await getProjectContext(input.config, 'task')
     const userMessage = [formatPromptSection('user_task', task), defaultContext].filter(Boolean).join('\n\n')
     return await agentWorkflow(
       {
@@ -69,8 +69,7 @@ Running generic agent${readonly ? ' in READ-ONLY mode' : ''}...
         userMessage: [{ role: 'user', content: userMessage }],
         tools: agentTools,
         // In JSON mode, use outputSchema to ensure the agent returns JSON
-        outputSchema: jsonMode ? TaskOutputSchema : undefined,
-        outputContract: jsonMode ? buildStructuredOutputContract(TaskOutputSchema) : undefined,
+        ...(jsonMode ? buildStructuredOutput(TaskOutputSchema) : {}),
       },
       context,
     )

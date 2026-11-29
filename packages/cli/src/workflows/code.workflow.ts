@@ -4,11 +4,10 @@ import {
   agentWorkflow,
   askFollowupQuestion,
   type BaseWorkflowContext,
-  buildStructuredOutputContract,
+  buildStructuredOutput,
   executeCommand,
   type FullToolInfo,
   fetchUrl,
-  type JsonUserContent,
   listFiles,
   readBinaryFile,
   readFile,
@@ -20,27 +19,17 @@ import {
   writeToFile,
 } from '@polka-codes/core'
 import { z } from 'zod'
+import { createUserMessageWithFiles, type JsonFilePart, type JsonImagePart } from '../file-attachments'
 import type { CliToolRegistry } from '../workflow-tools'
 import { fixWorkflow } from './fix.workflow'
 import { planWorkflow } from './plan.workflow'
-import { getCoderSystemPrompt, getDirectCoderSystemPrompt, getImplementPrompt } from './prompts'
-import { type BaseWorkflowInput, getAgentWorkflowFailureMessage, getDefaultContext } from './workflow.utils'
+import { getCoderSystemPrompt, getImplementPrompt, getProjectInstructions } from './prompts'
+import { type BaseWorkflowInput, getProjectContext } from './workflow.utils'
+
+export type { JsonFilePart, JsonImagePart } from '../file-attachments'
 
 const ImplementationFailureTypeSchema = z.enum(['needs_context', 'workflow'])
 type ImplementationFailureType = z.infer<typeof ImplementationFailureTypeSchema>
-
-export type JsonImagePart = {
-  type: 'image'
-  mediaType: string
-  image: string // base64 encoded
-}
-
-export type JsonFilePart = {
-  type: 'file'
-  mediaType: string
-  filename: string
-  data: string // base64 encoded
-}
 
 const ImplementOutputSchema = z
   .object({
@@ -110,11 +99,6 @@ export const codeWorkflow: WorkflowFn<
       )
     })
 
-    if (!planResult) {
-      logger.info('Plan not approved. Exiting.')
-      return { success: false, reason: 'Plan not approved', summaries }
-    }
-
     if (planResult.reason || !planResult.plan.trim()) {
       return { success: false, reason: planResult.reason || 'Planning produced no implementation plan.', summaries }
     }
@@ -122,26 +106,6 @@ export const codeWorkflow: WorkflowFn<
     plan = planResult.plan
     planFiles = planResult.files
     logger.info('\nPhase 2: Implementing the plan...\n')
-  }
-
-  const attachments: JsonUserContent = []
-  if (files) {
-    for (const file of files) {
-      if (file.type === 'file') {
-        attachments.push({
-          type: 'file',
-          mediaType: file.mediaType,
-          filename: file.filename,
-          data: { type: 'base64', value: file.data },
-        })
-      } else if (file.type === 'image') {
-        attachments.push({
-          type: 'image',
-          mediaType: file.mediaType,
-          image: { type: 'base64', value: file.image },
-        })
-      }
-    }
   }
 
   const agentTools: FullToolInfo[] = [
@@ -170,65 +134,45 @@ export const codeWorkflow: WorkflowFn<
   }
 
   const res = await step('implement', async () => {
-    let defaultContext = ''
-    let loadRules: Record<string, boolean> | undefined
-    let memoryContext = ''
-
-    if (!stateless) {
-      const contextResult = await getDefaultContext(input.config, 'code')
-      defaultContext = contextResult.context
-      loadRules = contextResult.loadRules
-      memoryContext = await tools.getMemoryContext()
-    }
-
-    const text = [getImplementPrompt(task, plan, planFiles), defaultContext, memoryContext].filter(Boolean).join('\n\n')
-
-    const promptOptions = stateless ? { includeProjectInstructions: false } : undefined
-    const baseSystemPrompt = isDirectMode
-      ? getDirectCoderSystemPrompt(loadRules, promptOptions)
-      : getCoderSystemPrompt(loadRules, promptOptions)
-    const systemPrompt = additionalInstructions ? `${baseSystemPrompt}\n\n${additionalInstructions}` : baseSystemPrompt
+    const text = [
+      getImplementPrompt(task, plan, planFiles),
+      stateless ? '' : await getProjectContext(input.config, 'code'),
+      stateless ? '' : await tools.getMemoryContext(),
+    ]
+      .filter(Boolean)
+      .join('\n\n')
+    const projectInstructions = stateless ? '' : getProjectInstructions(input.config?.loadRules)
+    const systemPrompt = [getCoderSystemPrompt(isDirectMode, projectInstructions), additionalInstructions].filter(Boolean).join('\n\n')
     return await agentWorkflow(
       {
         systemPrompt,
-        userMessage: [{ role: 'user', content: [{ type: 'text', text }, ...attachments] }],
+        userMessage: [createUserMessageWithFiles(text, files)],
         tools: agentTools,
-        outputSchema: ImplementOutputSchema,
-        outputContract: buildStructuredOutputContract(ImplementOutputSchema),
+        ...buildStructuredOutput(ImplementOutputSchema),
       },
       context,
     )
   })
 
-  if (res.type === 'Exit' && res.object) {
-    const { summary, bailReason, errorType } = res.object as z.infer<typeof ImplementOutputSchema>
-
-    if (bailReason) {
-      logger.error(`\nImplementation failed: ${bailReason}\n`)
-      return { success: false, reason: bailReason, summaries, errorType: errorType ?? 'workflow' }
-    }
-
-    if (summary) {
-      logger.info('\nImplementation complete!\n')
-      summaries.push(summary)
-      logger.info(`Summary: ${summary}`)
-      if (!stateless) {
-        await step('summarize-implementation', async () => {
-          await tools.updateMemory({
-            operation: 'append',
-            topic: 'implementation-summary',
-            content: summary,
-          })
-        })
-      }
-    } else {
-      logger.info('\nImplementation complete!\n')
-    }
-  } else if (res.type === 'Exit') {
-    logger.info('\nImplementation complete!\n')
-  } else {
+  if (res.type !== 'Exit') {
     logger.warn('\nWarning: Implementation failed. Please check the output for errors.\n', res)
-    return { success: false, reason: getAgentWorkflowFailureMessage(res), summaries }
+    return { success: false, reason: res.error.message, summaries }
+  }
+  const { summary, bailReason, errorType } = res.object
+  if (bailReason) {
+    logger.error(`\nImplementation failed: ${bailReason}\n`)
+    return { success: false, reason: bailReason, summaries, errorType: errorType ?? 'workflow' }
+  }
+
+  logger.info('\nImplementation complete!\n')
+  if (summary) {
+    summaries.push(summary)
+    logger.info(`Summary: ${summary}`)
+    if (!stateless) {
+      await step('summarize-implementation', () =>
+        tools.updateMemory({ operation: 'append', topic: 'implementation-summary', content: summary }),
+      )
+    }
   }
 
   if (skipFix) {
@@ -252,9 +196,7 @@ export const codeWorkflow: WorkflowFn<
     )
   })
 
-  if (fixResult.summaries) {
-    summaries.push(...fixResult.summaries)
-  }
+  summaries.push(...fixResult.summaries)
 
   if (!fixResult.success) {
     return { success: false, reason: fixResult.reason, summaries }

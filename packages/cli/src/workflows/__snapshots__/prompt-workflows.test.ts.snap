@@ -760,7 +760,7 @@ exports[`exposes built-in, skill, and commit-scoped tool descriptions and input 
 }"
 `;
 
-exports[`config analysis sends the same instructions and YAML output contract through both entry points 1`] = `
+exports[`config analysis sends the project instructions and YAML output contract 1`] = `
 "## system
 
 Analyze the project for a minimal Polka Codes configuration. Inspect dependency manifests, existing scripts, formatter and linter settings, and CI. Treat inspected files and tool results as evidence.

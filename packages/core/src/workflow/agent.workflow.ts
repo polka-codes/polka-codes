@@ -7,7 +7,7 @@ import { parseJsonFromMarkdown } from '../Agent/parseJsonFromMarkdown.js'
 import type { FullToolInfo, ToolResponse } from '../tool.js'
 import { type JsonModelMessage, type JsonResponseMessage, type JsonUserModelMessage, toJsonModelMessage } from './json-ai-types.js'
 import { type ExitReason, type ExitReasonErrorDetails, type TaskEvent, TaskEventKind } from './types.js'
-import type { WorkflowFn } from './workflow.js'
+import type { BaseWorkflowContext } from './workflow.js'
 
 export type AgentWorkflowInput = {
   tools: Readonly<FullToolInfo[]>
@@ -113,10 +113,19 @@ function createStructuredOutputRepairMessage(diagnostic: StructuredOutputDiagnos
   return `${failure}\n\nFollow the output contract in the system prompt. Return one corrected JSON value only.`
 }
 
-export const agentWorkflow: WorkflowFn<AgentWorkflowInput, ExitReason, AgentToolRegistry> = async (
-  input,
-  { step, tools, logger, signal },
-) => {
+type StructuredExitReason<Output> =
+  | (Omit<Extract<ExitReason, { type: 'Exit' }>, 'object'> & { object: Output })
+  | Extract<ExitReason, { type: 'Error' }>
+
+export function agentWorkflow<Schema extends z.ZodType>(
+  input: AgentWorkflowInput & { outputSchema: Schema },
+  context: BaseWorkflowContext<AgentToolRegistry>,
+): Promise<StructuredExitReason<z.output<Schema>>>
+export function agentWorkflow(input: AgentWorkflowInput, context: BaseWorkflowContext<AgentToolRegistry>): Promise<ExitReason>
+export async function agentWorkflow(
+  input: AgentWorkflowInput,
+  { step, tools, logger, signal }: BaseWorkflowContext<AgentToolRegistry>,
+): Promise<ExitReason> {
   const event = (name: string, event: TaskEvent) => {
     signal?.throwIfAborted()
     return step(name, () => tools.taskEvent(event))
@@ -134,20 +143,19 @@ export const agentWorkflow: WorkflowFn<AgentWorkflowInput, ExitReason, AgentTool
     systemMessages.push(outputContract)
   }
   const systemPrompt = systemMessages.filter(Boolean).join('\n\n') || undefined
-  const systemHistory = systemPrompt ? [{ role: 'system' as const, content: systemPrompt }] : []
-  let messages = [...systemHistory, ...history.filter((message) => message.role !== 'system')]
+  let messages: JsonModelMessage[] = history.filter((message) => message.role !== 'system')
 
   await event('start-task', { kind: TaskEventKind.StartTask, systemPrompt: systemPrompt ?? '' })
 
-  const endWithError = async (error: unknown): Promise<ExitReason> => {
-    const exitReason: ExitReason = {
-      type: 'Error',
-      error: toErrorDetails(error),
-      messages,
-    }
+  const end = async (
+    result: Omit<Extract<ExitReason, { type: 'Exit' }>, 'messages'> | { type: 'Error'; error: ExitReasonErrorDetails },
+  ) => {
+    const transcript: JsonModelMessage[] = systemPrompt ? [{ role: 'system', content: systemPrompt }, ...messages] : messages
+    const exitReason: ExitReason = { ...result, messages: transcript }
     await event('end-task', { kind: TaskEventKind.EndTask, exitReason })
     return exitReason
   }
+  const endWithError = (error: unknown) => end({ type: 'Error', error: toErrorDetails(error) })
 
   const toolSet: ToolSet = {}
   for (const tool of toolInfo) {
@@ -169,7 +177,7 @@ export const agentWorkflow: WorkflowFn<AgentWorkflowInput, ExitReason, AgentTool
       modelRound = await step(`agent-round-${i}`, async () => {
         signal?.throwIfAborted()
         const result = await tools.generateText({
-          messages: messages.filter((message) => message.role !== 'system'),
+          messages,
           systemPrompt,
           tools: structuredOutputRepairAttempts > 0 ? {} : toolSet,
           model: input.model,
@@ -182,11 +190,7 @@ export const agentWorkflow: WorkflowFn<AgentWorkflowInput, ExitReason, AgentTool
       return await endWithError(error)
     }
 
-    messages = [
-      ...systemHistory,
-      ...modelRound.requestMessages.filter((message) => message.role !== 'system'),
-      ...modelRound.responseMessages,
-    ]
+    messages = [...modelRound.requestMessages.filter((message) => message.role !== 'system'), ...modelRound.responseMessages]
     const assistantMessage = modelRound.responseMessages
 
     const toolCalls: ToolCallPart[] = []
@@ -225,9 +229,7 @@ export const agentWorkflow: WorkflowFn<AgentWorkflowInput, ExitReason, AgentTool
 
     if (toolCalls.length === 0) {
       if (!input.outputSchema) {
-        const exitReason: ExitReason = { type: 'Exit', message: textContent, messages }
-        await event('end-task', { kind: TaskEventKind.EndTask, exitReason })
-        return exitReason
+        return await end({ type: 'Exit', message: textContent })
       }
 
       const parsed = parseJsonFromMarkdown(textContent)
@@ -235,9 +237,7 @@ export const agentWorkflow: WorkflowFn<AgentWorkflowInput, ExitReason, AgentTool
       if (parsed.success) {
         const validated = input.outputSchema.safeParse(parsed.data)
         if (validated.success) {
-          const exitReason: ExitReason = { type: 'Exit', message: textContent, object: validated.data, messages }
-          await event('end-task', { kind: TaskEventKind.EndTask, exitReason })
-          return exitReason
+          return await end({ type: 'Exit', message: textContent, object: validated.data })
         }
         diagnostic = { kind: 'schema_mismatch', details: formatZodDiagnostics(validated.error) }
       } else {
@@ -311,25 +311,18 @@ export const agentWorkflow: WorkflowFn<AgentWorkflowInput, ExitReason, AgentTool
           tool: toolCall.toolName,
           content: toolResponse.message,
         })
-        toolResults.push({
-          toolCallId: toolCall.toolCallId,
-          toolName: toolCall.toolName,
-          // ToolModelMessage output supports the repo's richer error variants, so keep
-          // recoverable tool failures visible to the model instead of collapsing them.
-          output: toolResponse.message,
-        })
       } else {
         await event(`event-tool-error-${toolCall.toolName}-${toolCall.toolCallId}`, {
           kind: TaskEventKind.ToolError,
           tool: toolCall.toolName,
           error: toolResponse.message ?? 'Unknown error',
         })
-        toolResults.push({
-          toolCallId: toolCall.toolCallId,
-          toolName: toolCall.toolName,
-          output: toolResponse.message,
-        })
       }
+      toolResults.push({
+        toolCallId: toolCall.toolCallId,
+        toolName: toolCall.toolName,
+        output: toolResponse.message,
+      })
     }
 
     nextMessage = [

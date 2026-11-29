@@ -4,7 +4,7 @@ import { execSync } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { type LoadedConfig, parseGitPorcelain, resolveRules } from '@polka-codes/cli-shared'
-import type { ExitReason, FullToolInfo, Logger } from '@polka-codes/core'
+import type { FullToolInfo, Logger } from '@polka-codes/core'
 import { z } from 'zod'
 import { ApiProviderConfig } from '../ApiProviderConfig'
 import { MissingDependencyError } from '../errors'
@@ -20,10 +20,6 @@ export type BaseWorkflowInput = {
   }
   config?: LoadedConfig
   onWorkflowProgress?: WorkflowProgressCallback
-}
-
-export function getAgentWorkflowFailureMessage(result: Exclude<ExitReason, { type: 'Exit' }>): string {
-  return result.error.message
 }
 
 export type FileChange = {
@@ -165,22 +161,13 @@ export function getLocalChanges() {
   return { stagedFiles, unstagedFiles, allFiles }
 }
 
-export function createFileStatusPrompt(changedFiles: FileChange[]): string {
-  if (changedFiles.length === 0) {
-    return ''
-  }
-  const fileList = changedFiles
-    .map((file) => {
-      let statString = ''
-      if (file.insertions !== undefined || file.deletions !== undefined) {
-        const ins = file.insertions ?? 0
-        const del = file.deletions ?? 0
-        statString = ` (+${ins}/-${del})`
-      }
-      return `${file.status}: ${file.path}${statString}`
+export function formatChangedFiles(changedFiles: FileChange[]): string {
+  return changedFiles
+    .map(({ path, status, originalPath, insertions, deletions }) => {
+      const stats = insertions !== undefined || deletions !== undefined ? ` (+${insertions ?? 0}/-${deletions ?? 0})` : ''
+      return `${status}: ${originalPath ? `${JSON.stringify(originalPath)} -> ` : ''}${JSON.stringify(path)}${stats}`
     })
     .join('\n')
-  return `<file_status>\n${fileList}\n</file_status>`
 }
 
 export const specificReviewSchema = z.object({
@@ -278,15 +265,11 @@ export function formatElapsedTime(ms: number): string {
   return remainingMinutes > 0 ? `${hours}h ${remainingMinutes}m` : `${hours}h`
 }
 
-export async function getDefaultContext(
-  config: LoadedConfig | undefined,
-  commandName?: string,
-): Promise<{ context: string; loadRules: Record<string, boolean> | undefined }> {
+export async function getProjectContext(config: LoadedConfig | undefined, commandName: string): Promise<string> {
   const cwd = process.cwd()
   const contextParts: string[] = []
 
-  const loadRules = config?.loadRules
-  for (const fileName of getRuleFiles(loadRules)) {
+  for (const fileName of getRuleFiles(config?.loadRules)) {
     try {
       const content = await fs.readFile(path.join(cwd, fileName), 'utf-8')
       if (content.trim())
@@ -296,22 +279,11 @@ export async function getDefaultContext(
     }
   }
 
-  let rules = await resolveRules(config?.rules)
-
-  if (commandName && config) {
-    const apiConfig = new ApiProviderConfig(config)
-    const commandConfig = apiConfig.getConfigForCommand(commandName)
-    if (commandConfig?.rules) {
-      const commandRules = await resolveRules(commandConfig.rules)
-      if (commandRules) {
-        rules = rules ? `${rules}\n\n${commandRules}` : commandRules
-      }
-    }
-  }
-
+  const commandRules = config ? await resolveRules(new ApiProviderConfig(config).getConfigForCommand(commandName)?.rules) : undefined
+  const rules = [config?.rules, commandRules].filter(Boolean).join('\n\n')
   if (rules) {
     contextParts.push(formatPromptSection('rules', rules))
   }
 
-  return { context: contextParts.join('\n\n'), loadRules }
+  return contextParts.join('\n\n')
 }

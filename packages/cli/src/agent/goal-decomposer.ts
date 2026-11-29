@@ -1,11 +1,9 @@
-import { listFiles, readFile, searchFiles } from '@polka-codes/core'
+import { agentWorkflow, buildStructuredOutput, listFiles, readFile, searchFiles } from '@polka-codes/core'
 import { z } from 'zod'
-import type { CliToolRegistry } from '../workflow-tools'
-import { runAgentWithSchema } from '../workflows/agent-builder'
 import type { CodeWorkflowInput } from '../workflows/code.workflow'
 import { formatPromptSection } from '../workflows/prompts/shared'
 import { WORKFLOW_MAPPING } from './constants'
-import type { CliWorkflowContext, GoalDecompositionResult, ToolRegistry } from './types'
+import type { CliWorkflowContext, GoalDecompositionResult } from './types'
 import { Priority } from './types'
 
 /**
@@ -39,13 +37,19 @@ const PRIORITIES: Record<GoalTask['priority'], Priority> = {
   trivial: Priority.TRIVIAL,
 }
 
+const GOAL_DECOMPOSITION_PROMPT = `Turn <goal> into the fewest repository-grounded tasks needed to achieve it. Inspect the project as needed and use <codebase_context> and tool results as evidence.
+
+Give each task a unique title and a description that an agent can execute, including its acceptance criteria and relevant constraints. Use dependencies only for real prerequisites, with no cycles. Include material risks and use an empty array when there are none.
+
+Use critical priority for data loss, security regressions, or broken builds, high for other major failures, and medium for routine work. Reserve low and trivial for low-impact work. Use low complexity under 30 minutes, medium for 30–60 minutes, and high above 60 minutes.`
+
 /**
  * Decomposes a high-level goal into actionable tasks
  */
-export class GoalDecomposer<TTools extends ToolRegistry = CliToolRegistry> {
-  #context: CliWorkflowContext<TTools>
+export class GoalDecomposer {
+  #context: CliWorkflowContext
 
-  constructor(context: CliWorkflowContext<TTools>) {
+  constructor(context: CliWorkflowContext) {
     this.#context = context
   }
 
@@ -55,26 +59,30 @@ export class GoalDecomposer<TTools extends ToolRegistry = CliToolRegistry> {
   async decompose(goal: string): Promise<GoalDecompositionResult> {
     this.#context.logger.info(`[GoalDecomposer] Analyzing goal: ${goal}`)
 
-    // Gather context about codebase
-    const codebaseContext = await this.gatherCodebaseContext()
+    const codebaseContext = await this.#gatherCodebaseContext()
+    const userMessage = [formatPromptSection('goal', goal), codebaseContext ? formatPromptSection('codebase_context', codebaseContext) : '']
+      .filter(Boolean)
+      .join('\n\n')
+    const result = await agentWorkflow(
+      {
+        systemPrompt: GOAL_DECOMPOSITION_PROMPT,
+        userMessage: [{ role: 'user', content: userMessage }],
+        tools: [listFiles, readFile, searchFiles],
+        ...buildStructuredOutput(GoalDecompositionSchema),
+      },
+      this.#context,
+    )
+    if (result.type !== 'Exit') throw new Error(`Agent workflow failed: ${result.error.message}`)
 
-    // Use agent to decompose goal
-    const result = await runAgentWithSchema(this.#context as CliWorkflowContext, {
-      systemPrompt: this.#buildSystemPrompt(),
-      userMessage: [formatPromptSection('goal', goal), codebaseContext ? formatPromptSection('codebase_context', codebaseContext) : '']
-        .filter(Boolean)
-        .join('\n\n'),
-      tools: [listFiles, readFile, searchFiles],
-      schema: GoalDecompositionSchema,
-    })
-
-    // Convert to tasks with Priority enum and proper types
-    const tasks = result.tasks.map((t, i) => {
+    const { tasks: proposedTasks, requirements, highLevelPlan, risks } = result.object
+    const createdAt = Date.now()
+    const tasks = proposedTasks.map((t, i) => {
       const description = t.type === 'test' ? `Add tests for: ${t.description}` : t.description
-      const fileContext = t.files?.length ? `Relevant files:\n${t.files.join('\n')}` : undefined
+      const files = t.files ?? []
+      const fileContext = files.length > 0 ? `Relevant files:\n${files.join('\n')}` : undefined
 
       return {
-        id: `task-${Date.now()}-${i}`,
+        id: `task-${createdAt}-${i}`,
         type: t.type,
         title: t.title,
         description: t.description,
@@ -83,40 +91,23 @@ export class GoalDecomposer<TTools extends ToolRegistry = CliToolRegistry> {
         dependencies: t.dependencies ?? [],
         estimatedTime: t.estimatedTime,
         status: 'pending' as const,
-        files: t.files ?? [],
+        files,
         workflow: WORKFLOW_MAPPING[t.type],
         workflowInput: { task: [description, fileContext].filter(Boolean).join('\n\n') } satisfies Pick<CodeWorkflowInput, 'task'>,
         retryCount: 0,
-        createdAt: Date.now(),
+        createdAt,
       }
     })
 
-    return {
-      goal,
-      requirements: result.requirements,
-      highLevelPlan: result.highLevelPlan,
-      tasks,
-      risks: result.risks,
-    }
+    return { goal, requirements, highLevelPlan, tasks, risks }
   }
 
-  /**
-   * Build system prompt for goal decomposition
-   */
-  #buildSystemPrompt(): string {
-    return `Turn <goal> into the fewest repository-grounded tasks needed to achieve it. Inspect the project as needed and use <codebase_context> and tool results as evidence.
-
-Give each task a unique title and a description that an agent can execute, including its acceptance criteria and relevant constraints. Use dependencies only for real prerequisites, with no cycles. Include material risks and use an empty array when there are none.
-
-Use critical priority for data loss, security regressions, or broken builds, high for other major failures, and medium for routine work. Reserve low and trivial for low-impact work. Use low complexity under 30 minutes, medium for 30–60 minutes, and high above 60 minutes.`
-  }
-
-  private async gatherCodebaseContext(): Promise<string> {
+  async #gatherCodebaseContext(): Promise<string> {
     const context: string[] = []
 
     try {
       // Include paths outside src so monorepos get useful repository context too.
-      const { exitCode, stdout }: CliToolRegistry['executeCommand']['output'] = await this.#context.tools.executeCommand({
+      const { exitCode, stdout } = await this.#context.tools.executeCommand({
         command: 'git',
         args: ['ls-files', '-z'],
       })

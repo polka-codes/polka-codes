@@ -5,7 +5,7 @@ import { createAgentModelRound, createWorkflowTestContext, formatModelRequest } 
 import { toolHandlers } from '../tool-implementations'
 import { createGitAwareDiff, createGitAwareTools } from './git-file-tools'
 import { initWorkflow } from './init.workflow'
-import { initInteractiveWorkflow } from './init-interactive.workflow'
+import { initScriptWorkflow } from './init-script.workflow'
 import { metaWorkflow } from './meta.workflow'
 
 const input = {
@@ -28,18 +28,21 @@ test('exposes built-in, skill, and commit-scoped tool descriptions and input sch
   }
 })
 
-test('config analysis sends the same instructions and YAML output contract through both entry points', async () => {
+test('config analysis sends the project instructions and YAML output contract', async () => {
   const analysisInput = { ...input, configPath: '.polkacodes.prompt-test.yml' }
-  const requestTexts = []
-  for (const workflow of [initWorkflow, initInteractiveWorkflow]) {
-    const { context, tools } = createWorkflowTestContext()
-    tools.generateText.mockResolvedValue(createAgentModelRound([{ role: 'assistant', content: '{"yaml":"scripts: {}"}' }]))
-    await workflow(analysisInput, context)
-    expect(tools.writeToFile).toHaveBeenCalledWith({ path: analysisInput.configPath, content: 'scripts: {}\n' })
-    requestTexts.push(formatModelRequest(tools.generateText.mock.calls[0][0]))
-  }
-  expect(requestTexts[0]).toBe(requestTexts[1])
-  expect(requestTexts[0]).toMatchSnapshot()
+  const { context, tools } = createWorkflowTestContext()
+  tools.generateText.mockResolvedValue(createAgentModelRound([{ role: 'assistant', content: '{"yaml":"scripts: {}"}' }]))
+  await initWorkflow(analysisInput, context)
+  expect(tools.writeToFile).toHaveBeenCalledWith({ path: analysisInput.configPath, content: 'scripts: {}\n' })
+  expect(formatModelRequest(tools.generateText.mock.calls[0][0])).toMatchSnapshot()
+})
+
+test('config analysis validates generated YAML before writing it', async () => {
+  const { context, tools } = createWorkflowTestContext()
+  tools.generateText.mockResolvedValue(createAgentModelRound([{ role: 'assistant', content: '{"yaml":"scripts: invalid"}' }]))
+
+  await expect(initWorkflow({ ...input, configPath: '.polkacodes.prompt-test.yml' }, context)).rejects.toThrow('scripts')
+  expect(tools.writeToFile).not.toHaveBeenCalled()
 })
 
 test('script generation sends the requested name, requirements, and TypeScript output contract', async () => {
@@ -47,15 +50,13 @@ test('script generation sends the requested name, requirements, and TypeScript o
   tools.generateText.mockResolvedValue(
     createAgentModelRound([{ role: 'assistant', content: '{"plan":"Print the first argument.","script":"console.log(process.argv[2])"}' }]),
   )
-  const result = await initInteractiveWorkflow(
+  const result = await initScriptWorkflow(
     {
       ...input,
       interactive: true,
       configPath: '.polkacodes.prompt-test.yml',
       scriptName: 'check-export',
       scriptInstructions: 'Run the export check headlessly and report failures.',
-      generateScript: true,
-      skipConfirmation: true,
     },
     context,
   )

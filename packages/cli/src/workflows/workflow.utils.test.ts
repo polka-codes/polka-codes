@@ -1,17 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { formatReviewForConsole, getAgentWorkflowFailureMessage, parseGitDiffNumStat, specificReviewSchema } from './workflow.utils'
-
-describe('getAgentWorkflowFailureMessage', () => {
-  test('preserves agent error messages', () => {
-    expect(
-      getAgentWorkflowFailureMessage({
-        type: 'Error',
-        error: { message: 'provider unavailable' },
-        messages: [],
-      }),
-    ).toBe('provider unavailable')
-  })
-})
+import { formatReviewForConsole, parseGitDiffNumStat, specificReviewSchema } from './workflow.utils'
 
 describe('parseGitDiffNumStat', () => {
   test('parses standard changes', () => {

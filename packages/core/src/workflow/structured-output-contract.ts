@@ -119,3 +119,7 @@ export function buildStructuredOutputContract(schema: z.ZodType): string {
     '</output_instructions>',
   ].join('\n')
 }
+
+export function buildStructuredOutput<Schema extends z.ZodType>(outputSchema: Schema) {
+  return { outputSchema, outputContract: buildStructuredOutputContract(outputSchema) }
+}

@@ -4,22 +4,22 @@ import type { LoadedConfig } from '@polka-codes/cli-shared'
 import {
   agentWorkflow,
   type BaseWorkflowContext,
-  buildStructuredOutputContract,
+  buildStructuredOutput,
   type FullToolInfo,
   fetchUrl,
   type JsonModelMessage,
-  type JsonUserContent,
   listFiles,
   readBinaryFile,
   readFile,
   searchFiles,
   type WorkflowFn,
 } from '@polka-codes/core'
+import type { z } from 'zod'
 import { UserCancelledError } from '../errors'
+import { createUserMessageWithFiles, type JsonFilePart, type JsonImagePart } from '../file-attachments'
 import type { CliToolRegistry } from '../workflow-tools'
-import type { JsonFilePart, JsonImagePart } from './code.workflow'
-import { getPlannerSystemPrompt, getPlanPrompt, NoninteractivePlanSchema, PlanSchema } from './prompts'
-import { type BaseWorkflowInput, getAgentWorkflowFailureMessage, getDefaultContext } from './workflow.utils'
+import { getPlannerSystemPrompt, getPlanPrompt, getProjectInstructions, NoninteractivePlanSchema, PlanSchema } from './prompts'
+import { type BaseWorkflowInput, getProjectContext } from './workflow.utils'
 
 type CreatePlanInput = {
   task: string
@@ -37,54 +37,6 @@ async function createPlan(input: CreatePlanInput, context: BaseWorkflowContext<C
   const { tools, step } = context
   const { task, files, plan: inputPlan, userFeedback, interactive, messages, additionalTools, stateless = false } = input
 
-  const getMessages = async () => {
-    if (messages) {
-      // continue the thread
-
-      return {
-        messages,
-        userMessage: [{ role: 'user', content: userFeedback ?? task }],
-      } as const
-    } else {
-      // start a new thread
-
-      let defaultContext = ''
-      let loadRules: Record<string, boolean> | undefined
-      let memoryContext = ''
-      if (!stateless) {
-        const contextResult = await getDefaultContext(input.config, 'plan')
-        defaultContext = contextResult.context
-        loadRules = contextResult.loadRules
-        memoryContext = await tools.getMemoryContext()
-      }
-      const prompt = [getPlanPrompt(task, inputPlan), defaultContext, memoryContext].filter(Boolean).join('\n\n')
-      const userContent: JsonUserContent = [{ type: 'text', text: prompt }]
-      if (files) {
-        for (const file of files) {
-          if (file.type === 'file') {
-            userContent.push({
-              type: 'file',
-              mediaType: file.mediaType,
-              filename: file.filename,
-              data: { type: 'base64', value: file.data },
-            })
-          } else if (file.type === 'image') {
-            userContent.push({
-              type: 'image',
-              mediaType: file.mediaType,
-              image: { type: 'base64', value: file.image },
-            })
-          }
-        }
-      }
-
-      return {
-        systemPrompt: getPlannerSystemPrompt(loadRules, { includeProjectInstructions: !stateless, interactive }),
-        userMessage: [{ role: 'user', content: userContent }],
-      } as const
-    }
-  }
-
   const agentTools: FullToolInfo[] = [readFile, listFiles, searchFiles, readBinaryFile, fetchUrl]
   if (additionalTools?.search) {
     agentTools.push(additionalTools.search)
@@ -92,69 +44,68 @@ async function createPlan(input: CreatePlanInput, context: BaseWorkflowContext<C
   if (additionalTools?.mcpTools) {
     agentTools.push(...additionalTools.mcpTools)
   }
-  const inputMessages = await getMessages()
   const outputSchema = interactive ? PlanSchema : NoninteractivePlanSchema
 
   const result = await step('plan', async () => {
+    const userMessage = messages
+      ? ({ role: 'user', content: userFeedback ?? task } as const)
+      : createUserMessageWithFiles(
+          [
+            getPlanPrompt(task, inputPlan),
+            stateless ? '' : await getProjectContext(input.config, 'plan'),
+            stateless ? '' : await tools.getMemoryContext(),
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
+          files,
+        )
+    const promptSource = messages
+      ? { messages }
+      : { systemPrompt: getPlannerSystemPrompt(stateless ? '' : getProjectInstructions(input.config?.loadRules), interactive) }
+
     return await agentWorkflow(
       {
-        ...inputMessages,
+        ...promptSource,
+        userMessage: [userMessage],
         tools: agentTools,
-        outputSchema,
-        outputContract: buildStructuredOutputContract(outputSchema),
+        ...buildStructuredOutput(outputSchema),
       },
       context,
     )
   })
 
-  if (result.type === 'Exit' && result.object) {
-    const { plan, reason, files: filePaths } = result.object
-
-    if (reason) {
-      return { reason, messages: result.messages }
-    }
-
-    if ('question' in result.object && result.object.question) {
-      return { plan: inputPlan, question: result.object.question, messages: result.messages }
-    }
-
-    const outputFiles: { path: string; content: string }[] = []
-    if (filePaths) {
-      for (const path of filePaths) {
-        const content = await tools.readFile({ path })
-        if (content != null) {
-          outputFiles.push({ path, content })
-        }
-      }
-    }
-
-    // Save plan to memory for future reference
-    if (plan && !stateless) {
-      try {
-        const taskSummary = task.split('\n')[0].substring(0, 100) // Get first line, max 100 chars
-        const topic = `plan:${taskSummary.replace(/[^a-zA-Z0-9_-]+/g, '-').toLowerCase()}`
-
-        await tools.updateMemory({
-          operation: 'replace',
-          topic,
-          content: plan,
-        })
-
-        context.logger.info(`Plan saved to memory as: ${topic}`)
-      } catch (error) {
-        // Don't fail the workflow if memory save fails
-        context.logger.warn('Failed to save plan to memory:', error)
-      }
-    }
-
-    return { plan: plan || undefined, files: outputFiles, messages: result.messages }
-  }
-
   if (result.type !== 'Exit') {
-    throw new Error(`Failed to generate plan: ${getAgentWorkflowFailureMessage(result)}`)
+    throw new Error(`Failed to generate plan: ${result.error.message}`)
   }
 
-  throw new Error('Failed to generate plan: the agent returned no plan.')
+  const { plan, reason, question, files: filePaths }: z.output<typeof PlanSchema> = result.object
+  if (reason) {
+    return { reason, messages: result.messages }
+  }
+  if (question) {
+    return { question, messages: result.messages }
+  }
+
+  const outputFiles: PlanWorkflowOutput['files'] = []
+  for (const path of filePaths ?? []) {
+    const content = await tools.readFile({ path })
+    if (content != null) {
+      outputFiles.push({ path, content })
+    }
+  }
+
+  if (plan && !stateless) {
+    const taskSummary = task.split('\n')[0].substring(0, 100)
+    const topic = `plan:${taskSummary.replace(/[^a-zA-Z0-9_-]+/g, '-').toLowerCase()}`
+    try {
+      await tools.updateMemory({ operation: 'replace', topic, content: plan })
+      context.logger.info(`Plan saved to memory as: ${topic}`)
+    } catch (error) {
+      context.logger.warn('Failed to save plan to memory:', error)
+    }
+  }
+
+  return { plan: plan ?? '', files: outputFiles, messages: result.messages }
 }
 
 export type PlanWorkflowInput = {
@@ -172,186 +123,138 @@ export type PlanWorkflowOutput = {
   reason?: string
 }
 
-type State = 'Generating' | 'Reviewing' | 'Done'
+async function reviewPlan(
+  plan: string,
+  filePath: string | undefined,
+  context: BaseWorkflowContext<CliToolRegistry>,
+): Promise<'done' | 'regenerate' | { feedback: string }> {
+  const { tools, logger } = context
+  const choices = [
+    { name: 'Save Plan', value: 'save' },
+    { name: 'Provide Feedback', value: 'feedback' },
+    { name: 'Regenerate Plan', value: 'regenerate' },
+    { name: 'Exit', value: 'exit' },
+  ]
 
-export const planWorkflow: WorkflowFn<
-  PlanWorkflowInput & BaseWorkflowInput,
-  PlanWorkflowOutput,
-  CliToolRegistry,
-  BaseWorkflowContext<CliToolRegistry>
-> = async (input, context) => {
-  const { tools, logger, step } = context
-  const { fileContent, filePath, mode: inputMode, interactive, additionalTools, stateless = false } = input
-  const mode = interactive === false ? 'noninteractive' : (inputMode ?? 'interactive')
-
-  let currentTask = input.task
-  let plan = fileContent || ''
-  let files: { path: string; content: string }[] = []
-  let reason: string | undefined
-  let userFeedback: string | undefined
-  let messages: JsonModelMessage[] | undefined
-  let state: State = 'Generating'
-  let count = 0
-
-  while (state !== 'Done') {
-    state = await step(`plan-iteration-${count++}`, async () => {
-      switch (state) {
-        case 'Generating': {
-          if (!currentTask && mode === 'noninteractive') {
-            if (!plan) {
-              reason = 'A task or existing plan is required in noninteractive mode.'
-              return 'Done'
-            }
-            currentTask = 'Review and improve the plan'
-          }
-          if (!currentTask) {
-            const message = plan ? 'How would you like to improve the plan?' : 'What is the task you want to plan?'
-            const defaultTask = plan ? 'Review and improve the plan' : undefined
-            try {
-              currentTask = await tools.input({
-                message,
-                default: defaultTask,
-              })
-            } catch (_error) {
-              return 'Done'
-            }
-          }
-
-          const planResult = await createPlan(
-            {
-              task: currentTask,
-              plan,
-              userFeedback,
-              files: input.files,
-              interactive: mode === 'interactive' || mode === 'confirm',
-              messages,
-              additionalTools,
-              config: input.config,
-              stateless,
-            },
-            context,
-          )
-          messages = planResult.messages
-
-          if (planResult.reason) {
-            reason = planResult.reason
-            logger.info(planResult.reason)
-            return 'Done'
-          }
-
-          if (planResult.question) {
-            try {
-              userFeedback = await tools.input({
-                message: planResult.question.question,
-                default: planResult.question.defaultAnswer || undefined,
-              })
-              plan = planResult.plan || plan // preserve plan if agent returned one with question
-              return 'Generating'
-            } catch (error) {
-              if (error instanceof UserCancelledError) {
-                throw error
-              }
-              return 'Done'
-            }
-          }
-
-          plan = planResult.plan || ''
-          files = planResult.files || []
-          userFeedback = ''
-          return 'Reviewing'
-        }
-        case 'Reviewing': {
-          logger.info('\nGenerated Plan:\n')
-          logger.info(plan)
-          if (files?.length > 0) {
-            logger.info('\nFiles:')
-            for (const file of files) {
-              logger.info(`- ${file.path}`)
-            }
-          }
-
-          if (mode === 'noninteractive') {
-            return 'Done'
-          }
-
-          if (mode === 'confirm') {
-            try {
-              userFeedback = await tools.input({
-                message: 'Do you approve this plan and want to proceed with implementation? (leave blank to approve, or enter feedback)',
-              })
-
-              if (userFeedback === '') {
-                return 'Done'
-              } else {
-                return 'Generating'
-              }
-            } catch (error) {
-              if (error instanceof UserCancelledError) {
-                throw error
-              }
-              userFeedback = ''
-              return 'Reviewing'
-            }
-          }
-
-          const choices = [
-            { name: 'Save Plan', value: 'save' },
-            { name: 'Provide Feedback', value: 'feedback' },
-            { name: 'Regenerate Plan', value: 'regenerate' },
-            { name: 'Exit', value: 'exit' },
-          ]
-
-          const choice = await tools.select({
-            message: 'What do you want to do?',
-            choices,
-          })
-
-          switch (choice) {
-            case 'save': {
-              // Save Plan
-              const defaultPath = `.plans/plan-${new Date().toISOString().replace(/:/g, '-')}.md`
-              const savePath =
-                filePath ||
-                (await tools.input({
-                  message: 'Where do you want to save the plan?',
-                  default: defaultPath,
-                }))
-              await tools.writeToFile({ path: savePath, content: plan })
-              logger.info(`Plan saved to ${savePath}`)
-              return 'Done'
-            }
-            case 'feedback': {
-              // Provide Feedback
-              try {
-                userFeedback = await tools.input({
-                  message: 'What changes do you want to make?',
-                })
-                return 'Generating'
-              } catch (_error) {
-                userFeedback = ''
-                return 'Reviewing'
-              }
-            }
-            case 'regenerate': {
-              // Regenerate Plan
-              plan = ''
-              userFeedback = ''
-              messages = undefined
-              return 'Generating'
-            }
-            case 'exit': {
-              // Exit
-              return 'Done'
-            }
-            default:
-              throw new Error(`Invalid mode: ${mode}`)
-          }
-        }
-        default:
-          throw new Error(`Invalid state: ${state}`)
+  while (true) {
+    const choice = await tools.select({ message: 'What do you want to do?', choices })
+    switch (choice) {
+      case 'save': {
+        const savePath =
+          filePath ||
+          (await tools.input({
+            message: 'Project-relative path for the plan',
+            default: `.plans/plan-${new Date().toISOString().replace(/:/g, '-')}.md`,
+          }))
+        await tools.writeToFile({ path: savePath, content: plan })
+        logger.info(`Plan saved to ${savePath}`)
+        return 'done'
       }
-    })
+      case 'feedback':
+        try {
+          return { feedback: await tools.input({ message: 'What changes do you want to make?' }) }
+        } catch (error) {
+          if (!(error instanceof UserCancelledError)) throw error
+        }
+        break
+      case 'regenerate':
+        return 'regenerate'
+      case 'exit':
+        return 'done'
+      default:
+        throw new Error(`Unknown plan action '${choice}'.`)
+    }
+  }
+}
+
+export const planWorkflow: WorkflowFn<PlanWorkflowInput & BaseWorkflowInput, PlanWorkflowOutput, CliToolRegistry> = async (
+  input,
+  context,
+) => {
+  const { tools, logger, step } = context
+  const mode = input.interactive === false ? 'noninteractive' : (input.mode ?? 'interactive')
+  const interactive = mode !== 'noninteractive'
+
+  let draft: PlanWorkflowOutput = { plan: input.fileContent ?? '', files: [] }
+  const defaultTask = draft.plan ? 'Review and improve the plan' : undefined
+
+  let task = input.task
+  if (!task && interactive) {
+    try {
+      task = await step('choose-plan-task', () =>
+        tools.input({
+          message: defaultTask ? 'How would you like to improve the plan?' : 'What is the task you want to plan?',
+          default: defaultTask,
+        }),
+      )
+    } catch (error) {
+      if (error instanceof UserCancelledError) return draft
+      throw error
+    }
+  } else if (!task) {
+    if (!defaultTask) return { ...draft, reason: 'A task or existing plan is required in noninteractive mode.' }
+    task = defaultTask
   }
 
-  return { plan, files, ...(reason ? { reason } : {}) }
+  let messages: JsonModelMessage[] | undefined
+  let userFeedback: string | undefined
+  for (let iteration = 0; ; iteration++) {
+    const result = await step(`plan-iteration-${iteration}`, () =>
+      createPlan(
+        {
+          task,
+          plan: draft.plan,
+          userFeedback,
+          files: input.files,
+          interactive,
+          messages,
+          additionalTools: input.additionalTools,
+          config: input.config,
+          stateless: input.stateless,
+        },
+        context,
+      ),
+    )
+    messages = result.messages
+    if (result.reason) {
+      logger.info(result.reason)
+      return { ...draft, reason: result.reason }
+    }
+
+    if (result.question) {
+      const { question, defaultAnswer } = result.question
+      userFeedback = await step(`clarify-plan-${iteration}`, () => tools.input({ message: question, default: defaultAnswer || undefined }))
+      continue
+    }
+
+    draft = { plan: result.plan ?? '', files: result.files ?? [] }
+    logger.info('\nGenerated Plan:\n')
+    logger.info(draft.plan)
+    if (draft.files.length > 0) {
+      logger.info('\nFiles:')
+      for (const file of draft.files) logger.info(`- ${file.path}`)
+    }
+
+    if (!interactive) return draft
+
+    if (mode === 'confirm') {
+      userFeedback = await step(`confirm-plan-${iteration}`, () =>
+        tools.input({
+          message: 'Do you approve this plan and want to proceed with implementation? (leave blank to approve, or enter feedback)',
+        }),
+      )
+      if (userFeedback === '') return draft
+      continue
+    }
+
+    const action = await step(`review-plan-${iteration}`, () => reviewPlan(draft.plan, input.filePath, context))
+    if (action === 'done') return draft
+    if (action === 'regenerate') {
+      draft = { plan: '', files: [] }
+      messages = undefined
+      userFeedback = undefined
+    } else {
+      userFeedback = action.feedback
+    }
+  }
 }
