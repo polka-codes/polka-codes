@@ -27,7 +27,7 @@
   },
   "dependencies": {
     "@ai-sdk/google-vertex": "^5.0.137",
-    "@ai-sdk/provider": "^4.0.37",
+    "@ai-sdk/provider": "^4.0.39",
     "@inquirer/prompts": "^8.8.0",
     "@polka-codes/core": "^0.13.7",
     "ai": "^7.0.169",
