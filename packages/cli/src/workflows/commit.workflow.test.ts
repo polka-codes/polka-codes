@@ -96,7 +96,7 @@ describe.skipIf(!gitAvailable)('commitWorkflow', () => {
     expect(result).toBe('feat: stage file')
     expect(tools.executeCommand).toHaveBeenCalledWith({
       command: 'git',
-      args: ['add', '.'],
+      args: ['add', '--all'],
     })
     expect(tools.generateText).toHaveBeenCalled()
     expect(tools.createCommit).toHaveBeenCalledWith({
@@ -129,7 +129,7 @@ describe.skipIf(!gitAvailable)('commitWorkflow', () => {
     expect(result).toBe('feat: stage every file')
     expect(tools.executeCommand).toHaveBeenCalledWith({
       command: 'git',
-      args: ['add', '.'],
+      args: ['add', '--all'],
     })
     expect(tools.createCommit).toHaveBeenCalledWith({
       message: 'feat: stage every file',
@@ -168,7 +168,7 @@ describe.skipIf(!gitAvailable)('commitWorkflow', () => {
     })
     expect(tools.executeCommand).toHaveBeenCalledWith({
       command: 'git',
-      args: ['add', '.'],
+      args: ['add', '--all'],
     })
     expect(tools.generateText).toHaveBeenCalled()
     expect(tools.createCommit).toHaveBeenCalledWith({

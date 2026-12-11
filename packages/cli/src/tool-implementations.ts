@@ -235,7 +235,7 @@ async function executeCommand(input: CliToolRegistry['executeCommand']['input'],
 
     let stdout = ''
     let stderr = ''
-    child.stdout.setEncoding('utf8')
+    child.stdout.setEncoding(input.stdoutEncoding ?? 'utf8')
     child.stdout.on('data', (data: string) => {
       if (input.pipe) {
         process.stdout.write(data)

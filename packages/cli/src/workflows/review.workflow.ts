@@ -16,7 +16,7 @@ import {
 import { z } from 'zod'
 import { gitDiff } from '../tools'
 import type { CliToolRegistry } from '../workflow-tools'
-import { createGitAwareDiff, createGitAwareTools } from './git-file-tools'
+import { createGitAwareTools } from './git-file-tools'
 import { CODE_REVIEW_SYSTEM_PROMPT, formatReviewToolInput, type ReviewToolInput } from './prompts'
 import {
   type BaseWorkflowInput,
@@ -116,7 +116,7 @@ export const reviewWorkflow: WorkflowFn<ReviewWorkflowInput & BaseWorkflowInput,
 
   function getCommitChanges(revision: string, command: 'diff' | 'show' = 'diff') {
     return step('Getting file changes...', async () => {
-      const args = command === 'show' ? ['show', '--format='] : ['diff']
+      const args = command === 'show' ? ['show', '--diff-merges=first-parent', '--format='] : ['diff']
       const target = ['-z', '--no-color', '--end-of-options', revision, '--']
       const names = await git('--no-pager', ...args, '--name-status', ...target)
       if (names.exitCode !== 0) throw new Error(`Could not list changes for '${revision}': ${names.stderr.trim()}`)
@@ -268,9 +268,7 @@ export const reviewWorkflow: WorkflowFn<ReviewWorkflowInput & BaseWorkflowInput,
     if (base !== undefined) onFollowUp({ base, pullRequestTitle, pullRequestDescription, commitMessages })
   }
 
-  const reviewTools = targetCommit
-    ? [...Object.values(createGitAwareTools(targetCommit)), createGitAwareDiff(targetCommit)]
-    : [readFile, readBinaryFile, searchFiles, listFiles, gitDiff]
+  const reviewTools = targetCommit ? createGitAwareTools(targetCommit) : [readFile, readBinaryFile, searchFiles, listFiles, gitDiff]
   const agentTools: WorkflowTools<AgentToolRegistry> = {
     generateText: (input) => tools.generateText(input),
     taskEvent: (event) => tools.taskEvent(event),
@@ -281,11 +279,7 @@ export const reviewWorkflow: WorkflowFn<ReviewWorkflowInput & BaseWorkflowInput,
       const tool = reviewTools.find((tool) => tool.name === input.toolName)
       if (!tool) throw new Error(`Unknown review tool: ${input.toolName}`)
       try {
-        return await tool.handler(
-          { executeCommand: (command: string) => tools.executeCommand({ command, shell: true, signal: input.signal }) },
-          z.record(z.string(), z.json()).parse(input.input),
-          input.signal,
-        )
+        return await tool.handler(tools, z.record(z.string(), z.json()).parse(input.input), input.signal)
       } catch (error) {
         if (!(error instanceof z.ZodError)) throw error
         return { success: false, message: { type: 'error-text', value: error.message } }

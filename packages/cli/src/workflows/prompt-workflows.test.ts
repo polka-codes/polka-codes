@@ -3,7 +3,7 @@ import { listSkillsToolInfo, loadSkillToolInfo, readSkillFileToolInfo } from '@p
 import { toJSONSchema } from 'zod'
 import { createAgentModelRound, createWorkflowTestContext, formatModelRequest } from '../test/workflow-fixtures'
 import { toolHandlers } from '../tool-implementations'
-import { createGitAwareDiff, createGitAwareTools } from './git-file-tools'
+import { createGitAwareTools } from './git-file-tools'
 import { initWorkflow } from './init.workflow'
 import { initScriptWorkflow } from './init-script.workflow'
 import { metaWorkflow } from './meta.workflow'
@@ -18,7 +18,7 @@ test('exposes built-in, skill, and commit-scoped tool descriptions and input sch
   const revision = '0123456789abcdef'
   const toolGroups = [
     { definitions: [...toolHandlers.values(), listSkillsToolInfo, loadSkillToolInfo, readSkillFileToolInfo], suffix: '' },
-    { definitions: [...Object.values(createGitAwareTools(revision)), createGitAwareDiff(revision)], suffix: ' (commit scope)' },
+    { definitions: createGitAwareTools(revision), suffix: ' (commit scope)' },
   ]
   for (const { definitions, suffix } of toolGroups) {
     for (const { name, description, parameters } of definitions) {

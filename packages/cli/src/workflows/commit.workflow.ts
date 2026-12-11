@@ -29,7 +29,7 @@ export const commitWorkflow: WorkflowFn<CommitWorkflowInput & BaseWorkflowInput,
 
   if (files || stageAll) {
     await step(files ? 'stage-files' : 'stage-all', async () => {
-      const args = files ? ['--literal-pathspecs', 'add', '--', ...files] : ['add', '.']
+      const args = files ? ['--literal-pathspecs', 'add', '--', ...files] : ['add', '--all']
       const result = await tools.executeCommand({ command: 'git', args })
       if (result.exitCode !== 0) throw new Error(`Failed to stage files: ${result.stderr.trim()}`)
     })
