@@ -19,7 +19,7 @@ type Output = {
   overview: string
   specificReviews?: Array<{
     file: string
-    // GitHub line anchor, for example L123 or L123-L126.
+    // GitHub line anchor, for example L123 or L123-L126. Matches pattern "^L[1-9]\\\\d*(?:-L[1-9]\\\\d*)?$".
     lines: string
     review: string
   }>
@@ -70,7 +70,7 @@ type Output = {
   overview: string
   specificReviews?: Array<{
     file: string
-    // GitHub line anchor, for example L123 or L123-L126.
+    // GitHub line anchor, for example L123 or L123-L126. Matches pattern "^L[1-9]\\\\d*(?:-L[1-9]\\\\d*)?$".
     lines: string
     review: string
   }>
