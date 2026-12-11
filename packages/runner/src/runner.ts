@@ -384,6 +384,7 @@ export class Runner {
       await this.#sendSubmodule(path, baseCommit)
       return
     }
+    if (!stat.isFile()) throw new Error(`Cannot synchronize ${JSON.stringify(path)}: expected a regular file.`)
     const content = runnerText(await fs.readFile(path), JSON.stringify(path))
     this.wsManager.sendMessage({ type: 'file', path, content })
     console.log(`Sent content for file: ${path}, size: ${content.length}`)
@@ -395,10 +396,18 @@ export class Runner {
     const submodules = submoduleCommits(path, baseCommit)
     // Compare with the parent's recorded commit, including deletions already
     // committed inside the submodule. Disable rename detection to send both paths.
-    const deleted = baseCommit
-      ? git('diff', '--name-only', '--diff-filter=D', '--no-renames', '-z', baseCommit, '--').split('\0').filter(Boolean)
-      : []
-    const files = new Set(git('ls-files', '--cached', '--others', '--exclude-standard', '-z').split('\0').filter(Boolean))
+    const paths = (...args: string[]) =>
+      git(...args)
+        .split('\0')
+        .filter(Boolean)
+    const deletionArgs = ['--name-only', '--diff-filter=D', '--no-renames', '-z']
+    const files = new Set(paths('ls-files', '--cached', '--others', '--exclude-standard', '-z'))
+    // ls-files includes index entries that have since disappeared or become directories.
+    const deleted = new Set(paths('diff-files', ...deletionArgs, '--'))
+    for (const file of deleted) files.delete(file)
+    if (baseCommit) {
+      for (const file of paths('diff', ...deletionArgs, baseCommit, '--')) deleted.add(file)
+    }
     for (const file of deleted) {
       if (!files.has(file)) this.sendFileDeleted(posix.join(path, file))
     }

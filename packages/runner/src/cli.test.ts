@@ -466,10 +466,11 @@ test('synchronizes exact Git paths, renames, and staged files deleted from the w
   ).toEqual(['added-then-deleted', 'deleted', 'old -> name.txt'])
 })
 
-test('reports an unreadable required file without successful synchronization', async () => {
+test('reports an unsupported symbolic link without synchronizing its target as a file', async () => {
   const result = await runRunnerProcess({ type: 'get_files' }, async (dir) => {
     await git(dir, 'init', '-q')
-    await symlink('missing-target', join(dir, 'broken-link'))
+    await writeFile(join(dir, 'target.txt'), 'target content')
+    await symlink('target.txt', join(dir, 'link'))
   })
   expect(result.exitCode).toBe(1)
   expect(result.messages.at(-1)).toMatchObject({ type: 'error', message: 'Failed to synchronize changed files' })
@@ -543,10 +544,11 @@ test('synchronizes a submodule file recreated after its staged deletion', async 
   expect(result.messages).not.toContainEqual({ type: 'file_deleted', path: 'module/file.txt' })
 })
 
-test('synchronizes a submodule file replaced with a directory', async () => {
+test.each(['staged', 'unstaged'])('synchronizes a submodule file replaced with a directory (%s)', async (state) => {
   const result = await runRunnerProcess({ type: 'get_files' }, async (dir) => {
     const module = await addSubmodule(dir)
-    await git(module, 'rm', '-q', 'file.txt')
+    if (state === 'staged') await git(module, 'rm', '-q', 'file.txt')
+    else await rm(join(module, 'file.txt'))
     await mkdir(join(module, 'file.txt'))
     await writeFile(join(module, 'file.txt', 'child.txt'), 'child')
   })
