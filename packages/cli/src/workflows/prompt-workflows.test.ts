@@ -1,5 +1,9 @@
 import { expect, test } from 'bun:test'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { listSkillsToolInfo, loadSkillToolInfo, readSkillFileToolInfo } from '@polka-codes/core'
+import { parse } from 'yaml'
 import { toJSONSchema } from 'zod'
 import { createAgentModelRound, createWorkflowTestContext, formatModelRequest } from '../test/workflow-fixtures'
 import { toolHandlers } from '../tool-implementations'
@@ -43,6 +47,25 @@ test('config analysis validates generated YAML before writing it', async () => {
 
   await expect(initWorkflow({ ...input, configPath: '.polkacodes.prompt-test.yml' }, context)).rejects.toThrow('scripts')
   expect(tools.writeToFile).not.toHaveBeenCalled()
+})
+
+test('config analysis preserves existing scripts and exclusions when applying additions', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'init-config-'))
+  const configPath = join(dir, '.polkacodes.yml')
+  const { context, tools } = createWorkflowTestContext()
+  try {
+    await writeFile(configPath, 'scripts: {build: bun build}\nexcludeFiles: [.env]\n')
+    tools.generateText.mockResolvedValue(
+      createAgentModelRound([{ role: 'assistant', content: JSON.stringify({ yaml: 'scripts: {test: bun test}\nexcludeFiles: [keys]' }) }]),
+    )
+    await initWorkflow({ ...input, configPath }, context)
+    expect(parse(tools.writeToFile.mock.calls[0][0].content)).toEqual({
+      scripts: { build: 'bun build', test: 'bun test' },
+      excludeFiles: ['.env', 'keys'],
+    })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })
 
 test('script generation sends the requested name, requirements, and TypeScript output contract', async () => {

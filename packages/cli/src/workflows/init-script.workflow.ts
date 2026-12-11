@@ -79,7 +79,6 @@ export const initScriptWorkflow: WorkflowFn<InitScriptInput & BaseWorkflowInput,
   await step('save-script', async () => {
     await tools.writeToFile({ path: scriptPath, content: script })
     logger.info(`\n✅ Script generated: ${scriptPath}`)
-    logger.info(`\nRun with: bun run polka run ${scriptName}`)
 
     if (scriptConfig && Object.keys(scriptConfig).length > 0) {
       logger.warn('Suggested configuration changes:')
