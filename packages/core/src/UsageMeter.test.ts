@@ -2,8 +2,9 @@
  * Tests for UsageMeter cache metadata storage
  */
 
-import { beforeEach, describe, expect, test } from 'bun:test'
+import { beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import type { LanguageModelUsage } from 'ai'
+import { PricingService } from './pricing/pricing-service'
 import { UsageMeter } from './UsageMeter'
 
 // Minimal LanguageModelV4 identity for testing
@@ -169,7 +170,7 @@ describe('UsageMeter', () => {
       expect(meter.usage.cost).toBeCloseTo(0.0004, 8)
     })
 
-    test('calculates cost for default provider', () => {
+    test('marks the subtotal as incomplete for an unpriced provider', () => {
       const model = createMockModel('openai', 'gpt-4')
 
       meter.addUsage(model, {
@@ -177,7 +178,7 @@ describe('UsageMeter', () => {
         providerMetadata: { openai: {} },
       })
 
-      // Default provider has 0 pricing, so cost should be 0
+      expect(meter.usage.unpricedModel).toBeDefined()
       expect(meter.usage.cost).toBe(0)
     })
 
@@ -197,6 +198,7 @@ describe('UsageMeter', () => {
       meter.addUsage(model, {
         usage: createMockUsage(700, 500, 200),
         providerMetadata: {
+          gateway: {},
           anthropic: {
             cacheReadTokens: 200,
             promptCacheMissTokens: 100,
@@ -299,7 +301,7 @@ describe('UsageMeter', () => {
 
       meter.addUsage(model, { usage: createMockUsage(100, 50) })
 
-      expect(() => meter.checkLimit()).toThrow('Usage limit exceeded. Message count: 1/1, cost: 0/100')
+      expect(() => meter.checkLimit()).toThrow('Cost is unknown for openai/gpt-4')
     })
 
     test('does not throw when limits not exceeded', () => {
@@ -346,7 +348,7 @@ describe('UsageMeter', () => {
       meter.addUsage(model, { usage: createMockUsage(1000, 500, 200) })
 
       const text = meter.getUsageText()
-      expect(text).toBe('Usage - messages: 1, input: 1000, cached: 200, output: 500, cost: $0.0000')
+      expect(text).toBe('Usage - messages: 1, input: 1000, cached: 200, output: 500, cost: unknown ($0.0000 accounted for)')
     })
 
     test('rounds cost to 4 decimal places', () => {
@@ -777,4 +779,65 @@ describe('UsageMeter', () => {
       expect(stats1.entries).toEqual(stats2.entries)
     })
   })
+})
+
+test('incomplete costs survive merge and restore until the meter resets', async () => {
+  const model = createMockModel('fixture', 'custom')
+  const resp = { usage: createMockUsage(10, 20) }
+  const unbudgeted = new UsageMeter({}, { maxCost: 0 })
+  await unbudgeted.addUsage(model, resp)
+  expect(unbudgeted.isLimitExceeded().result).toBe(false)
+  const budgeted = new UsageMeter()
+  budgeted.merge(unbudgeted)
+  expect(() => budgeted.checkLimit()).toThrow('fixture/custom')
+  const saved = budgeted.usage
+  budgeted.resetUsage()
+  expect(budgeted.isLimitExceeded().result).toBe(false)
+  budgeted.setUsage(saved)
+  expect(budgeted.getUsageText()).toContain('cost: unknown')
+  expect(() => budgeted.checkLimit()).toThrow('fixture/custom')
+})
+
+test('reported and explicitly configured zero costs are complete', async () => {
+  const meter = new UsageMeter({ 'local-model': { custom: { inputPrice: 0, outputPrice: 0 } } })
+  const usage = createMockUsage(10, 20)
+  await meter.addUsage(createMockModel('local-model.chat', 'custom'), { usage })
+  for (const cost of [0, 0.5]) {
+    await meter.addUsage(createMockModel('openrouter', 'custom'), {
+      usage,
+      providerMetadata: { extra: {}, openrouter: { usage: { cost } } },
+    })
+  }
+  expect(meter.getUsageText()).toContain('cost: $0.5000')
+  expect(meter.isLimitExceeded().result).toBe(false)
+})
+
+test('reset excludes a pending price lookup from the new usage totals', async () => {
+  const pricing = new PricingService()
+  const response = Promise.withResolvers<undefined>()
+  const lookup = spyOn(pricing, 'getPricing').mockReturnValue(response.promise)
+  const meter = new UsageMeter({}, { pricingService: pricing })
+  const oldUpdate = meter.addUsage(createMockModel('fixture', 'old'), { usage: createMockUsage(1, 2), providerMetadata: { fixture: {} } })
+  expect(lookup).toHaveBeenCalledTimes(1)
+  meter.resetUsage()
+  response.resolve(undefined)
+  await oldUpdate
+  expect(meter.usage).toEqual({ input: 0, output: 0, cachedRead: 0, cost: 0, messageCount: 0 })
+  expect(meter.providerMetadata).toHaveLength(0)
+  expect(meter.isLimitExceeded().result).toBe(false)
+})
+
+test('distinct configured model IDs keep their exact prices when punctuation differs', async () => {
+  const meter = new UsageMeter({
+    fixture: {
+      'model-1.2': { inputPrice: 1, outputPrice: 0 },
+      'model-12': { inputPrice: 4, outputPrice: 0 },
+    },
+  })
+  await meter.addUsage(createMockModel('fixture', 'model-1.2'), { usage: createMockUsage(1_000_000, 0) })
+  expect(meter.usage.cost).toBe(1)
+  await meter.addUsage(createMockModel('fixture', 'model-12'), { usage: createMockUsage(1_000_000, 0) })
+  expect(meter.usage.cost).toBe(5)
+  await meter.addUsage(createMockModel('fixture', 'model12'), { usage: createMockUsage(1_000_000, 0) })
+  expect(meter.usage.unpricedModel).toBe('fixture/model12')
 })

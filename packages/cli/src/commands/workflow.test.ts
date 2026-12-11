@@ -85,7 +85,10 @@ test('workflow CLI uses supported handlers, enforces step allow-lists, and rejec
   })
   try {
     await mkdir(join(dir, '.config/polkacodes'), { recursive: true })
-    await writeFile(join(dir, '.config/polkacodes/config.yml'), 'memory:\n  enabled: false\n')
+    await writeFile(
+      join(dir, '.config/polkacodes/config.yml'),
+      'prices:\n  OpenAI Compatible:\n    test: { inputPrice: 0, outputPrice: 0 }\nmemory:\n  enabled: false\n',
+    )
     await writeFile(join(dir, 'input.txt'), 'unique-file-content')
     await writeFile(
       join(dir, '.polkacodes.yml'),

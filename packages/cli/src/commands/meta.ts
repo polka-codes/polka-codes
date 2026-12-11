@@ -37,7 +37,7 @@ export async function runMeta(task: string | undefined, command: Command) {
       command.error(`Unknown command '${input}'. Available commands: ${names.join(', ')}`)
     }
     try {
-      await executeScript(script, input, { ...workflowOpts, baseDir: undefined })
+      await executeScript(script, input, workflowOpts)
     } catch (error) {
       if (!(error instanceof ScriptExecutionFailedError)) throw error
       command.error(error.message)

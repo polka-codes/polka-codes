@@ -38,7 +38,7 @@ export const providerModelSchema = z.object({
   provider: z.string().optional(),
   model: z.string().optional(),
   parameters: z.record(z.string(), z.unknown()).optional(),
-  budget: z.number().positive().optional(),
+  budget: z.number().nonnegative().optional(),
   rules: z.array(ruleSchema).optional().or(z.string()).optional(),
 })
 
@@ -186,10 +186,10 @@ export const configSchema = z
         z.record(
           z.string(), // model
           z.object({
-            inputPrice: z.number().optional(),
-            outputPrice: z.number().optional(),
-            cacheWritesPrice: z.number().optional(),
-            cacheReadsPrice: z.number().optional(),
+            inputPrice: z.number().nonnegative().optional(),
+            outputPrice: z.number().nonnegative().optional(),
+            cacheWritesPrice: z.number().nonnegative().optional(),
+            cacheReadsPrice: z.number().nonnegative().optional(),
           }),
         ),
       )
@@ -199,7 +199,7 @@ export const configSchema = z
     defaultModel: z.string().optional(),
     defaultParameters: z.record(z.string(), z.unknown()).optional(),
     maxMessageCount: z.number().int().positive().optional(),
-    budget: z.number().positive().optional(),
+    budget: z.number().nonnegative().optional(),
     retryCount: z.number().int().min(0).optional(),
     requestTimeoutSeconds: z.number().int().positive().optional(),
     summaryThreshold: z.number().int().positive().optional(),

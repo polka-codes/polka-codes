@@ -18,7 +18,7 @@ export const autonomousAgentWorkflow: WorkflowFn<
   true,
   CliToolRegistry
 > = async (input, context) => {
-  const workingDir = process.cwd()
+  const workingDir = context.cwd ?? process.cwd()
   const agentContext: CliWorkflowContext = {
     ...context,
     workingDir,

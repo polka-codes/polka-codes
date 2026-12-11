@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+
 export interface Logger {
   debug: (...args: any[]) => void
   info: (...args: any[]) => void
@@ -26,6 +28,8 @@ export interface StepFn {
 }
 
 export interface BaseWorkflowContext<TTools extends ToolRegistry> {
+  /** Project directory for workflows running against a local filesystem. */
+  cwd?: string
   signal?: AbortSignal
   step: StepFn
   logger: Logger
@@ -64,44 +68,32 @@ export function createContext<TTools extends ToolRegistry>(
 }
 
 export const makeStepFn = (): StepFn => {
-  const results: Map<string, any> = new Map()
-  const callStack: string[] = []
+  const results = new Map<string, Promise<unknown>>()
+  const ancestry = new AsyncLocalStorage<readonly string[]>()
 
-  return async <T>(name: string, arg2: (() => Promise<T>) | StepOptions, arg3?: StepOptions | (() => Promise<T>)): Promise<T> => {
-    let fn: () => Promise<T>
-    let options: StepOptions | undefined
+  return async <T>(name: string, ...args: [() => Promise<T>] | [StepOptions, () => Promise<T>]): Promise<T> => {
+    const path = [...(ancestry.getStore() ?? []), name]
+    const key = JSON.stringify(path)
+    const cached = results.get(key)
+    if (cached) return cached as Promise<T>
 
-    if (typeof arg2 === 'function') {
-      fn = arg2 as () => Promise<T>
-      options = arg3 as StepOptions | undefined
-    } else {
-      options = arg2 as StepOptions
-      fn = arg3 as () => Promise<T>
-    }
-
-    callStack.push(name)
-    const key = callStack.join('>')
-
-    try {
-      if (results.has(key)) {
-        return results.get(key) as T
-      }
-
-      const maxRetryCount = options?.retry ?? 0
-      let lastError: unknown
-
-      for (let retryCount = 0; retryCount <= maxRetryCount; retryCount++) {
+    const run = args.length === 1 ? args[0] : args[1]
+    const retries = args.length === 1 ? 0 : (args[0].retry ?? 0)
+    const result = ancestry.run(path, async () => {
+      for (let attempt = 0; ; attempt++) {
         try {
-          const result = await fn()
-          results.set(key, result)
-          return result
+          return await run()
         } catch (error) {
-          lastError = error
+          if (!(attempt < retries)) throw error
         }
       }
-      throw lastError
-    } finally {
-      callStack.pop()
+    })
+    results.set(key, result)
+    try {
+      return await result
+    } catch (error) {
+      results.delete(key)
+      throw error
     }
   }
 }

@@ -95,8 +95,8 @@ export function describeGitStatus({ path, originalPath, indexStatus, workingTree
   return { path, ...(originalPath ? { originalPath } : {}), status: statuses.join(', ') }
 }
 
-export function getLocalChanges() {
-  const status = parseGitPorcelain(execSync('git status --porcelain=v1 -z --untracked-files=all', { encoding: 'utf-8' }))
+export function getLocalChanges(cwd = process.cwd()) {
+  const status = parseGitPorcelain(execSync('git status --porcelain=v1 -z --untracked-files=all', { cwd, encoding: 'utf-8' }))
   const staged = status.filter(({ indexStatus }) => indexStatus !== ' ' && indexStatus !== '?')
   const unstaged = status.filter(({ workingTreeStatus }) => workingTreeStatus !== ' ')
 
@@ -104,7 +104,7 @@ export function getLocalChanges() {
     if (!entries.length) return []
     let stats: ReturnType<typeof parseGitDiffNumStat> | undefined
     try {
-      stats = parseGitDiffNumStat(execSync(command, { encoding: 'utf-8' }))
+      stats = parseGitDiffNumStat(execSync(command, { cwd, encoding: 'utf-8' }))
     } catch {
       // File status is still available when Git cannot calculate line counts.
     }
@@ -224,13 +224,12 @@ export function formatElapsedTime(ms: number): string {
   return remainingMinutes > 0 ? `${hours}h ${remainingMinutes}m` : `${hours}h`
 }
 
-export async function getProjectContext(config: LoadedConfig | undefined, commandName: string): Promise<string> {
-  const cwd = process.cwd()
+export async function getProjectContext(config: LoadedConfig | undefined, commandName: string, cwd = process.cwd()): Promise<string> {
   const contextParts: string[] = []
 
   for (const fileName of getRuleFiles(config?.loadRules)) {
     try {
-      const content = await fs.readFile(path.join(cwd, fileName), 'utf-8')
+      const content = await fs.readFile(path.resolve(cwd, fileName), 'utf-8')
       if (content.trim())
         contextParts.push(formatPromptSection('project_instructions', `Source: ${JSON.stringify(fileName)}\n\n${content.trimEnd()}`))
     } catch (error) {
@@ -238,7 +237,7 @@ export async function getProjectContext(config: LoadedConfig | undefined, comman
     }
   }
 
-  const commandRules = config ? await resolveRules(new ApiProviderConfig(config).getConfigForCommand(commandName)?.rules) : undefined
+  const commandRules = config ? await resolveRules(new ApiProviderConfig(config).getConfigForCommand(commandName)?.rules, cwd) : undefined
   const rules = [config?.rules, commandRules].filter(Boolean).join('\n\n')
   if (rules) {
     contextParts.push(formatPromptSection('rules', rules))

@@ -34,6 +34,7 @@ export class InMemoryStore<T> implements ProviderDataStore<T> {
   }
 }
 export type ProviderOptions = {
+  cwd?: string
   command?: {
     onStarted(command: string): void
     onStdout(data: string): void
@@ -71,7 +72,7 @@ function runCommand(command: string, args: string[] | undefined, options: Provid
     const description = args ? [command, ...args.map((arg) => JSON.stringify(arg))].join(' ') : command
     notifyCommandObserver(options.command?.onStarted, description)
 
-    const child = spawnCommand(command, args, signal)
+    const child = spawnCommand(command, args, signal, options.cwd)
 
     let stdoutText = ''
     let stderrText = ''
@@ -127,7 +128,9 @@ function runCommand(command: string, args: string[] | undefined, options: Provid
   })
 }
 
-export const getProvider = (options: ProviderOptions = {}): ToolProvider => {
+export const getProvider = (providerOptions: ProviderOptions = {}): ToolProvider => {
+  const cwd = resolve(providerOptions.cwd ?? process.cwd())
+  const options = { ...providerOptions, cwd }
   const ig = ignore().add(options.excludeFiles ?? [])
   const memoryStore = options.memoryStore ?? new InMemoryStore()
   const todoItemStore = options.todoItemStore ?? new InMemoryStore()
@@ -311,7 +314,7 @@ export const getProvider = (options: ProviderOptions = {}): ToolProvider => {
         throw new Error(`Not allow to access file ${path}`)
       }
       try {
-        return await readFile(path, 'utf8')
+        return await readFile(resolve(cwd, path), 'utf8')
       } catch (error) {
         if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined
         throw error
@@ -322,30 +325,31 @@ export const getProvider = (options: ProviderOptions = {}): ToolProvider => {
         throw new Error(`Not allow to access file ${path}`)
       }
       // generate parent directories if they don't exist
-      await mkdir(dirname(path), { recursive: true })
+      const target = resolve(cwd, path)
+      await mkdir(dirname(target), { recursive: true })
 
-      return await writeFile(path, content, 'utf8')
+      return await writeFile(target, content, 'utf8')
     },
     removeFile: async (path: string): Promise<void> => {
       if (ig.ignores(path)) {
         throw new Error(`Not allow to access file ${path}`)
       }
-      return await unlink(path)
+      return await unlink(resolve(cwd, path))
     },
     renameFile: async (sourcePath: string, targetPath: string): Promise<void> => {
       if (ig.ignores(sourcePath) || ig.ignores(targetPath)) {
         throw new Error(`Not allow to access file ${sourcePath} or ${targetPath}`)
       }
-      return await rename(sourcePath, targetPath)
+      return await rename(resolve(cwd, sourcePath), resolve(cwd, targetPath))
     },
     listFiles: async (path: string, recursive: boolean, maxCount: number, includeIgnored: boolean): Promise<[string[], boolean]> => {
-      return await listFiles(path, recursive, maxCount, process.cwd(), options.excludeFiles, includeIgnored)
+      return await listFiles(path, recursive, maxCount, cwd, options.excludeFiles, includeIgnored)
     },
     readBinaryFile: async (url: string) => {
       if (url.startsWith('file://')) {
         const filePath = decodeURIComponent(url.substring('file://'.length))
-        const resolvedPath = normalize(resolve(process.cwd(), filePath))
-        const [projectPath, realFilePath] = await Promise.all([realpath(process.cwd()), realpath(resolvedPath)])
+        const resolvedPath = normalize(resolve(cwd, filePath))
+        const [projectPath, realFilePath] = await Promise.all([realpath(cwd), realpath(resolvedPath)])
         const projectRelativePath = relative(projectPath, realFilePath)
 
         if (projectRelativePath === '..' || projectRelativePath.startsWith(`..${pathSeparator}`) || isAbsolute(projectRelativePath)) {
@@ -429,7 +433,7 @@ export const getProvider = (options: ProviderOptions = {}): ToolProvider => {
 
   if (checkRipgrep()) {
     provider.searchFiles = async (path: string, regex: string, filePattern: string): Promise<string[]> => {
-      return await searchFiles(path, regex, filePattern, process.cwd(), options.excludeFiles)
+      return await searchFiles(path, regex, filePattern, cwd, options.excludeFiles)
     }
   } else {
     console.error(

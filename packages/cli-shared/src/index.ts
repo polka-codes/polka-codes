@@ -1,4 +1,5 @@
 export * from './config.js'
+export { FileLock } from './file-lock.js'
 export * from './memory-manager.js'
 export * from './project-scope.js'
 export * from './provider.js'

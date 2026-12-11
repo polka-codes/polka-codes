@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import { posix } from 'node:path'
@@ -26,13 +27,19 @@ type CommandBatch = {
   result?: PendingToolsResponse
 }
 
+function runnerText(bytes: Buffer, description: string): string {
+  if (!isUtf8(bytes)) throw new Error(`Cannot synchronize ${description} with the text-only runner file protocol.`)
+  return bytes.toString('utf8')
+}
+
+function gitPaths(directory: string, ...args: string[]): string {
+  return runnerText(execFileSync('git', args, { cwd: directory }), 'a non-UTF-8 Git path')
+}
+
 function submoduleCommits(directory: string, commit?: string, paths?: string[]): Map<string, string> {
   const commits = new Map<string, string>()
   if (!commit || paths?.length === 0) return commits
-  const tree = execFileSync('git', ['--literal-pathspecs', 'ls-tree', '-r', '-z', commit, '--', ...(paths ?? [])], {
-    cwd: directory,
-    encoding: 'utf8',
-  })
+  const tree = gitPaths(directory, '--literal-pathspecs', 'ls-tree', '-r', '-z', commit, '--', ...(paths ?? []))
   for (const entry of tree.split('\0')) {
     const match = /^160000 commit ([a-f0-9]+)\t([\s\S]+)$/.exec(entry)
     if (match) commits.set(match[2], match[1])
@@ -315,7 +322,7 @@ export class Runner {
 
     try {
       // Get git status in porcelain format for machine-readable output
-      const gitStatusOutput = execFileSync('git', ['status', '--porcelain=v1', '-z', '--untracked-files=all'], { encoding: 'utf8' })
+      const gitStatusOutput = gitPaths('.', 'status', '--porcelain=v1', '-z', '--untracked-files=all')
 
       // Parse the git status output to identify file changes
       const fileChanges = parseGitPorcelain(gitStatusOutput)
@@ -377,13 +384,13 @@ export class Runner {
       await this.#sendSubmodule(path, baseCommit)
       return
     }
-    const content = await fs.readFile(path, 'utf8')
+    const content = runnerText(await fs.readFile(path), JSON.stringify(path))
     this.wsManager.sendMessage({ type: 'file', path, content })
     console.log(`Sent content for file: ${path}, size: ${content.length}`)
   }
 
   async #sendSubmodule(path: string, baseCommit?: string): Promise<void> {
-    const git = (...args: string[]) => execFileSync('git', args, { cwd: path, encoding: 'utf8' })
+    const git = (...args: string[]) => gitPaths(path, ...args)
     if (git('rev-parse', '--show-prefix').trim()) throw new Error(`Submodule is not initialized: ${path}`)
     const submodules = submoduleCommits(path, baseCommit)
     // Compare with the parent's recorded commit, including deletions already

@@ -68,7 +68,14 @@ export const reviewWorkflow: WorkflowFn<ReviewWorkflowInput & BaseWorkflowInput,
   if (root.exitCode !== 0) {
     throw new Error('Failed to determine git repository root. Ensure you are in a git repository.')
   }
-  const requestedFiles = new Set(files?.map((file) => path.relative(root.stdout.trim(), path.resolve(file)).split(path.sep).join('/')))
+  const requestedFiles = new Set(
+    files?.map((file) =>
+      path
+        .relative(root.stdout.trim(), path.resolve(context.cwd ?? process.cwd(), file))
+        .split(path.sep)
+        .join('/'),
+    ),
+  )
 
   async function resolveCommit(revision: string, errorMessage?: string): Promise<string | undefined> {
     const result = await git('rev-parse', '--verify', '--end-of-options', `${revision}^{commit}`)
@@ -287,7 +294,7 @@ export const reviewWorkflow: WorkflowFn<ReviewWorkflowInput & BaseWorkflowInput,
   }
 
   const result = await step('review', async () => {
-    const defaultContext = await getProjectContext(input.config, 'review')
+    const defaultContext = await getProjectContext(input.config, 'review', context.cwd)
     const memoryContext = await tools.getMemoryContext()
     const reviewInput = formatReviewToolInput({ ...reviewContext, targetCommit, changedFiles: selectedFiles, context: input.context })
     const fullContent = [reviewInput, defaultContext, memoryContext].filter(Boolean).join('\n\n')

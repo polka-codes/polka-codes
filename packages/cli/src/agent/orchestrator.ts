@@ -58,7 +58,7 @@ export class AutonomousAgent {
     this.#sessionId = context.sessionId
 
     // Determine state directory
-    const stateDir = config.stateDir || path.join(process.cwd(), '.polka', 'agent-state')
+    const stateDir = path.resolve(context.workingDir, config.stateDir || '.polka/agent-state')
 
     // Initialize all components with correct constructor arguments
     this.#stateManager = new AgentStateManager(stateDir, this.#sessionId)
@@ -79,7 +79,7 @@ export class AutonomousAgent {
 
     // Initialize working space if configured
     if (config.workingDir) {
-      this.#workingSpace = new WorkingSpace(config.workingDir, context.logger)
+      this.#workingSpace = new WorkingSpace(path.resolve(context.workingDir, config.workingDir), context.logger)
     }
   }
 
@@ -490,15 +490,17 @@ export class AutonomousAgent {
         await this.#stateManager.setTaskStatus(task.id, 'completed')
 
         // Add to history
-        await this.#taskHistory.add({
-          taskId: task.id,
-          taskType: task.type,
-          success: true,
-          duration: Date.now() - taskStartTime,
-          estimatedTime: task.estimatedTime,
-          actualTime,
-          timestamp: Date.now(),
-        })
+        await this.#taskHistory
+          .add({
+            taskId: task.id,
+            taskType: task.type,
+            success: true,
+            duration: Date.now() - taskStartTime,
+            estimatedTime: task.estimatedTime,
+            actualTime,
+            timestamp: Date.now(),
+          })
+          .catch((error) => this.#logger.warn('Task completed, but its history record could not be saved.', error))
 
         return true
       } else {

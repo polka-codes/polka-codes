@@ -31,15 +31,7 @@ export class MemoryManager implements IMemoryStore {
     operation: 'append' | 'replace' | 'remove',
     topic: string,
     content: string | undefined,
-    metadata?: {
-      entry_type?: string
-      status?: string
-      priority?: string
-      tags?: string
-      created_at?: number
-      updated_at?: number
-      last_accessed?: number
-    },
+    metadata?: MemoryOperation['metadata'],
   ): Promise<void> {
     return this.store.updateMemory(operation, topic, content, metadata)
   }

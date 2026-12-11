@@ -136,7 +136,7 @@ export const codeWorkflow: WorkflowFn<
   const res = await step('implement', async () => {
     const text = [
       getImplementPrompt(task, plan, planFiles),
-      stateless ? '' : await getProjectContext(input.config, 'code'),
+      stateless ? '' : await getProjectContext(input.config, 'code', context.cwd),
       stateless ? '' : await tools.getMemoryContext(),
     ]
       .filter(Boolean)

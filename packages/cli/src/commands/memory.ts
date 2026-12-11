@@ -10,8 +10,9 @@ import {
   MemoryManager,
   SQLiteMemoryStore,
 } from '@polka-codes/cli-shared'
-import { DEFAULT_MEMORY_CONFIG, type MemoryQuery, resolveHomePath } from '@polka-codes/core'
+import { DEFAULT_MEMORY_CONFIG, type MemoryEntry, type MemoryOperation, type MemoryQuery, resolveHomePath } from '@polka-codes/core'
 import type { Command } from 'commander'
+import { z } from 'zod'
 
 /**
  * Get memory store instance
@@ -97,7 +98,7 @@ export async function memoryList(options: {
       console.log(`\nTotal: ${entries.length} entries`)
     }
   } finally {
-    store.close()
+    await store.close()
   }
 }
 
@@ -121,7 +122,7 @@ export async function memoryRead(name: string, options: { format?: 'json' | 'tex
       console.log(content)
     }
   } finally {
-    store.close()
+    await store.close()
   }
 }
 
@@ -142,7 +143,7 @@ export async function memoryDelete(name: string, options: { force?: boolean }) {
     await store.updateMemory('remove', name, undefined)
     console.log(`Memory entry "${name}" deleted.`)
   } finally {
-    store.close()
+    await store.close()
   }
 }
 
@@ -181,6 +182,7 @@ export async function memoryRename(oldName: string, newName: string) {
             status: oldEntry.status,
             priority: oldEntry.priority,
             tags: oldEntry.tags,
+            metadata: oldEntry.metadata,
             created_at: oldEntry.created_at,
             updated_at: oldEntry.updated_at,
             last_accessed: oldEntry.last_accessed,
@@ -200,7 +202,7 @@ export async function memoryRename(oldName: string, newName: string) {
     }
     throw error
   } finally {
-    store.close()
+    await store.close()
   }
 }
 
@@ -222,11 +224,14 @@ export async function memoryExport(options: { output?: string; type?: string; sc
       query.scope = 'auto'
     }
 
-    const entries = await store.queryMemory(query, { operation: 'select' })
-
-    if (!Array.isArray(entries)) {
-      console.error('Failed to export: query did not return entries')
-      return
+    // This store retains one SQLite snapshot for the duration of the export.
+    const entries: MemoryEntry[] = []
+    const limit = 1000
+    for (;;) {
+      const page = await store.queryMemory({ ...query, sortBy: 'name', sortOrder: 'asc', limit, offset: entries.length })
+      if (!Array.isArray(page)) throw new Error('Expected memory entries for export.')
+      entries.push(...page)
+      if (page.length < limit) break
     }
 
     const outputPath = options.output ? resolve(process.cwd(), options.output) : resolve(process.cwd(), `memory-export-${Date.now()}.json`)
@@ -237,9 +242,35 @@ export async function memoryExport(options: { output?: string; type?: string; sc
     await writeFile(outputPath, JSON.stringify(entries, null, 2))
     console.log(`Exported ${entries.length} entries to ${outputPath}`)
   } finally {
-    store.close()
+    await store.close()
   }
 }
+
+const optionalText = z.string().min(1).optional().catch(undefined)
+const timestamp = z.preprocess((value) => (typeof value === 'number' ? value : undefined), z.number().positive().optional())
+const priority = z.enum(['low', 'medium', 'high', 'critical'])
+const importEntrySchema = z.object({
+  name: z.string().min(1),
+  content: z.string().min(1),
+  entry_type: z.string().min(1).catch('note'),
+  status: optionalText,
+  tags: optionalText,
+  priority: z.unknown().optional(),
+  metadata: z
+    .string()
+    .refine((text) => {
+      try {
+        JSON.parse(text)
+        return true
+      } catch {
+        return false
+      }
+    })
+    .nullish(),
+  created_at: timestamp,
+  updated_at: timestamp,
+  last_accessed: timestamp,
+})
 
 /**
  * Import memory from JSON
@@ -264,122 +295,43 @@ export async function memoryImport(inputFile: string, options: { merge?: boolean
       process.exit(1)
     }
 
-    // Collect all valid entries first, then batch import for better performance
-    const validEntries: Array<{
-      operation: 'replace'
-      name: string
-      content: string
-      metadata?: {
-        entry_type?: string
-        status?: string
-        priority?: string
-        tags?: string
-        created_at?: number
-        updated_at?: number
-        last_accessed?: number
-      }
-    }> = []
-    const validPriorities = ['low', 'medium', 'high', 'critical'] as const
+    const validEntries: Pick<MemoryOperation, 'name' | 'content' | 'metadata'>[] = []
     let skipped = 0
-
-    // If not merging, we need to check for existing entries upfront
-    const existingNames = new Set<string>()
-    if (!options.merge) {
-      const allEntries = await store.queryMemory({}, { operation: 'select' })
-      if (Array.isArray(allEntries)) {
-        for (const entry of allEntries) {
-          existingNames.add(entry.name)
-        }
-      }
-    }
-
-    for (const entry of entries as unknown[]) {
-      try {
-        // Validate that entry is an object
-        if (typeof entry !== 'object' || entry === null) {
-          console.error('Skipping invalid entry: not an object')
-          skipped++
-          continue
-        }
-
-        const entryObj = entry as Record<string, unknown>
-
-        // Validate required fields
-        if (!entryObj.name || typeof entryObj.name !== 'string') {
-          console.error('Skipping invalid entry: missing or invalid name')
-          skipped++
-          continue
-        }
-
-        const entryName = entryObj.name
-
-        if (!entryObj.content || typeof entryObj.content !== 'string') {
-          console.error(`Skipping entry "${entryName}": missing or invalid content`)
-          skipped++
-          continue
-        }
-
-        // Check if entry already exists (when not merging)
-        if (existingNames.has(entryName)) {
-          skipped++
-          continue
-        }
-
-        // Validate priority if present
-        let priority = entryObj.priority as string | undefined
-        if (priority && !validPriorities.includes(priority as 'low' | 'medium' | 'high' | 'critical')) {
-          console.warn(`Entry "${entryName}" has invalid priority "${priority}", defaulting to null`)
-          priority = undefined
-        }
-
-        // Validate and cast metadata fields
-        const entryType = entryObj.entry_type
-        const validatedEntryType = typeof entryType === 'string' ? entryType : 'note'
-
-        const status = entryObj.status
-        const validatedStatus = typeof status === 'string' ? status : undefined
-
-        const tags = entryObj.tags
-        const validatedTags = typeof tags === 'string' ? tags : undefined
-
-        // Preserve timestamps if available
-        const createdAt = entryObj.created_at
-        const validatedCreatedAt = typeof createdAt === 'number' ? createdAt : undefined
-
-        const updatedAt = entryObj.updated_at
-        const validatedUpdatedAt = typeof updatedAt === 'number' ? updatedAt : undefined
-
-        const lastAccessed = entryObj.last_accessed
-        const validatedLastAccessed = typeof lastAccessed === 'number' ? lastAccessed : undefined
-
-        validEntries.push({
-          operation: 'replace',
-          name: entryName,
-          content: entryObj.content as string,
-          metadata: {
-            entry_type: validatedEntryType,
-            status: validatedStatus,
-            priority: priority,
-            tags: validatedTags,
-            created_at: validatedCreatedAt,
-            updated_at: validatedUpdatedAt,
-            last_accessed: validatedLastAccessed,
-          },
-        })
-      } catch (error) {
-        console.error(`Failed to process entry:`, error)
+    for (const raw of entries as unknown[]) {
+      const parsed = importEntrySchema.safeParse(raw)
+      if (!parsed.success) {
+        const field = parsed.error.issues[0].path[0]
+        const name = raw && typeof raw === 'object' && 'name' in raw ? raw.name : undefined
+        if (field === undefined) console.error('Skipping invalid entry: not an object')
+        else if (field === 'name') console.error('Skipping invalid entry: missing or invalid name')
+        else console.error(`Skipping entry "${name}": missing or invalid ${String(field)}`)
         skipped++
+        continue
       }
+      const { name, content, priority: suppliedPriority, metadata, ...fields } = parsed.data
+      const parsedPriority = priority.safeParse(suppliedPriority)
+      if (!parsedPriority.success && suppliedPriority != null) {
+        console.warn(`Entry "${name}" has invalid priority ${JSON.stringify(suppliedPriority)}, defaulting to null`)
+      }
+      validEntries.push({ name, content, metadata: { ...fields, priority: parsedPriority.data, metadata: metadata ?? undefined } })
     }
 
-    // Batch import all valid entries in a single transaction
-    if (validEntries.length > 0) {
-      await store.batchUpdateMemory(validEntries)
+    let imported = 0
+    if (validEntries.length) {
+      await store.transaction(async () => {
+        for (const entry of validEntries) {
+          if (!options.merge && (await store.readMemory(entry.name)) !== undefined) {
+            skipped++
+            continue
+          }
+          await store.updateMemory('replace', entry.name, entry.content, entry.metadata)
+          imported++
+        }
+      })
     }
-
-    console.log(`Imported ${validEntries.length} entries, skipped ${skipped} entries.`)
+    console.log(`Imported ${imported} entries, skipped ${skipped} entries.`)
   } finally {
-    store.close()
+    await store.close()
   }
 }
 
@@ -410,7 +362,7 @@ export async function memoryStatus() {
 
     console.log('─'.repeat(80))
   } finally {
-    store.close()
+    await store.close()
   }
 }
 

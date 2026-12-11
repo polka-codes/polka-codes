@@ -70,7 +70,7 @@ async function discoverBuildErrors<TTools extends ToolRegistry>(context: CliWork
     // Run typecheck first
     try {
       await exec('bun typecheck', {
-        cwd: process.cwd(),
+        cwd: context.workingDir,
       })
     } catch (error) {
       // Type errors found - create high-priority task
@@ -106,7 +106,7 @@ async function discoverBuildErrors<TTools extends ToolRegistry>(context: CliWork
     // Types pass, try build
     try {
       await exec('bun run build', {
-        cwd: process.cwd(),
+        cwd: context.workingDir,
         timeout: 120000, // 2 minute timeout
       })
     } catch (error) {
@@ -154,7 +154,7 @@ async function discoverTestFailures<TTools extends ToolRegistry>(context: CliWor
     context.logger.info('[Discovery] Checking for failing tests...')
 
     const _output = await exec('bun test', {
-      cwd: process.cwd(),
+      cwd: context.workingDir,
     })
 
     // If we get here, tests passed
@@ -207,7 +207,7 @@ async function discoverLintIssues<TTools extends ToolRegistry>(context: CliWorkf
     context.logger.info('[Discovery] Running linter...')
 
     const _output = await exec('bun lint', {
-      cwd: process.cwd(),
+      cwd: context.workingDir,
     })
 
     context.logger.info('[Discovery] No lint issues')

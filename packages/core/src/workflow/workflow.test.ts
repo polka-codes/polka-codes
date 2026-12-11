@@ -228,3 +228,33 @@ test('makeStepFn should fail after max attempts', async () => {
   await expect(step('step1', { retry: 3 }, mock.innerFn)).rejects.toThrow('persistent error')
   expect(innerFnSpy).toHaveBeenCalledTimes(4)
 })
+
+test('parallel branches cache children by their sequence of names and share in-flight work', async () => {
+  const step = makeStepFn()
+  const release = Promise.withResolvers<void>()
+  const branch = (name: string) =>
+    step(name, async () => {
+      await release.promise
+      return step('child', async () => name)
+    })
+  const first = branch('a')
+  const second = branch('b')
+  const duplicate = step('a', async () => 'duplicate')
+  const literal = step('a>child', async () => 'literal')
+  release.resolve()
+  expect(await Promise.all([second, first, duplicate, literal])).toEqual(['b', 'a', 'a', 'literal'])
+})
+
+test('a failed step can run again and reuse its completed child', async () => {
+  const step = makeStepFn()
+  let children = 0
+  const child = () => step('child', async () => ++children)
+  await expect(
+    step('parent', async () => {
+      await child()
+      throw new Error('interrupted')
+    }),
+  ).rejects.toThrow('interrupted')
+  expect(await step('parent', child)).toBe(1)
+  expect(children).toBe(1)
+})

@@ -52,7 +52,7 @@ async function createPlan(input: CreatePlanInput, context: BaseWorkflowContext<C
       : createUserMessageWithFiles(
           [
             getPlanPrompt(task, inputPlan),
-            stateless ? '' : await getProjectContext(input.config, 'plan'),
+            stateless ? '' : await getProjectContext(input.config, 'plan', context.cwd),
             stateless ? '' : await tools.getMemoryContext(),
           ]
             .filter(Boolean)

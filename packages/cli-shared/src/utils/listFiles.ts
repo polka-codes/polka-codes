@@ -61,7 +61,7 @@ export async function listFiles(
   includeIgnored?: boolean,
 ): Promise<[string[], boolean]> {
   const root = resolve(cwd)
-  const start = resolve(dirPath)
+  const start = resolve(root, dirPath)
   let layers: IgnoreLayer[] = [{ base: root, matcher: ignore().add([...(excludeFiles ?? []), ...(includeIgnored ? [] : DEFAULT_IGNORES)]) }]
   let ancestor = root
   for (const part of relative(root, start).split(sep).filter(Boolean)) {
@@ -79,7 +79,7 @@ export async function listFiles(
     {
       path: start,
       layers,
-      relPath: relative(cwd, resolve(dirPath)).split(sep).join('/') || '.',
+      relPath: relative(root, start).split(sep).join('/') || '.',
     },
   ]
 

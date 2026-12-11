@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process'
 
 /** Undefined arguments select a shell; an array passes arguments literally. */
-export function spawnCommand(command: string, args?: string[], signal?: AbortSignal) {
+export function spawnCommand(command: string, args?: string[], signal?: AbortSignal, cwd?: string) {
   signal?.throwIfAborted()
   const processGroup = signal !== undefined && process.platform !== 'win32'
   const child = spawn(command, args ?? [], {
+    cwd,
     shell: args === undefined,
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: processGroup,
