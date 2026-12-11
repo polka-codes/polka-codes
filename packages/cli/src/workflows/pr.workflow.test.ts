@@ -45,7 +45,8 @@ test('should create PR with user context', async () => {
     .mockResolvedValueOnce({ exitCode: 0, stdout: 'gh version 2.40.0', stderr: '' }) // gh --version
     .mockResolvedValueOnce({ exitCode: 0, stdout: 'feature/add-auth\n', stderr: '' }) // git rev-parse
     .mockResolvedValueOnce({ exitCode: 1, stdout: '', stderr: 'no GitHub remote' }) // gh repo view
-    .mockResolvedValueOnce({ exitCode: 0, stdout: '', stderr: '' }) // git show-ref master
+    .mockResolvedValueOnce({ exitCode: 0, stdout: 'refs/remotes/origin/master\n', stderr: '' }) // origin/HEAD
+    .mockResolvedValueOnce({ exitCode: 0, stdout: 'abc123\n', stderr: '' }) // remote base commit
     .mockResolvedValueOnce({
       exitCode: 0,
       stdout: 'abc1234 feat: add authentication module\n\nVerified with bun test src/auth.test.ts.\n\ndef5678 fix: resolve login bug\n',
@@ -85,10 +86,10 @@ test('should create PR with user context', async () => {
       'This PR implements the authentication feature for the application.\n\n### Changes\n- Added authenticate function\n- Fixed login bug',
   })
 
-  expect(tools.executeCommand).toHaveBeenCalledTimes(6)
+  expect(tools.executeCommand).toHaveBeenCalledTimes(7)
   expect(tools.executeCommand).toHaveBeenCalledWith({
     command: 'git',
-    args: ['--no-pager', 'diff', '--no-color', 'master...HEAD'],
+    args: ['--no-pager', 'diff', '--no-color', 'abc123...HEAD'],
   })
   expect(tools.generateText).toHaveBeenCalledTimes(1)
   expect(formatModelRequest(tools.generateText.mock.calls[0][0])).toMatchSnapshot()
@@ -113,6 +114,7 @@ test('should fail when unable to determine default branch', async () => {
   tools.executeCommand
     .mockResolvedValueOnce({ exitCode: 0, stdout: 'gh version 2.40.0', stderr: '' }) // gh --version
     .mockResolvedValueOnce({ exitCode: 0, stdout: 'feature/my-branch\n', stderr: '' }) // git rev-parse
+    .mockResolvedValueOnce({ exitCode: 1, stdout: '', stderr: '' }) // no origin/HEAD
     .mockResolvedValueOnce({ exitCode: 1, stdout: '', stderr: 'not a git repository' }) // gh repo view
     .mockResolvedValueOnce({ exitCode: 1, stdout: '', stderr: '' }) // git show-ref master
     .mockResolvedValueOnce({ exitCode: 1, stdout: '', stderr: '' }) // git show-ref main

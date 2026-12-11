@@ -254,8 +254,9 @@ async function executeCommand(input: CliToolRegistry['executeCommand']['input'],
       resolve({ exitCode: code ?? -1, stdout, stderr })
     })
 
-    child.on('error', (err: Error) => {
-      reject(err)
+    child.on('error', (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') resolve({ exitCode: 127, stdout, stderr: error.message })
+      else reject(error)
     })
   })
 }

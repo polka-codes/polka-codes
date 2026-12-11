@@ -4,7 +4,7 @@ import { agentWorkflow, buildStructuredOutput, type WorkflowFn } from '@polka-co
 import { z } from 'zod'
 import type { CliToolRegistry } from '../workflow-tools'
 import { formatPromptSection, GET_PR_DETAILS_SYSTEM_PROMPT } from './prompts'
-import { type BaseWorkflowInput, checkGhInstalled, getDefaultBranch } from './workflow.utils'
+import { type BaseWorkflowInput, checkGhInstalled, getDefaultBranch, resolveDefaultBranchCommit } from './workflow.utils'
 
 const prDetailsSchema = z.object({
   title: z.string(),
@@ -29,15 +29,16 @@ export const prWorkflow: WorkflowFn<PrWorkflowInput & BaseWorkflowInput, { title
     if (!defaultBranch) {
       throw new Error('Could not determine default branch name.')
     }
+    const base = await resolveDefaultBranchCommit(tools.executeCommand, defaultBranch)
     const commitsResult = await tools.executeCommand({
       command: 'git',
-      args: ['--no-pager', 'log', '--format=%h %B', '--no-color', '--no-merges', '--no-decorate', `${defaultBranch}..HEAD`],
+      args: ['--no-pager', 'log', '--format=%h %B', '--no-color', '--no-merges', '--no-decorate', `${base}..HEAD`],
     })
     if (commitsResult.exitCode !== 0) throw new Error(`Could not read commits for '${defaultBranch}..HEAD': ${commitsResult.stderr.trim()}`)
     const commits = commitsResult.stdout
     const diffResult = await tools.executeCommand({
       command: 'git',
-      args: ['--no-pager', 'diff', '--no-color', `${defaultBranch}...HEAD`],
+      args: ['--no-pager', 'diff', '--no-color', `${base}...HEAD`],
     })
     if (diffResult.exitCode !== 0) throw new Error(`Could not read the PR diff: ${diffResult.stderr.trim()}`)
     const diff = diffResult.stdout

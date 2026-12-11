@@ -178,6 +178,11 @@ export const getDefaultBranch = async (executeCommand: ExecuteCommandFn): Promis
     }
   }
 
+  const remoteHead = await executeCommand({ command: 'git', args: ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'] })
+  if (remoteHead.exitCode === 0 && remoteHead.stdout.startsWith('refs/remotes/origin/')) {
+    return remoteHead.stdout.trimEnd().slice('refs/remotes/origin/'.length)
+  }
+
   const defaultBranches = ['master', 'main', 'develop']
   for (const branch of defaultBranches) {
     const result = await executeCommand({
@@ -198,6 +203,14 @@ export const getDefaultBranch = async (executeCommand: ExecuteCommandFn): Promis
   }
 
   return undefined
+}
+
+export async function resolveDefaultBranchCommit(executeCommand: ExecuteCommandFn, name: string): Promise<string> {
+  for (const ref of [`refs/remotes/origin/${name}`, `refs/heads/${name}`]) {
+    const result = await executeCommand({ command: 'git', args: ['rev-parse', '--verify', `${ref}^{commit}`] })
+    if (result.exitCode === 0) return result.stdout.trim()
+  }
+  throw new Error(`Could not find the default branch '${name}' locally. Fetch it before continuing.`)
 }
 
 /**

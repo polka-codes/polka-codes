@@ -28,6 +28,7 @@ import {
   parseGitDiffNumStat,
   printChangedFiles,
   type ReviewResult,
+  resolveDefaultBranchCommit,
   reviewOutputSchema,
 } from './workflow.utils'
 
@@ -185,7 +186,9 @@ export const reviewWorkflow: WorkflowFn<ReviewWorkflowInput & BaseWorkflowInput,
       const targetCommit = range.includes('..') ? undefined : await resolveCommit(range.trim(), `Invalid review commit '${range}'`)
       const changedFiles = targetCommit ? await getCommitChanges(targetCommit, 'show') : await getCommitChanges(range)
       const log = changedFiles.length
-        ? await (targetCommit ? git('show', '-s', '--format=%B', targetCommit, '--') : git('log', '--format=%B', range))
+        ? await (targetCommit
+            ? git('show', '-s', '--format=%B', targetCommit, '--')
+            : git('log', '--right-only', '--format=%B', '--end-of-options', range, '--'))
         : undefined
       return {
         ...(targetCommit ? { targetCommit } : { commitRange: range }),
@@ -228,10 +231,7 @@ export const reviewWorkflow: WorkflowFn<ReviewWorkflowInput & BaseWorkflowInput,
       return { changedFiles: [], emptyOverview: `No changes to review. You are on the default branch ('${defaultBranch}').` }
     }
 
-    const base = (await resolveCommit(`refs/heads/${defaultBranch}`)) ?? (await resolveCommit(`refs/remotes/origin/${defaultBranch}`))
-    if (!base) {
-      throw new Error(`Could not find the default branch '${defaultBranch}' locally. Fetch it or specify a review target with --range.`)
-    }
+    const base = await resolveDefaultBranchCommit(tools.executeCommand, defaultBranch)
     const commitRange = `${base}...HEAD`
     logger.info(`Reviewing branch changes (commit range: ${commitRange})`)
     return {
