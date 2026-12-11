@@ -213,28 +213,19 @@ export async function memoryExport(options: { output?: string; type?: string; sc
   const store = await getMemoryStore()
 
   try {
-    const query: MemoryQuery = {}
-
-    if (options.type) query.type = options.type
-    if (options.scope === 'global') {
-      query.scope = 'global'
-    } else if (options.scope === 'project') {
-      query.scope = 'project'
-    } else {
-      query.scope = 'auto'
-    }
+    const query: MemoryQuery = { scope: options.scope ?? 'auto', type: options.type, sortBy: 'name', sortOrder: 'asc' }
 
     // This store retains one SQLite snapshot for the duration of the export.
     const entries: MemoryEntry[] = []
     const limit = 1000
     for (;;) {
-      const page = await store.queryMemory({ ...query, sortBy: 'name', sortOrder: 'asc', limit, offset: entries.length })
+      const page = await store.queryMemory({ ...query, limit, offset: entries.length })
       if (!Array.isArray(page)) throw new Error('Expected memory entries for export.')
       entries.push(...page)
       if (page.length < limit) break
     }
 
-    const outputPath = options.output ? resolve(process.cwd(), options.output) : resolve(process.cwd(), `memory-export-${Date.now()}.json`)
+    const outputPath = resolve(options.output || `memory-export-${Date.now()}.json`)
 
     // Ensure directory exists
     await mkdir(dirname(outputPath), { recursive: true })

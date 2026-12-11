@@ -22,6 +22,8 @@ export type StepOptions = {
   retry?: number
 }
 
+type StepArguments<T> = [() => Promise<T>] | [StepOptions, () => Promise<T>]
+
 export interface StepFn {
   <T>(name: string, fn: () => Promise<T>): Promise<T>
   <T>(name: string, options: StepOptions, fn: () => Promise<T>): Promise<T>
@@ -51,27 +53,24 @@ const silentLogger: Logger = {
   error: () => {},
 }
 
+async function directStep<T>(_name: string, ...args: StepArguments<T>): Promise<T> {
+  const run = args.length === 1 ? args[0] : args[1]
+  return run()
+}
+
 export function createContext<TTools extends ToolRegistry>(
   tools: WorkflowTools<TTools>,
-  stepFn?: StepFn,
+  step: StepFn = directStep,
   logger: Logger = silentLogger,
 ): BaseWorkflowContext<TTools> {
-  if (!stepFn) {
-    // simple default step function
-    stepFn = async <T>(_name: string, arg2: (() => Promise<T>) | StepOptions, arg3?: StepOptions | (() => Promise<T>)) => {
-      const fn = typeof arg2 === 'function' ? arg2 : (arg3 as () => Promise<T>)
-      return fn()
-    }
-  }
-
-  return { step: stepFn, logger, tools }
+  return { step, logger, tools }
 }
 
 export const makeStepFn = (): StepFn => {
   const results = new Map<string, Promise<unknown>>()
   const ancestry = new AsyncLocalStorage<readonly string[]>()
 
-  return async <T>(name: string, ...args: [() => Promise<T>] | [StepOptions, () => Promise<T>]): Promise<T> => {
+  return async <T>(name: string, ...args: StepArguments<T>): Promise<T> => {
     const path = [...(ancestry.getStore() ?? []), name]
     const key = JSON.stringify(path)
     const cached = results.get(key)

@@ -6,7 +6,7 @@
 import type { LanguageModelV4, LanguageModelV4Usage } from '@ai-sdk/provider'
 import type { LanguageModelUsage } from 'ai'
 import type { PricingService } from './pricing/index.js'
-import { completePrice, indexPrices, normalizePricingProvider, type PriceLookup } from './pricing/types.js'
+import { completePrice, indexPrices, type ModelInfo, normalizePricingProvider, type PriceLookup } from './pricing/types.js'
 
 // Token pricing divisor (tokens are priced per 1M tokens)
 const TOKENS_PER_UNIT = 1_000_000
@@ -14,12 +14,7 @@ const TOKENS_PER_UNIT = 1_000_000
 // Maximum number of provider metadata entries to store (prevents unbounded growth)
 const MAX_METADATA_ENTRIES = 1_000
 
-export type ModelInfo = {
-  inputPrice: number
-  outputPrice: number
-  cacheWritesPrice: number
-  cacheReadsPrice: number
-}
+export type { ModelInfo } from './pricing/types.js'
 
 type Totals = { input: number; output: number; cachedRead: number; cost: number; messageCount: number; unpricedModel?: string }
 
@@ -31,6 +26,28 @@ type ProviderMetadataEntry = {
 }
 
 type LanguageModelIdentity = Pick<LanguageModelV4, 'provider' | 'modelId'>
+
+function isProviderUsage(usage: LanguageModelUsage | LanguageModelV4Usage): usage is LanguageModelV4Usage {
+  return typeof usage.inputTokens === 'object'
+}
+
+// The AI package flattens the token breakdown that its model providers return.
+function providerUsage(usage: LanguageModelUsage | LanguageModelV4Usage): LanguageModelV4Usage {
+  if (isProviderUsage(usage)) return usage
+  return {
+    inputTokens: {
+      total: usage.inputTokens,
+      noCache: usage.inputTokenDetails?.noCacheTokens,
+      cacheRead: usage.inputTokenDetails?.cacheReadTokens,
+      cacheWrite: usage.inputTokenDetails?.cacheWriteTokens,
+    },
+    outputTokens: {
+      total: usage.outputTokens,
+      text: usage.outputTokenDetails?.textTokens,
+      reasoning: usage.outputTokenDetails?.reasoningTokens,
+    },
+  }
+}
 
 function openRouterCost(metadata?: Record<string, unknown>): number | undefined {
   const router = metadata?.openrouter
@@ -64,75 +81,36 @@ export class UsageMeter {
     this.#pricingService = opts.pricingService
   }
 
-  #calculateProviderUsage(
-    usage: LanguageModelV4Usage,
-    provider: string,
-    metadata: Record<string, unknown> | undefined,
-    modelInfo?: ModelInfo,
-  ) {
-    // Provider format: inputTokens: { total, noCache, cacheRead, cacheWrite }
-    const cachedReadTokens = usage.inputTokens.cacheRead ?? 0
-    const cachedWriteTokens = usage.inputTokens.cacheWrite ?? 0
-    const inputTokens = usage.inputTokens.noCache ?? Math.max(0, (usage.inputTokens.total ?? 0) - cachedReadTokens - cachedWriteTokens)
-    const outputTokens = usage.outputTokens?.total ?? (usage.outputTokens?.text ?? 0) + (usage.outputTokens?.reasoning ?? 0)
-
-    return this.#calculateCost(inputTokens, outputTokens, cachedReadTokens, cachedWriteTokens, provider, metadata, modelInfo)
-  }
-
-  #calculateUsageAiPackage(
-    usage: LanguageModelUsage,
-    provider: string,
-    metadata: Record<string, unknown> | undefined,
-    modelInfo?: ModelInfo,
-  ) {
-    // AI package format: inputTokens: number, inputTokenDetails: { noCacheTokens, cacheReadTokens, cacheWriteTokens }
-    const details = usage.inputTokenDetails
-    const outputDetails = usage.outputTokenDetails
-    const cachedReadTokens = details?.cacheReadTokens ?? 0
-    const cachedWriteTokens = details?.cacheWriteTokens ?? 0
-    const inputTokens = details?.noCacheTokens ?? Math.max(0, (usage.inputTokens ?? 0) - cachedReadTokens - cachedWriteTokens)
-    const outputTokens = usage.outputTokens ?? (outputDetails?.textTokens ?? 0) + (outputDetails?.reasoningTokens ?? 0)
-
-    return this.#calculateCost(inputTokens, outputTokens, cachedReadTokens, cachedWriteTokens, provider, metadata, modelInfo)
-  }
-
-  #calculateCost(
-    inputTokens: number,
-    outputTokens: number,
-    cachedReadTokens: number,
-    cachedWriteTokens: number,
-    providerMetadataKey: string,
-    metadata: Record<string, unknown> | undefined,
-    modelInfo?: ModelInfo,
-  ) {
-    let input = inputTokens
-    let uncached = inputTokens
-    let cacheWrite = cachedWriteTokens
+  #calculateUsage(usage: LanguageModelV4Usage, provider: string, metadata: Record<string, unknown> | undefined, modelInfo?: ModelInfo) {
+    const cachedRead = usage.inputTokens.cacheRead ?? 0
+    let cacheWrite = usage.inputTokens.cacheWrite ?? 0
+    let uncached = usage.inputTokens.noCache ?? Math.max(0, (usage.inputTokens.total ?? 0) - cachedRead - cacheWrite)
+    const output = usage.outputTokens?.total ?? (usage.outputTokens?.text ?? 0) + (usage.outputTokens?.reasoning ?? 0)
+    let input = uncached
     const legacyCacheMiss = typeof metadata?.promptCacheMissTokens === 'number' ? metadata.promptCacheMissTokens : undefined
-    if (providerMetadataKey === 'anthropic') {
+    if (provider === 'anthropic') {
       cacheWrite = legacyCacheMiss ?? cacheWrite
-      input += cacheWrite + cachedReadTokens
-    } else if (providerMetadataKey === 'deepseek') {
+      input += cacheWrite + cachedRead
+    } else if (provider === 'deepseek') {
       uncached = legacyCacheMiss ?? uncached
       cacheWrite = 0
     }
 
     const estimate = modelInfo
       ? (uncached * modelInfo.inputPrice +
-          outputTokens * modelInfo.outputPrice +
-          cachedReadTokens * modelInfo.cacheReadsPrice +
+          output * modelInfo.outputPrice +
+          cachedRead * modelInfo.cacheReadsPrice +
           cacheWrite * modelInfo.cacheWritesPrice) /
         TOKENS_PER_UNIT
       : undefined
-    return { input, output: outputTokens, cachedRead: cachedReadTokens, cost: estimate }
+    return { input, output, cachedRead, cost: estimate }
   }
 
   addUsage(
     llm: LanguageModelIdentity,
     resp:
       | { usage: LanguageModelV4Usage; providerMetadata?: Record<string, unknown> }
-      | { totalUsage: LanguageModelV4Usage; providerMetadata?: Record<string, unknown> }
-      | { totalUsage: LanguageModelUsage; providerMetadata?: Record<string, unknown> },
+      | { totalUsage: LanguageModelUsage | LanguageModelV4Usage; providerMetadata?: Record<string, unknown> },
     options: { modelInfo?: ModelInfo; messageAlreadyCounted?: boolean } = {},
   ): Promise<void> {
     const provider = normalizePricingProvider(llm.provider.split('.')[0])
@@ -163,18 +141,8 @@ export class UsageMeter {
       const metadata =
         rawMetadata && typeof rawMetadata === 'object' && !Array.isArray(rawMetadata) ? (rawMetadata as Record<string, unknown>) : undefined
 
-      // Determine usage format and calculate
-      const usage = 'totalUsage' in resp ? resp.totalUsage : resp.usage
-      let result: { input: number; output: number; cachedRead: number; cost: number | undefined }
-
-      if ('inputTokenDetails' in usage || typeof usage.inputTokens === 'number') {
-        // AI package format
-        result = this.#calculateUsageAiPackage(usage as LanguageModelUsage, providerKey ?? provider, metadata, modelInfo)
-      } else {
-        // Provider format
-        result = this.#calculateProviderUsage(usage as LanguageModelV4Usage, providerKey ?? provider, metadata, modelInfo)
-      }
-
+      const usage = providerUsage('totalUsage' in resp ? resp.totalUsage : resp.usage)
+      const result = this.#calculateUsage(usage, providerKey ?? provider, metadata, modelInfo)
       this.#totals.input += result.input
       this.#totals.output += result.output
       this.#totals.cachedRead += result.cachedRead
@@ -343,9 +311,7 @@ export class UsageMeter {
 
   /** Wait for all pending usage updates to complete. */
   async waitForPending(): Promise<void> {
-    const pending = Array.from(this.#pendingUpdates)
-    // Use allSettled to ensure we don't crash if any promise rejects
-    await Promise.allSettled(pending)
+    await Promise.allSettled(this.#pendingUpdates)
   }
 
   getUsageText() {
@@ -355,15 +321,7 @@ export class UsageMeter {
   }
 
   onFinishHandler(llm: LanguageModelIdentity, options: { messageAlreadyCounted?: boolean } = {}) {
-    // Returns an async function that updates usage tracking.
-    // Note: The AI SDK's onFinish callback is fire-and-forget and doesn't await
-    // the result, so this is safe even though addUsage is async.
-    return async (
-      evt:
-        | { totalUsage: LanguageModelUsage; providerMetadata?: Record<string, unknown> }
-        | { totalUsage: LanguageModelV4Usage; providerMetadata?: Record<string, unknown> },
-    ) => {
-      await this.addUsage(llm, evt, options)
-    }
+    return (evt: { totalUsage: LanguageModelUsage | LanguageModelV4Usage; providerMetadata?: Record<string, unknown> }) =>
+      this.addUsage(llm, evt, options)
   }
 }

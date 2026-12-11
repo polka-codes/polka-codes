@@ -1,7 +1,4 @@
 import { z } from 'zod'
-import type { ModelInfo } from '../UsageMeter.js'
-
-export type { ModelInfo }
 
 export function normalizePricingProvider(provider: string): string {
   return provider === 'google-vertex' ? 'google' : provider
@@ -43,6 +40,8 @@ export const modelPriceSchema = z.object({
   cacheReadsPrice: price.default(0),
   cacheWritesPrice: price.default(0),
 })
+
+export type ModelInfo = z.infer<typeof modelPriceSchema>
 
 export function completePrice(rates?: Partial<ModelInfo>): ModelInfo | undefined {
   if (!rates) return

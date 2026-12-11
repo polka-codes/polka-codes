@@ -329,20 +329,6 @@ export class SQLiteMemoryStore implements IMemoryStore {
   }
 
   /**
-   * Generate UUID v4
-   */
-  private generateUUID(): string {
-    return randomUUID()
-  }
-
-  /**
-   * Get current timestamp in milliseconds
-   */
-  private now(): number {
-    return Date.now()
-  }
-
-  /**
    * Execute transaction
    * Uses Mutex to serialize concurrent transaction calls for safety
    * Supports reentrancy (nested transactions from the same call chain)
@@ -427,99 +413,45 @@ export class SQLiteMemoryStore implements IMemoryStore {
     const db = await this.getDatabase()
     const scope = this.currentScope
 
-    const stmt = db.prepare('SELECT content FROM memory_entries WHERE name = ? AND scope = ?')
-    stmt.bind([topic, scope])
+    const stmt = db.prepare('SELECT content FROM memory_entries WHERE name = ? AND scope = ?', [topic, scope])
 
-    // Need to call step() to execute the query
-    if (stmt.step()) {
-      const row = stmt.getAsObject()
-      const content = row.content as string | undefined
+    try {
+      return stmt.step() ? (stmt.get()[0] as string) : undefined
+    } finally {
       stmt.free()
-      return content
     }
-
-    stmt.free()
-    return undefined
   }
 
-  /**
-   * Internal update memory without transaction (used by batchUpdateMemory)
-   */
-  private async updateMemoryInternal(
-    db: Database,
-    operation: 'append' | 'replace' | 'remove',
-    topic: string,
-    content: string | undefined,
-    metadata?: MemoryOperation['metadata'],
-  ): Promise<void> {
+  #applyMemoryUpdate(db: Database, { operation, name, content, metadata }: MemoryOperation): void {
     const scope = this.currentScope
-    const now = this.now()
-
-    // Use provided timestamps or default to now
-    const createdAt = metadata?.created_at ?? now
-    const updatedAt = metadata?.updated_at ?? now
-    const lastAccessed = metadata?.last_accessed ?? now
-
     if (operation === 'remove') {
-      const stmt = db.prepare('DELETE FROM memory_entries WHERE name = ? AND scope = ?')
-      stmt.run([topic, scope])
-      stmt.free()
+      db.run('DELETE FROM memory_entries WHERE name = ? AND scope = ?', [name, scope])
       return
     }
 
-    const stmt = db.prepare('SELECT content, entry_type, status, priority, tags FROM memory_entries WHERE name = ? AND scope = ?')
-    stmt.bind([topic, scope])
+    const stmt = db.prepare('SELECT content, entry_type, status, priority, tags FROM memory_entries WHERE name = ? AND scope = ?', [
+      name,
+      scope,
+    ])
 
-    let existing: { content: string; entry_type: string; status: string | null; priority: string | null; tags: string | null } | undefined
-    if (stmt.step()) {
-      const row = stmt.getAsObject()
-      existing = {
-        content: row.content as string,
-        entry_type: row.entry_type as string,
-        status: row.status as string | null,
-        priority: row.priority as string | null,
-        tags: row.tags as string | null,
-      }
-      stmt.free()
-    } else {
-      existing = undefined
-      stmt.free()
+    const existing = stmt.step() ? stmt.getAsObject() : undefined
+    stmt.free()
+
+    if (!content) {
+      throw new Error(existing ? `Content is required for ${operation} operation.` : 'Content is required for new memory entries.')
     }
-
-    let finalContent: string
-    let entry_type: string
-    let status: string | undefined
-    let priority: string | undefined
-    let tags: string | undefined
-
-    if (existing) {
-      if (operation === 'append') {
-        if (!content) {
-          throw new Error('Content is required for append operation.')
+    const finalContent = existing && operation === 'append' ? `${existing.content}\n${content}` : content
+    // On updates, an omitted or empty field retains its stored value.
+    const fields = existing
+      ? {
+          status: metadata?.status || existing.status,
+          priority: metadata?.priority || existing.priority,
+          tags: metadata?.tags || existing.tags,
         }
-        finalContent = `${existing.content}\n${content}`
-      } else {
-        if (!content) {
-          throw new Error('Content is required for replace operation.')
-        }
-        finalContent = content
-      }
-      entry_type = metadata?.entry_type || existing.entry_type
-      status = (metadata?.status || existing.status) ?? undefined
-      priority = (metadata?.priority || existing.priority) ?? undefined
-      tags = (metadata?.tags || existing.tags) ?? undefined
-    } else {
-      if (!content) {
-        throw new Error('Content is required for new memory entries.')
-      }
-      finalContent = content
-      entry_type = metadata?.entry_type || 'note'
-      status = metadata?.status
-      priority = metadata?.priority
-      tags = metadata?.tags
-    }
-
-    const upsertStmt = db.prepare(`
+      : metadata
+    const now = Date.now()
+    db.run(
+      `
       INSERT INTO memory_entries (id, name, scope, content, entry_type, status, priority, tags, metadata, created_at, updated_at, last_accessed)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(name, scope) DO UPDATE SET
@@ -531,23 +463,22 @@ export class SQLiteMemoryStore implements IMemoryStore {
         metadata = COALESCE(excluded.metadata, memory_entries.metadata),
         updated_at = excluded.updated_at,
         last_accessed = excluded.last_accessed
-    `)
-
-    upsertStmt.run([
-      this.generateUUID(),
-      topic,
-      scope,
-      finalContent,
-      entry_type,
-      status ?? null,
-      priority ?? null,
-      tags ?? null,
-      metadata?.metadata ?? null,
-      createdAt,
-      updatedAt,
-      lastAccessed,
-    ])
-    upsertStmt.free()
+    `,
+      [
+        randomUUID(),
+        name,
+        scope,
+        finalContent,
+        metadata?.entry_type || existing?.entry_type || 'note',
+        fields?.status ?? null,
+        fields?.priority ?? null,
+        fields?.tags ?? null,
+        metadata?.metadata ?? null,
+        metadata?.created_at ?? now,
+        metadata?.updated_at ?? now,
+        metadata?.last_accessed ?? now,
+      ],
+    )
   }
 
   /**
@@ -561,7 +492,7 @@ export class SQLiteMemoryStore implements IMemoryStore {
   ): Promise<void> {
     return this.transaction(async () => {
       const db = await this.getDatabase()
-      await this.updateMemoryInternal(db, operation, topic, content, metadata)
+      this.#applyMemoryUpdate(db, { operation, name: topic, content, metadata })
     })
   }
 
@@ -753,7 +684,7 @@ export class SQLiteMemoryStore implements IMemoryStore {
     return this.transaction(async () => {
       const db = await this.getDatabase()
       for (const op of operations) {
-        await this.updateMemoryInternal(db, op.operation, op.name, op.content, op.metadata)
+        this.#applyMemoryUpdate(db, op)
       }
     })
   }
