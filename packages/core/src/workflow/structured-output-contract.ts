@@ -14,7 +14,7 @@ function schemaDescription(schema: JSONSchema.BaseSchema): string | undefined {
   if (typeof schema.exclusiveMinimum === 'number') descriptions.push(`Greater than ${schema.exclusiveMinimum}.`)
   if (typeof schema.exclusiveMaximum === 'number') descriptions.push(`Less than ${schema.exclusiveMaximum}.`)
   if (typeof schema.multipleOf === 'number') descriptions.push(`Multiple of ${schema.multipleOf}.`)
-  if (schema.pattern && !schema.description) descriptions.push(`Matches pattern ${JSON.stringify(schema.pattern)}.`)
+  if (schema.pattern) descriptions.push(`Matches pattern ${JSON.stringify(schema.pattern)}.`)
   if (typeof schema.minItems === 'number') descriptions.push(`Minimum array length: ${schema.minItems}.`)
   if (typeof schema.maxItems === 'number') descriptions.push(`Maximum array length: ${schema.maxItems}.`)
   const text = descriptions.filter((value): value is string => Boolean(value)).join(' ')
@@ -34,6 +34,7 @@ function formatPropertyName(name: string): string {
 
 function schemaToType(schema: JSONSchema._JSONSchema, references: ReadonlyMap<string, string>, indent = ''): string {
   if (typeof schema === 'boolean') return schema ? 'unknown' : 'never'
+  if (schema.not === true || (schema.not && Object.keys(schema.not).length === 0)) return 'never'
   if (schema.$ref) return references.get(schema.$ref) ?? 'unknown'
   if (schema.const !== undefined) return JSON.stringify(schema.const)
   if (schema.enum) return schema.enum.map((value) => JSON.stringify(value)).join(' | ')
@@ -61,17 +62,30 @@ function schemaToType(schema: JSONSchema._JSONSchema, references: ReadonlyMap<st
       })
       if (lines.length === 0) {
         if (schema.additionalProperties === false) return '{}'
-        return `Record<string, ${schemaToType(schema.additionalProperties ?? {}, references, indent)}>`
+        const names = schema.propertyNames
+        const valueType = schemaToType(schema.additionalProperties ?? {}, references, indent)
+        if (names && typeof names === 'object' && (names.enum || names.const !== undefined)) {
+          const keys = names.enum ?? [names.const]
+          const record = `Record<${keys.map((key) => JSON.stringify(String(key))).join(' | ')}, ${valueType}>`
+          return keys.every((key) => required.has(String(key))) ? record : `Partial<${record}>`
+        }
+        return `Record<string, ${valueType}>`
       }
       if (schema.additionalProperties !== undefined && schema.additionalProperties !== false) {
-        lines.push(`${indent}  [key: string]: ${schemaToType(schema.additionalProperties, references, `${indent}  `)}`)
+        // A TS index signature also applies to the named fields. JSON Schema's catchall only applies to other keys.
+        const otherType = schemaToType(schema.additionalProperties, references, `${indent}  `)
+        if (otherType !== 'unknown') lines.push(formatComment(`Values for additional keys must match: ${otherType}`, `${indent}  `))
+        lines.push(`${indent}  [key: string]: unknown`)
       }
       return ['{', ...lines, `${indent}}`].join('\n')
     }
     case 'array': {
       const items = Array.isArray(schema.items) ? schema.items[0] : schema.items
       if (schema.prefixItems) {
-        const elements = schema.prefixItems.map((item) => schemaToType(item, references, indent))
+        const elements = schema.prefixItems.map((item, index) => {
+          const type = schemaToType(item, references, indent)
+          return index < (schema.minItems ?? 0) ? type : `(${type})?`
+        })
         if (items) elements.push(`...Array<${schemaToType(items, references, indent)}>`)
         return `[${elements.join(', ')}]`
       }

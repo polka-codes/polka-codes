@@ -55,6 +55,26 @@ describe('buildStructuredOutputContract', () => {
     expect(contract).toContain('choice: ("a" | "b") & ("b" | "c")')
   })
 
+  test('preserves optional tuple elements, finite record keys, and constraints on additional fields', () => {
+    const keys = z.enum(['left', 'right'])
+    const declaration = buildStructuredOutputDeclaration(
+      z.object({
+        pair: z.tuple([z.string(), z.union([z.number(), z.boolean()]).optional()]),
+        complete: z.record(keys, z.number()),
+        partial: z.partialRecord(keys, z.number()),
+        labeled: z.object({ label: z.string() }).catchall(z.number()),
+        absent: z.never().optional(),
+        code: z.string().regex(/^abc/).describe('Reference code.'),
+      }),
+    )
+    expect(declaration).toContain('pair: [string, (number | boolean)?]')
+    expect(declaration).toContain('complete: Record<"left" | "right", number>')
+    expect(declaration).toContain('partial: Partial<Record<"left" | "right", number>>')
+    expect(declaration).toContain('Values for additional keys must match: number')
+    expect(declaration).toContain('absent?: never')
+    expect(declaration).toContain('Reference code. Matches pattern "^abc".')
+  })
+
   test('renders input types for transforms and preserves unsupported descriptions', () => {
     const schema = z.object({
       length: z.string().transform((value) => value.length),
