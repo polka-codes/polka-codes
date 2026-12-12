@@ -5,7 +5,7 @@
     "url": "git+https://github.com/polka-codes/polka-codes.git"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.6",
+    "@biomejs/biome": "2.6.9",
     "@graphql-codegen/core": "^7.0.0",
     "@graphql-codegen/typescript": "^7.0.1",
     "@graphql-codegen/typescript-operations": "^7.0.1",
