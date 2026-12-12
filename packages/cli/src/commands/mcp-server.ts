@@ -8,8 +8,7 @@ export const mcpServerCommand = new Command('mcp-server')
   .description('Start polka-codes as an MCP server')
   .configureHelp({ showGlobalOptions: true })
   .action(async (_options: unknown, command: Command) => {
-    const { baseDir, config, apiProvider, model, apiKey, verbose, silent } = command.optsWithGlobals<CliOptions>()
-    if (baseDir) process.chdir(baseDir)
+    const { config, apiProvider, model, apiKey, verbose, silent } = command.optsWithGlobals<CliOptions>()
     const logger = createLogger({ verbose: silent ? -1 : verbose, stream: process.stderr })
     const tools = createPolkaCodesServerTools(logger)
     const configPaths = typeof config === 'string' ? [config] : config

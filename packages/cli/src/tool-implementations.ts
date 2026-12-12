@@ -48,6 +48,7 @@ import {
 } from '@polka-codes/core'
 import { streamText, type ToolSet } from 'ai'
 import {
+  ConfigurationError,
   createProviderErrorFromStatus,
   MaxRetriesExceededError,
   MessageLimitExceededError,
@@ -152,8 +153,9 @@ export function prepareGenerateTextRequest(input: Pick<GenerateTextInput, 'messa
   return { system, messages }
 }
 
-async function createPullRequest(input: { title: string; description: string }, _context: ToolCallContext) {
+async function createPullRequest(input: { title: string; description: string }, context: ToolCallContext) {
   const result = spawnSync('gh', ['pr', 'create', '--title', input.title, '--body', input.description], {
+    cwd: context.workflowContext.cwd,
     stdio: 'inherit',
   })
   if (result.error) throw result.error
@@ -161,8 +163,9 @@ async function createPullRequest(input: { title: string; description: string }, 
   return { title: input.title, description: input.description }
 }
 
-async function createCommit(input: { message: string }, _context: ToolCallContext) {
+async function createCommit(input: { message: string }, context: ToolCallContext) {
   const result = spawnSync('git', ['commit', '-m', input.message], {
+    cwd: context.workflowContext.cwd,
     stdio: 'inherit',
   })
   if (result.error) throw result.error
@@ -171,7 +174,7 @@ async function createCommit(input: { message: string }, _context: ToolCallContex
 }
 
 async function printChangeFile(_input: unknown, context: ToolCallContext) {
-  const { stagedFiles, unstagedFiles } = getLocalChanges()
+  const { stagedFiles, unstagedFiles } = getLocalChanges(context.workflowContext.cwd)
   if (stagedFiles.length === 0 && unstagedFiles.length === 0) {
     context.workflowContext.logger.info('No changes to commit.')
   } else {
@@ -225,14 +228,14 @@ async function select(input: { message: string; choices: { name: string; value: 
   return await inquirerSelect({ message: input.message, choices: input.choices })
 }
 
-async function executeCommand(input: CliToolRegistry['executeCommand']['input']) {
+async function executeCommand(input: CliToolRegistry['executeCommand']['input'], context: ToolCallContext) {
   input.signal?.throwIfAborted()
   return new Promise<{ exitCode: number; stdout: string; stderr: string }>((resolve, reject) => {
-    const child = spawnCommand(input.command, input.shell ? undefined : (input.args ?? []), input.signal)
+    const child = spawnCommand(input.command, input.shell ? undefined : (input.args ?? []), input.signal, context.workflowContext.cwd)
 
     let stdout = ''
     let stderr = ''
-    child.stdout.setEncoding('utf8')
+    child.stdout.setEncoding(input.stdoutEncoding ?? 'utf8')
     child.stdout.on('data', (data: string) => {
       if (input.pipe) {
         process.stdout.write(data)
@@ -251,8 +254,9 @@ async function executeCommand(input: CliToolRegistry['executeCommand']['input'])
       resolve({ exitCode: code ?? -1, stdout, stderr })
     })
 
-    child.on('error', (err: Error) => {
-      reject(err)
+    child.on('error', (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') resolve({ exitCode: 127, stdout, stderr: error.message })
+      else reject(error)
     })
   })
 }
@@ -281,6 +285,7 @@ async function generateText(input: GenerateTextInput, context: ToolCallContext) 
     await usageMeter.waitForPending()
     input.signal?.throwIfAborted()
     const limitResult = usageMeter.isLimitExceeded()
+    if (limitResult.unpricedModel) throw new ConfigurationError(usageMeter.unknownPriceMessage(limitResult.unpricedModel))
     if (limitResult.cost) {
       agentCallback?.({
         kind: TaskEventKind.UsageExceeded,
@@ -318,6 +323,7 @@ async function generateText(input: GenerateTextInput, context: ToolCallContext) 
     try {
       const stream = streamText({
         model,
+        maxRetries: 0,
         temperature: 0,
         system: prompt.system,
         messages: prompt.messages,
@@ -371,6 +377,8 @@ async function generateText(input: GenerateTextInput, context: ToolCallContext) 
 
       const resp = await stream.response
       input.signal?.throwIfAborted()
+      abortController.signal.throwIfAborted()
+      if (streamError) throw streamError
       return {
         requestMessages: input.systemPrompt
           ? [{ role: 'system' as const, content: input.systemPrompt }, ...input.messages]
@@ -419,27 +427,12 @@ async function generateText(input: GenerateTextInput, context: ToolCallContext) 
         throw providerError
       }
 
-      // Handle other errors
-      if (requestError instanceof Error) {
-        // Check for network errors
-        if (
-          requestError.message.includes('ECONNREFUSED') ||
-          requestError.message.includes('ENOTFOUND') ||
-          requestError.message.includes('ETIMEDOUT')
-        ) {
-          if (hasAnotherAttempt) context.workflowContext.logger.warn(`Network error: ${requestError.message}, retrying...`)
-          lastError = requestError
-          continue
-        }
-
-        // Unknown error - save and continue to retry
-        if (hasAnotherAttempt) context.workflowContext.logger.warn(`Unexpected error: ${requestError.message}, retrying...`)
-        lastError = requestError
-        continue
-      }
-
-      // Non-Error throwable
-      lastError = new Error(String(requestError))
+      const transientNetworkError = APICallError.isInstance(requestError)
+        ? requestError.isRetryable
+        : requestError instanceof Error && /\b(?:ECONNREFUSED|ENOTFOUND|ETIMEDOUT)\b/.test(requestError.message)
+      if (!transientNetworkError) throw requestError
+      lastError = requestError instanceof Error ? requestError : new Error(String(requestError))
+      if (hasAnotherAttempt) context.workflowContext.logger.warn(`Network error: ${lastError.message}, retrying...`)
     } finally {
       clearTimeout(timeout)
     }
@@ -533,7 +526,7 @@ async function runAgent(input: AgentWorkflowInput, context: ToolCallContext) {
   if (!step || !tools) {
     throw new Error('Nested agent workflow context is not available')
   }
-  return await agentWorkflow(input, { logger, step, tools })
+  return await agentWorkflow(input, { ...context.workflowContext, logger, step, tools })
 }
 
 /**

@@ -189,7 +189,7 @@ export const fixWorkflow: WorkflowFn<
     const result = await step(`fix-${i}`, async () => {
       const userContent = [
         getFixUserPrompt(command, exitCode, stdout, stderr, task, prompt),
-        stateless ? '' : await getProjectContext(input.config, 'fix'),
+        stateless ? '' : await getProjectContext(input.config, 'fix', context.cwd),
         stateless ? '' : await tools.getMemoryContext(),
       ]
         .filter(Boolean)

@@ -166,7 +166,10 @@ test('every documented example command runs through the real CLI with controlled
   try {
     await mkdir(join(dir, '.config/polkacodes'), { recursive: true })
     await mkdir(join(dir, 'examples'))
-    await writeFile(join(dir, '.config/polkacodes/config.yml'), 'memory:\n  enabled: false\n')
+    await writeFile(
+      join(dir, '.config/polkacodes/config.yml'),
+      'prices:\n  OpenAI Compatible:\n    test: { inputPrice: 0, outputPrice: 0 }\nmemory:\n  enabled: false\n',
+    )
     await writeFile(
       join(dir, '.polkacodes.yml'),
       `defaultProvider: openai-compatible\ndefaultModel: test\nretryCount: 0\nproviders:\n  openai-compatible:\n    apiKey: test\n    baseUrl: http://127.0.0.1:${server.port}/v1\n`,

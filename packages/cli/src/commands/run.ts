@@ -39,7 +39,7 @@ export const runCommand = new Command('run')
     }
 
     try {
-      await executeScript(script, scriptName, { ...workflowOptions, baseDir: undefined }, [...(options.args ?? []), ...args])
+      await executeScript(script, scriptName, workflowOptions, [...(options.args ?? []), ...args])
     } catch (error) {
       if (error instanceof ScriptExecutionFailedError) {
         command.error(error.message)

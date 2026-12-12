@@ -466,10 +466,11 @@ test('synchronizes exact Git paths, renames, and staged files deleted from the w
   ).toEqual(['added-then-deleted', 'deleted', 'old -> name.txt'])
 })
 
-test('reports an unreadable required file without successful synchronization', async () => {
+test('reports an unsupported symbolic link without synchronizing its target as a file', async () => {
   const result = await runRunnerProcess({ type: 'get_files' }, async (dir) => {
     await git(dir, 'init', '-q')
-    await symlink('missing-target', join(dir, 'broken-link'))
+    await writeFile(join(dir, 'target.txt'), 'target content')
+    await symlink('target.txt', join(dir, 'link'))
   })
   expect(result.exitCode).toBe(1)
   expect(result.messages.at(-1)).toMatchObject({ type: 'error', message: 'Failed to synchronize changed files' })
@@ -543,10 +544,11 @@ test('synchronizes a submodule file recreated after its staged deletion', async 
   expect(result.messages).not.toContainEqual({ type: 'file_deleted', path: 'module/file.txt' })
 })
 
-test('synchronizes a submodule file replaced with a directory', async () => {
+test.each(['staged', 'unstaged'])('synchronizes a submodule file replaced with a directory (%s)', async (state) => {
   const result = await runRunnerProcess({ type: 'get_files' }, async (dir) => {
     const module = await addSubmodule(dir)
-    await git(module, 'rm', '-q', 'file.txt')
+    if (state === 'staged') await git(module, 'rm', '-q', 'file.txt')
+    else await rm(join(module, 'file.txt'))
     await mkdir(join(module, 'file.txt'))
     await writeFile(join(module, 'file.txt', 'child.txt'), 'child')
   })
@@ -570,4 +572,36 @@ test('synchronizes nested submodules against the original parent commit', async 
   expect(result.messages).toContainEqual({ type: 'file_deleted', path: 'module/module/file.txt' })
   expect(result.messages).toContainEqual({ type: 'file', path: 'module/module/new\nname.txt', content: 'original' })
   expect(result.messages.at(-1)).toEqual({ type: 'get_files_completed' })
+})
+
+test('sync preserves the UTF-8 BOM and rejects unrepresentable bytes', async () => {
+  const content = '\uFEFF你好'
+  const text = await runRunnerProcess({ type: 'get_files' }, async (dir) => {
+    await git(dir, 'init', '-q')
+    await writeFile(join(dir, 'text.txt'), content)
+  })
+  expect(text.messages).toContainEqual({ type: 'file', path: 'text.txt', content })
+  expect(text.messages.at(-1)).toEqual({ type: 'get_files_completed' })
+  const binary = await runRunnerProcess({ type: 'get_files' }, async (dir) => {
+    await git(dir, 'init', '-q')
+    await writeFile(join(dir, 'image.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+  })
+  expect(binary.exitCode).toBe(1)
+  expect(binary.messages.at(-1)).toMatchObject({ type: 'error', details: expect.stringContaining('image.png') })
+  expect(binary.messages.some((message) => message.type === 'file' || message.type === 'get_files_completed')).toBe(false)
+})
+
+test('file synchronization rejects Git paths that cannot be represented by the protocol', async () => {
+  const result = await runRunnerProcess({ type: 'get_files' }, async (dir) => {
+    await git(dir, 'init', '-q')
+    await writeFile(join(dir, 'fixture'), 'text')
+    const blob = (await git(dir, 'hash-object', '-w', 'fixture')).trim()
+    await rm(join(dir, 'fixture'))
+    const row = Buffer.concat([Buffer.from(`100644 ${blob}\t`), Buffer.from([0xff, 0])])
+    const index = Bun.spawn(['git', 'update-index', '-z', '--index-info'], { cwd: dir, stdin: row })
+    expect(await index.exited).toBe(0)
+  })
+  expect(result.exitCode).toBe(1)
+  expect(result.messages.at(-1)).toMatchObject({ type: 'error', details: expect.stringContaining('Git path') })
+  expect(result.messages.some((message) => message.type === 'file_deleted' || message.type === 'get_files_completed')).toBe(false)
 })

@@ -21,7 +21,10 @@ export class McpManager {
   readonly #tools = new Map<string, { serverName: string; client: Client; name: string; info: FullToolInfo }>()
   readonly #logger: Logger
 
-  constructor(logger: Logger = console) {
+  readonly #cwd: string
+
+  constructor(logger: Logger = console, cwd = process.cwd()) {
+    this.#cwd = cwd
     this.#logger = logger
   }
 
@@ -45,7 +48,7 @@ export class McpManager {
     ])
     const client = new Client({ name: `polka-codes-${serverName}`, version: '1.0.0' })
     try {
-      await client.connect(new StdioClientTransport({ command: config.command, args: config.args, env: config.env }))
+      await client.connect(new StdioClientTransport({ command: config.command, args: config.args, env: config.env, cwd: this.#cwd }))
       const { tools } = await client.listTools()
       this.#connections.set(serverName, client)
       for (const tool of tools) {

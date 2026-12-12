@@ -415,10 +415,12 @@ The following environment variables can be used to configure Polka Codes. Note t
 | `POLKA_MODEL`        | Specify the default AI model to use.                                  |
 | `POLKA_API_KEY`      | Default API key for the selected provider.                            |
 | `POLKA_BASE_URL`     | Base URL for the selected provider, including OpenAI-compatible APIs. |
-| `POLKA_BUDGET`       | Set the budget limit for AI service usage (defaults to 1000).         |
+| `POLKA_BUDGET`       | Set the workflow budget in USD (default 10). Use 0 to disable it.     |
 | `ANTHROPIC_API_KEY`  | API key for Anthropic Claude service.                                 |
 | `OPENROUTER_API_KEY` | API key for OpenRouter service.                                       |
 | `DEEPSEEK_API_KEY`   | API key for DeepSeek service.                                         |
+
+When a provider omits the cost and token rates are unavailable, the CLI reports the known subtotal and marks the total as unknown. With a budget enabled, the next model request stops. To run with a budget, add the provider and model shown in the error under `prices` in `.polkacodes.yml`. Set `inputPrice` and `outputPrice` in USD per million tokens. Use explicit zeros for a free model.
 
 ## License
 

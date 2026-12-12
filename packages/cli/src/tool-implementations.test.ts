@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
@@ -66,6 +66,8 @@ class ApiErrorLanguageModel implements LanguageModelV4 {
   readonly supportedUrls = {}
   attempts = 0
 
+  constructor(readonly statusCode = 401) {}
+
   async doGenerate(_options: LanguageModelV4CallOptions): Promise<LanguageModelV4GenerateResult> {
     throw new Error('ApiErrorLanguageModel only supports streaming')
   }
@@ -73,10 +75,10 @@ class ApiErrorLanguageModel implements LanguageModelV4 {
   async doStream(_options: LanguageModelV4CallOptions): Promise<LanguageModelV4StreamResult> {
     this.attempts++
     throw new APICallError({
-      message: 'Unauthorized',
+      message: this.statusCode === 401 ? 'Unauthorized' : 'Service unavailable',
       url: 'https://example.com/v1/messages',
       requestBodyValues: {},
-      statusCode: 401,
+      statusCode: this.statusCode,
     })
   }
 }
@@ -413,4 +415,63 @@ test('workflow memory calls return raw data while model tool calls retain their 
     context,
   )
   expect(modelRead).toMatchObject({ success: true, message: { type: 'text' } })
+})
+
+test('a retryable HTTP response consumes exactly one reservation per provider attempt', async () => {
+  for (const [retryCount, maxMessages, attempts] of [
+    [0, 1, 1],
+    [3, 2, 2],
+  ]) {
+    const model = new ApiErrorLanguageModel(503)
+    const usageMeter = new UsageMeter({}, { maxMessages })
+    const request = toolCall(
+      { tool: 'generateText', input: { messages: [{ role: 'user', content: 'Hello' }], tools: {} } },
+      {
+        model,
+        parameters: { retryCount, usageMeter },
+        toolProvider: {},
+        workflowContext: { logger: { debug() {}, error() {}, info() {}, warn() {} } },
+      },
+    )
+    await expect(request).rejects.toThrow()
+    expect(model.attempts).toBe(attempts)
+    expect(usageMeter.usage.messageCount).toBe(attempts)
+  }
+}, 10000)
+
+test('unpriced usage stops a budgeted request before the provider is called', async () => {
+  const model = new ApiErrorLanguageModel()
+  const usageMeter = new UsageMeter()
+  usageMeter.setUsage({ unpricedModel: 'fixture/custom' })
+  const request = toolCall(
+    { tool: 'generateText', input: { messages: [{ role: 'user', content: 'Hello' }], tools: {} } },
+    { model, parameters: { usageMeter }, toolProvider: {}, workflowContext: { logger: { debug() {}, error() {}, info() {}, warn() {} } } },
+  )
+  await expect(request).rejects.toThrow('fixture/custom')
+  expect(model.attempts).toBe(0)
+})
+
+test('a failed stream cannot return partial text as a successful response or retry a permanent error', async () => {
+  const model = new ApiErrorLanguageModel()
+  const stream = spyOn(model, 'doStream').mockImplementation(async () => ({
+    stream: new ReadableStream({
+      start(controller) {
+        controller.enqueue({ type: 'text-start', id: 'text' })
+        controller.enqueue({ type: 'text-delta', id: 'text', delta: 'partial' })
+        controller.enqueue({ type: 'error', error: new Error('invalid provider stream') })
+        controller.close()
+      },
+    }),
+  }))
+  const request = toolCall(
+    { tool: 'generateText', input: { messages: [{ role: 'user', content: 'Hello' }], tools: {} } },
+    {
+      model,
+      parameters: { retryCount: 2, usageMeter: new UsageMeter({}, { maxCost: 0 }) },
+      toolProvider: {},
+      workflowContext: { logger: { debug() {}, error() {}, info() {}, warn() {} } },
+    },
+  )
+  await expect(request).rejects.toThrow('invalid provider stream')
+  expect(stream).toHaveBeenCalledTimes(1)
 })

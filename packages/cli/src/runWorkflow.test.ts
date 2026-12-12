@@ -1,5 +1,5 @@
 import { describe, expect, mock, test } from 'bun:test'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ToolResponse, ToolSignature, UsageMeter } from '@polka-codes/core'
@@ -15,6 +15,8 @@ import {
 import { McpToolError } from './mcp/errors'
 import { runWorkflow, toStructuredWorkflowFailure } from './runWorkflow'
 import type { WorkflowProgressEvent } from './workflow-events'
+import type { CliToolRegistry } from './workflow-tools'
+import { getProjectContext } from './workflows/workflow.utils'
 
 function createTestLogger() {
   return {
@@ -466,5 +468,66 @@ describe('runWorkflow terminal error results', () => {
         messages: [],
       })
     })
+  }
+})
+
+test('overlapping workflow invocations keep their files, subprocesses and rules in their own project', async () => {
+  const host = process.cwd()
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'polka-workflow-roots-')))
+  const a = join(root, 'a')
+  const b = join(root, 'b')
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const options = (baseDir: string) => ({
+    commandName: 'code',
+    context: { baseDir, apiProvider: 'deepseek', model: 'deepseek-chat', apiKey: 'fixture', silent: true },
+    logger: createTestLogger(),
+  })
+  try {
+    for (const directory of [a, b]) {
+      await mkdir(directory)
+      await writeFile(join(directory, 'marker'), directory)
+      await writeFile(join(directory, 'AGENTS.md'), directory)
+    }
+    const run = (dir: string) =>
+      runWorkflow<{ stateless: boolean }, string | null, CliToolRegistry>(
+        async (input, ctx) => {
+          if (dir === a) {
+            started.resolve()
+            await release.promise
+          }
+          expect(process.cwd()).toBe(host)
+          expect(ctx.cwd).toBe(dir)
+          expect(await getProjectContext(input.config, 'code', ctx.cwd)).toContain(dir)
+          const marker = await ctx.tools.readFile({ path: 'marker' })
+          const command = await ctx.tools.executeCommand({ command: 'cat', args: ['marker'] })
+          expect(command).toMatchObject({ exitCode: 0, stdout: dir })
+          await ctx.tools.writeToFile({ path: 'output', content: command.stdout })
+          return marker
+        },
+        { stateless: true },
+        options(dir),
+      )
+    const first = run(a)
+    try {
+      await Promise.race([started.promise, first])
+      expect(await run(b)).toBe(b)
+    } finally {
+      release.resolve()
+    }
+    expect(await first).toBe(a)
+    for (const dir of [a, b]) expect(await readFile(join(dir, 'output'), 'utf8')).toBe(dir)
+    const failure = await runWorkflow(
+      async () => {
+        throw new Error('fixture failure')
+      },
+      { stateless: true },
+      { ...options(a), errorResult: 'structured' },
+    )
+    expect(failure).toMatchObject({ success: false, reason: 'fixture failure' })
+    expect(process.cwd()).toBe(host)
+  } finally {
+    release.resolve()
+    await rm(root, { recursive: true, force: true })
   }
 })

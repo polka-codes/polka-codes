@@ -61,7 +61,7 @@ Running generic agent${readonly ? ' in READ-ONLY mode' : ''}...
   }
 
   const result = await step('agent', async () => {
-    const defaultContext = await getProjectContext(input.config, 'task')
+    const defaultContext = await getProjectContext(input.config, 'task', context.cwd)
     const userMessage = [formatPromptSection('user_task', task), defaultContext].filter(Boolean).join('\n\n')
     return await agentWorkflow(
       {

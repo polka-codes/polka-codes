@@ -24,11 +24,6 @@ test('single commits use their own changes and metadata, including clean HEAD an
   let inspectCommit = false
   let inspectFollowUp: string | undefined
   const provider = {
-    executeCommand: async (command: string) => ({
-      stdout: execFileSync('sh', ['-c', command], { cwd: dir, encoding: 'utf8' }),
-      stderr: '',
-      exitCode: 0,
-    }),
     executeFile: async (command: string, args: string[]) => ({
       stdout: execFileSync(command, args, { cwd: dir, encoding: 'utf8' }),
       stderr: '',
@@ -38,7 +33,7 @@ test('single commits use their own changes and metadata, including clean HEAD an
   }
   const context = createContext<CliToolRegistry>({
     executeCommand: async (input) => {
-      if (input.shell) return provider.executeCommand(input.command)
+      if (input.shell) throw new Error('Unexpected shell command')
       if (input.command === 'gh') return { stdout: 'main\n', stderr: '', exitCode: 0 }
       const result = Bun.spawnSync([input.command, ...input.args], { cwd: dir })
       return { stdout: result.stdout.toString(), stderr: result.stderr.toString(), exitCode: result.exitCode ?? 1 }
@@ -146,16 +141,7 @@ test('single commits use their own changes and metadata, including clean HEAD an
     expect(requests.at(-1)).toContain('root.txt')
     expect(requests.at(-1)).not.toContain('NEXT_ONLY_MESSAGE')
     expect(requests.at(-1)).not.toContain('next.txt')
-    const patch = await createGitAwareDiff(root).handler(
-      {
-        executeCommand: async (command: string) => ({
-          stdout: execFileSync('sh', ['-c', command], { cwd: dir, encoding: 'utf8' }),
-          stderr: '',
-          exitCode: 0,
-        }),
-      },
-      { file: 'root.txt', includeLineNumbers: false },
-    )
+    const patch = await createGitAwareDiff(root).handler(context.tools, { file: 'root.txt', includeLineNumbers: false })
     expect(patch.message).toMatchObject({ type: 'text', value: expect.stringContaining('+root') })
     for (const range of [`${root}..${head}`, `${root}...${head}`]) {
       await review(range)
@@ -174,18 +160,9 @@ test('single commits use their own changes and metadata, including clean HEAD an
     expect(stagedRename.message).toMatchObject({ type: 'text', value: expect.stringContaining('rename from root.txt') })
     git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'Rename root')
     expect((await reviewWorkflow({ ...selectedInput, range: `${head}..HEAD` }, context)).overview).toBe('Reviewed')
-    const committedRename = await createGitAwareDiff('HEAD').handler(provider, { file: destination, originalPath: 'root.txt' })
+    const committedRename = await createGitAwareDiff('HEAD').handler(context.tools, { file: destination, originalPath: 'root.txt' })
     expect(committedRename.message).toMatchObject({ type: 'text', value: expect.stringContaining('rename from root.txt') })
-    const content = await createGitReadFile('HEAD').handler(
-      {
-        executeCommand: async (command: string) => ({
-          stdout: execFileSync('sh', ['-c', command], { cwd: dir, encoding: 'utf8' }),
-          stderr: '',
-          exitCode: 0,
-        }),
-      },
-      { path: [destination] },
-    )
+    const content = await createGitReadFile('HEAD').handler(context.tools, { path: [destination] })
     expect(content.message).toMatchObject({ type: 'text', value: expect.stringContaining('root\n') })
     expect(requests).toHaveLength(7)
 
@@ -232,6 +209,19 @@ test('single commits use their own changes and metadata, including clean HEAD an
     git('update-ref', 'refs/remotes/origin/main', root)
     expect((await reviewWorkflow(followUpInput, context)).overview).toBe('Reviewed')
     expect(modelRequests.at(-1)).toContain(`commitRange: "${root}...HEAD"`)
+    git('switch', '-qc', 'side', root)
+    await writeFile(join(dir, 'side.txt'), 'merged content\n')
+    git('add', 'side.txt')
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'Side change')
+    await review('feature...side')
+    expect(requests.at(-1)).toContain('Side change')
+    expect(requests.at(-1)).not.toContain('Record fixture changes')
+    git('switch', '-q', 'feature')
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'merge', '--no-ff', '-qm', 'Merge side', 'side')
+    expect((await review('HEAD')).overview).toBe('Reviewed')
+    expect(requests.at(-1)).toContain('side.txt')
+    const merged = await createGitAwareDiff('HEAD').handler(context.tools, { file: 'side.txt' })
+    expect(merged.message).toMatchObject({ type: 'text', value: expect.stringContaining('+merged content') })
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

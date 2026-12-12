@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from 'bun:test'
 import { execFileSync } from 'node:child_process'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -46,6 +46,36 @@ test('review CLI distinguishes empty and invalid ranges and rejects malformed co
       expect(result.exitCode).toBe(1)
       expect(result.stderr.toString()).toContain('Must be a positive integer.')
     }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('local branch review works without GitHub CLI', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'review-without-gh-'))
+  try {
+    const git = Bun.which('git')
+    if (!git) throw new Error('Git is required for this test')
+    const bin = join(dir, 'bin')
+    await mkdir(bin)
+    await symlink(git, join(bin, 'git'))
+    const cwd = join(dir, 'repo')
+    await mkdir(cwd)
+    execFileSync(git, ['init', '-qb', 'main'], { cwd })
+    execFileSync(git, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-qm', 'initial'], { cwd })
+    const result = Bun.spawnSync([process.execPath, cli, 'review', '--json'], {
+      cwd,
+      env: {
+        PATH: bin,
+        HOME: dir,
+        POLKA_API_PROVIDER: 'openai-compatible',
+        POLKA_MODEL: 'test',
+        POLKA_BASE_URL: 'http://127.0.0.1:1',
+        POLKA_API_KEY: 'test',
+      },
+    })
+    expect(result.exitCode, result.stderr.toString()).toBe(0)
+    expect(JSON.parse(result.stdout.toString()).overview).toContain("default branch ('main')")
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

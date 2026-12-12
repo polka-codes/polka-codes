@@ -82,7 +82,7 @@ test.each(['signed and encrypted', 'encrypted only'])('preserves %s OpenRouter r
       model: getModel({ provider: AiProvider.OpenRouter, model: modelId, apiKey: 'test', baseUrl: server.url.href }),
       parameters: {
         retryCount: 0,
-        usageMeter: new UsageMeter({}, { maxMessages: 2 }),
+        usageMeter: new UsageMeter({}, { maxMessages: 2, maxCost: 0 }),
         providerOptions: getProviderOptions({
           provider: AiProvider.OpenRouter,
           modelId,

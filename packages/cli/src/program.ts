@@ -70,6 +70,14 @@ program.addCommand(workflowCommand)
 registerMemoryCommands(program)
 
 addSharedOptions(program)
+program.hook('preAction', () => {
+  const { baseDir } = program.opts()
+  // Standalone commands and user-authored scripts inherit the CLI's chosen directory.
+  if (baseDir) {
+    process.chdir(baseDir)
+    program.setOptionValue('baseDir', process.cwd())
+  }
+})
 
 export function main(argv = process.argv): void {
   program.parse(argv)

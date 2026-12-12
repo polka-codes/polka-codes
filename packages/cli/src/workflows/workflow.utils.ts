@@ -95,8 +95,8 @@ export function describeGitStatus({ path, originalPath, indexStatus, workingTree
   return { path, ...(originalPath ? { originalPath } : {}), status: statuses.join(', ') }
 }
 
-export function getLocalChanges() {
-  const status = parseGitPorcelain(execSync('git status --porcelain=v1 -z --untracked-files=all', { encoding: 'utf-8' }))
+export function getLocalChanges(cwd = process.cwd()) {
+  const status = parseGitPorcelain(execSync('git status --porcelain=v1 -z --untracked-files=all', { cwd, encoding: 'utf-8' }))
   const staged = status.filter(({ indexStatus }) => indexStatus !== ' ' && indexStatus !== '?')
   const unstaged = status.filter(({ workingTreeStatus }) => workingTreeStatus !== ' ')
 
@@ -104,7 +104,7 @@ export function getLocalChanges() {
     if (!entries.length) return []
     let stats: ReturnType<typeof parseGitDiffNumStat> | undefined
     try {
-      stats = parseGitDiffNumStat(execSync(command, { encoding: 'utf-8' }))
+      stats = parseGitDiffNumStat(execSync(command, { cwd, encoding: 'utf-8' }))
     } catch {
       // File status is still available when Git cannot calculate line counts.
     }
@@ -178,6 +178,11 @@ export const getDefaultBranch = async (executeCommand: ExecuteCommandFn): Promis
     }
   }
 
+  const remoteHead = await executeCommand({ command: 'git', args: ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'] })
+  if (remoteHead.exitCode === 0 && remoteHead.stdout.startsWith('refs/remotes/origin/')) {
+    return remoteHead.stdout.trimEnd().slice('refs/remotes/origin/'.length)
+  }
+
   const defaultBranches = ['master', 'main', 'develop']
   for (const branch of defaultBranches) {
     const result = await executeCommand({
@@ -198,6 +203,14 @@ export const getDefaultBranch = async (executeCommand: ExecuteCommandFn): Promis
   }
 
   return undefined
+}
+
+export async function resolveDefaultBranchCommit(executeCommand: ExecuteCommandFn, name: string): Promise<string> {
+  for (const ref of [`refs/remotes/origin/${name}`, `refs/heads/${name}`]) {
+    const result = await executeCommand({ command: 'git', args: ['rev-parse', '--verify', `${ref}^{commit}`] })
+    if (result.exitCode === 0) return result.stdout.trim()
+  }
+  throw new Error(`Could not find the default branch '${name}' locally. Fetch it before continuing.`)
 }
 
 /**
@@ -224,13 +237,12 @@ export function formatElapsedTime(ms: number): string {
   return remainingMinutes > 0 ? `${hours}h ${remainingMinutes}m` : `${hours}h`
 }
 
-export async function getProjectContext(config: LoadedConfig | undefined, commandName: string): Promise<string> {
-  const cwd = process.cwd()
+export async function getProjectContext(config: LoadedConfig | undefined, commandName: string, cwd = process.cwd()): Promise<string> {
   const contextParts: string[] = []
 
   for (const fileName of getRuleFiles(config?.loadRules)) {
     try {
-      const content = await fs.readFile(path.join(cwd, fileName), 'utf-8')
+      const content = await fs.readFile(path.resolve(cwd, fileName), 'utf-8')
       if (content.trim())
         contextParts.push(formatPromptSection('project_instructions', `Source: ${JSON.stringify(fileName)}\n\n${content.trimEnd()}`))
     } catch (error) {
@@ -238,7 +250,7 @@ export async function getProjectContext(config: LoadedConfig | undefined, comman
     }
   }
 
-  const commandRules = config ? await resolveRules(new ApiProviderConfig(config).getConfigForCommand(commandName)?.rules) : undefined
+  const commandRules = config ? await resolveRules(new ApiProviderConfig(config).getConfigForCommand(commandName)?.rules, cwd) : undefined
   const rules = [config?.rules, commandRules].filter(Boolean).join('\n\n')
   if (rules) {
     contextParts.push(formatPromptSection('rules', rules))

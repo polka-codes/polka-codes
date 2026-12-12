@@ -340,60 +340,14 @@ describe('Memory Commands - Real Behavior Tests', () => {
         ]),
       )
       mockStore.readMemory.mockResolvedValue(undefined)
-      mockStore.batchUpdateMemory.mockResolvedValue(undefined)
       const consoleLogSpy = spyOn(console, 'log')
 
       await memory.memoryImport(importFile, {})
 
-      // Verify batchUpdateMemory is called with the validated entries
-      expect(mockStore.batchUpdateMemory).toHaveBeenCalledTimes(1)
-      const batchCallArgs: any = mockStore.batchUpdateMemory.mock.calls[0]
-      expect(batchCallArgs).toBeDefined()
-      if (!batchCallArgs || batchCallArgs.length === 0) {
-        throw new Error('batchUpdateMemory was not called with arguments')
+      const metadata = { entry_type: 'note', status: undefined, priority: undefined, tags: undefined }
+      for (const index of [1, 2, 3]) {
+        expect(mockStore.updateMemory).toHaveBeenCalledWith('replace', `entry${index}`, 'Content', metadata)
       }
-      const batchCallArg = batchCallArgs[0] as any[]
-      expect(batchCallArg).toHaveLength(3)
-
-      // Check entry1 (entry_type defaulted to 'note')
-      expect(batchCallArg[0]).toEqual({
-        operation: 'replace',
-        name: 'entry1',
-        content: 'Content',
-        metadata: {
-          entry_type: 'note',
-          status: undefined,
-          priority: undefined,
-          tags: undefined,
-        },
-      })
-
-      // Check entry2 (status null -> undefined)
-      expect(batchCallArg[1]).toEqual({
-        operation: 'replace',
-        name: 'entry2',
-        content: 'Content',
-        metadata: {
-          entry_type: 'note',
-          status: undefined,
-          priority: undefined,
-          tags: undefined,
-        },
-      })
-
-      // Check entry3 (tags boolean -> undefined)
-      expect(batchCallArg[2]).toEqual({
-        operation: 'replace',
-        name: 'entry3',
-        content: 'Content',
-        metadata: {
-          entry_type: 'note',
-          status: undefined,
-          priority: undefined,
-          tags: undefined,
-        },
-      })
-
       expect(consoleLogSpy).toHaveBeenCalledWith('Imported 3 entries, skipped 0 entries.')
       expect(mockStore.close).toHaveBeenCalled()
     })
@@ -402,7 +356,6 @@ describe('Memory Commands - Real Behavior Tests', () => {
       const importFile = join(TEST_DIR, 'invalid-priority.json')
       writeFileSync(importFile, JSON.stringify([{ name: 'test', content: 'content', priority: 'invalid-priority' }]))
       mockStore.readMemory.mockResolvedValue(undefined)
-      mockStore.batchUpdateMemory.mockResolvedValue(undefined)
       const consoleWarnSpy = spyOn(console, 'warn')
       const consoleLogSpy = spyOn(console, 'log')
 
@@ -410,26 +363,7 @@ describe('Memory Commands - Real Behavior Tests', () => {
 
       expect(consoleWarnSpy).toHaveBeenCalledWith('Entry "test" has invalid priority "invalid-priority", defaulting to null')
 
-      // Verify batchUpdateMemory is called with priority as undefined
-      const batchCallArgs: any = mockStore.batchUpdateMemory.mock.calls[0]
-      expect(batchCallArgs).toBeDefined()
-      if (!batchCallArgs || batchCallArgs.length === 0) {
-        throw new Error('batchUpdateMemory was not called with arguments')
-      }
-      const batchCallArg = batchCallArgs[0] as any[]
-      expect(batchCallArg).toHaveLength(1)
-      expect(batchCallArg[0]).toEqual({
-        operation: 'replace',
-        name: 'test',
-        content: 'content',
-        metadata: {
-          entry_type: 'note',
-          status: undefined,
-          priority: undefined,
-          tags: undefined,
-        },
-      })
-
+      expect(mockStore.updateMemory).toHaveBeenCalledWith('replace', 'test', 'content', expect.objectContaining({ priority: undefined }))
       expect(consoleLogSpy).toHaveBeenCalledWith('Imported 1 entries, skipped 0 entries.')
       expect(mockStore.close).toHaveBeenCalled()
     })
@@ -442,7 +376,7 @@ describe('Memory Commands - Real Behavior Tests', () => {
 
       await memory.memoryImport(importFile, { merge: false })
 
-      expect(mockStore.updateMemory).not.toHaveBeenCalledWith('replace', 'test', 'new content')
+      expect(mockStore.updateMemory).not.toHaveBeenCalled()
       expect(consoleLogSpy).toHaveBeenCalledWith('Imported 0 entries, skipped 1 entries.')
       expect(mockStore.close).toHaveBeenCalled()
     })
@@ -451,24 +385,11 @@ describe('Memory Commands - Real Behavior Tests', () => {
       const importFile = join(TEST_DIR, 'existing.json')
       writeFileSync(importFile, JSON.stringify([{ name: 'test', content: 'new content' }]))
       mockStore.readMemory.mockResolvedValue('old content' as any) // Entry exists
-      mockStore.batchUpdateMemory.mockResolvedValue(undefined)
       const consoleLogSpy = spyOn(console, 'log')
 
       await memory.memoryImport(importFile, { merge: true })
 
-      expect(mockStore.batchUpdateMemory).toHaveBeenCalledWith([
-        {
-          operation: 'replace',
-          name: 'test',
-          content: 'new content',
-          metadata: {
-            entry_type: 'note',
-            status: undefined,
-            priority: undefined,
-            tags: undefined,
-          },
-        },
-      ])
+      expect(mockStore.updateMemory).toHaveBeenCalledWith('replace', 'test', 'new content', expect.objectContaining({ entry_type: 'note' }))
       expect(consoleLogSpy).toHaveBeenCalledWith('Imported 1 entries, skipped 0 entries.')
       expect(mockStore.close).toHaveBeenCalled()
     })

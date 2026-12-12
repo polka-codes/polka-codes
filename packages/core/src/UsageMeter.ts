@@ -6,14 +6,7 @@
 import type { LanguageModelV4, LanguageModelV4Usage } from '@ai-sdk/provider'
 import type { LanguageModelUsage } from 'ai'
 import type { PricingService } from './pricing/index.js'
-
-// Zero pricing fallback constant
-const ZERO_PRICING = {
-  inputPrice: 0,
-  outputPrice: 0,
-  cacheWritesPrice: 0,
-  cacheReadsPrice: 0,
-} as const satisfies ModelInfo
+import { completePrice, indexPrices, type ModelInfo, normalizePricingProvider, type PriceLookup } from './pricing/types.js'
 
 // Token pricing divisor (tokens are priced per 1M tokens)
 const TOKENS_PER_UNIT = 1_000_000
@@ -21,14 +14,9 @@ const TOKENS_PER_UNIT = 1_000_000
 // Maximum number of provider metadata entries to store (prevents unbounded growth)
 const MAX_METADATA_ENTRIES = 1_000
 
-export type ModelInfo = {
-  inputPrice: number
-  outputPrice: number
-  cacheWritesPrice: number
-  cacheReadsPrice: number
-}
+export type { ModelInfo } from './pricing/types.js'
 
-type Totals = { input: number; output: number; cachedRead: number; cost: number; messageCount: number }
+type Totals = { input: number; output: number; cachedRead: number; cost: number; messageCount: number; unpricedModel?: string }
 
 type ProviderMetadataEntry = {
   provider: string
@@ -39,6 +27,36 @@ type ProviderMetadataEntry = {
 
 type LanguageModelIdentity = Pick<LanguageModelV4, 'provider' | 'modelId'>
 
+function isProviderUsage(usage: LanguageModelUsage | LanguageModelV4Usage): usage is LanguageModelV4Usage {
+  return typeof usage.inputTokens === 'object'
+}
+
+// The AI package flattens the token breakdown that its model providers return.
+function providerUsage(usage: LanguageModelUsage | LanguageModelV4Usage): LanguageModelV4Usage {
+  if (isProviderUsage(usage)) return usage
+  return {
+    inputTokens: {
+      total: usage.inputTokens,
+      noCache: usage.inputTokenDetails?.noCacheTokens,
+      cacheRead: usage.inputTokenDetails?.cacheReadTokens,
+      cacheWrite: usage.inputTokenDetails?.cacheWriteTokens,
+    },
+    outputTokens: {
+      total: usage.outputTokens,
+      text: usage.outputTokenDetails?.textTokens,
+      reasoning: usage.outputTokenDetails?.reasoningTokens,
+    },
+  }
+}
+
+function openRouterCost(metadata?: Record<string, unknown>): number | undefined {
+  const router = metadata?.openrouter
+  if (!router || typeof router !== 'object' || !('usage' in router)) return
+  const usage = router.usage
+  if (!usage || typeof usage !== 'object' || !('cost' in usage)) return
+  if (typeof usage.cost === 'number' && Number.isFinite(usage.cost) && usage.cost >= 0) return usage.cost
+}
+
 /**
  * Tracks token / cost usage across any mix of LLM models.
  * Supports optional caps on total messages and total cost.
@@ -48,7 +66,7 @@ export class UsageMeter {
   #providerMetadataEntries: ProviderMetadataEntry[] = []
   #pendingUpdates: Set<Promise<void>> = new Set()
 
-  readonly #modelInfos: Record<string, ModelInfo>
+  readonly #modelInfos: PriceLookup
   readonly #maxMessages: number
   readonly #maxCost: number
   readonly #pricingService?: PricingService
@@ -57,153 +75,87 @@ export class UsageMeter {
     modelInfos: Record<string, Record<string, Partial<ModelInfo>>> = {},
     opts: { maxMessages?: number; maxCost?: number; pricingService?: PricingService } = {},
   ) {
-    const infos: Record<string, ModelInfo> = {}
-    for (const [provider, providerInfo] of Object.entries(modelInfos)) {
-      for (const [model, modelInfo] of Object.entries(providerInfo)) {
-        // make google-vertex to google
-        // and unify modelId
-        infos[`${provider.split('-')[0]}:${model.replace(/[.-]/g, '')}`] = {
-          inputPrice: modelInfo.inputPrice ?? 0,
-          outputPrice: modelInfo.outputPrice ?? 0,
-          cacheWritesPrice: modelInfo.cacheWritesPrice ?? 0,
-          cacheReadsPrice: modelInfo.cacheReadsPrice ?? 0,
-        }
-      }
-    }
-
-    this.#modelInfos = infos
+    this.#modelInfos = indexPrices(modelInfos)
     this.#maxMessages = opts.maxMessages ?? 1000
     this.#maxCost = opts.maxCost ?? 100
     this.#pricingService = opts.pricingService
   }
 
-  #calculateProviderUsage(usage: LanguageModelV4Usage, providerMetadata: Record<string, unknown> | undefined, modelInfo: ModelInfo) {
-    const providerMetadataKey = Object.keys(providerMetadata ?? {})[0]
-    const metadata = (providerMetadata?.[providerMetadataKey] ?? {}) as Record<string, unknown>
-
-    // Provider format: inputTokens: { total, noCache, cacheRead, cacheWrite }
-    const cachedReadTokens = usage.inputTokens.cacheRead ?? 0
-    const cachedWriteTokens = usage.inputTokens.cacheWrite ?? 0
-    const inputTokens = usage.inputTokens.noCache ?? Math.max(0, (usage.inputTokens.total ?? 0) - cachedReadTokens - cachedWriteTokens)
-    const outputTokens = usage.outputTokens?.total ?? (usage.outputTokens?.text ?? 0) + (usage.outputTokens?.reasoning ?? 0)
-
-    return this.#calculateCost(inputTokens, outputTokens, cachedReadTokens, cachedWriteTokens, providerMetadataKey, metadata, modelInfo)
-  }
-
-  #calculateUsageAiPackage(usage: LanguageModelUsage, providerMetadata: Record<string, unknown> | undefined, modelInfo: ModelInfo) {
-    const providerMetadataKey = Object.keys(providerMetadata ?? {})[0]
-    const metadata = (providerMetadata?.[providerMetadataKey] ?? {}) as Record<string, unknown>
-
-    // AI package format: inputTokens: number, inputTokenDetails: { noCacheTokens, cacheReadTokens, cacheWriteTokens }
-    const details = usage.inputTokenDetails
-    const outputDetails = usage.outputTokenDetails
-    const cachedReadTokens = details?.cacheReadTokens ?? 0
-    const cachedWriteTokens = details?.cacheWriteTokens ?? 0
-    const inputTokens = details?.noCacheTokens ?? Math.max(0, (usage.inputTokens ?? 0) - cachedReadTokens - cachedWriteTokens)
-    const outputTokens = usage.outputTokens ?? (outputDetails?.textTokens ?? 0) + (outputDetails?.reasoningTokens ?? 0)
-
-    return this.#calculateCost(inputTokens, outputTokens, cachedReadTokens, cachedWriteTokens, providerMetadataKey, metadata, modelInfo)
-  }
-
-  #calculateCost(
-    inputTokens: number,
-    outputTokens: number,
-    cachedReadTokens: number,
-    cachedWriteTokens: number,
-    providerMetadataKey: string,
-    metadata: Record<string, unknown>,
-    modelInfo: ModelInfo,
-  ) {
-    let input = inputTokens
-    let uncached = inputTokens
-    let cacheWrite = cachedWriteTokens
-    const legacyCacheMiss = typeof metadata.promptCacheMissTokens === 'number' ? metadata.promptCacheMissTokens : undefined
-    if (providerMetadataKey === 'anthropic') {
+  #calculateUsage(usage: LanguageModelV4Usage, provider: string, metadata: Record<string, unknown> | undefined, modelInfo?: ModelInfo) {
+    const cachedRead = usage.inputTokens.cacheRead ?? 0
+    let cacheWrite = usage.inputTokens.cacheWrite ?? 0
+    let uncached = usage.inputTokens.noCache ?? Math.max(0, (usage.inputTokens.total ?? 0) - cachedRead - cacheWrite)
+    const output = usage.outputTokens?.total ?? (usage.outputTokens?.text ?? 0) + (usage.outputTokens?.reasoning ?? 0)
+    let input = uncached
+    const legacyCacheMiss = typeof metadata?.promptCacheMissTokens === 'number' ? metadata.promptCacheMissTokens : undefined
+    if (provider === 'anthropic') {
       cacheWrite = legacyCacheMiss ?? cacheWrite
-      input += cacheWrite + cachedReadTokens
-    } else if (providerMetadataKey === 'deepseek') {
+      input += cacheWrite + cachedRead
+    } else if (provider === 'deepseek') {
       uncached = legacyCacheMiss ?? uncached
       cacheWrite = 0
     }
 
-    const estimate =
-      (uncached * modelInfo.inputPrice +
-        outputTokens * modelInfo.outputPrice +
-        cachedReadTokens * modelInfo.cacheReadsPrice +
-        cacheWrite * modelInfo.cacheWritesPrice) /
-      TOKENS_PER_UNIT
-    const usage = metadata.usage
-    const reportedCost =
-      providerMetadataKey === 'openrouter' &&
-      typeof usage === 'object' &&
-      usage !== null &&
-      'cost' in usage &&
-      typeof usage.cost === 'number'
-        ? usage.cost
-        : undefined
-    return { input, output: outputTokens, cachedRead: cachedReadTokens, cost: reportedCost ?? estimate }
+    const estimate = modelInfo
+      ? (uncached * modelInfo.inputPrice +
+          output * modelInfo.outputPrice +
+          cachedRead * modelInfo.cacheReadsPrice +
+          cacheWrite * modelInfo.cacheWritesPrice) /
+        TOKENS_PER_UNIT
+      : undefined
+    return { input, output, cachedRead, cost: estimate }
   }
 
   addUsage(
     llm: LanguageModelIdentity,
     resp:
       | { usage: LanguageModelV4Usage; providerMetadata?: Record<string, unknown> }
-      | { totalUsage: LanguageModelV4Usage; providerMetadata?: Record<string, unknown> }
-      | { totalUsage: LanguageModelUsage; providerMetadata?: Record<string, unknown> },
+      | { totalUsage: LanguageModelUsage | LanguageModelV4Usage; providerMetadata?: Record<string, unknown> },
     options: { modelInfo?: ModelInfo; messageAlreadyCounted?: boolean } = {},
   ): Promise<void> {
-    const provider = llm.provider.split('.')[0]
-    const normalizedModel = llm.modelId.replace(/[.-]/g, '')
-    const key = `${provider}:${normalizedModel}`
-
-    let modelInfo = options.modelInfo ?? this.#modelInfos[key]
+    const provider = normalizePricingProvider(llm.provider.split('.')[0])
+    const rates = this.#modelInfos(provider, llm.modelId)
+    const totals = this.#totals
+    const reportedCost = openRouterCost(resp.providerMetadata)
+    let modelInfo = options.modelInfo ?? completePrice(rates)
 
     // Lazy fetch from PricingService if not found (async but non-blocking)
     const updatePromise = (async () => {
       try {
-        if (!modelInfo && this.#pricingService) {
-          modelInfo = await this.#pricingService.getPricing(provider, llm.modelId)
-          this.#modelInfos[key] = modelInfo
+        if (reportedCost === undefined && !modelInfo && this.#pricingService) {
+          const registry = await this.#pricingService.getPricing(provider, llm.modelId)
+          if (registry) {
+            modelInfo = completePrice({ ...registry, ...rates })
+          }
         }
       } catch {
-        modelInfo = ZERO_PRICING
+        modelInfo = undefined
       }
 
-      modelInfo = modelInfo ?? ZERO_PRICING
+      // A reset starts a new accounting period while a registry lookup may still be in flight.
+      if (totals !== this.#totals) return
 
-      // Determine usage format and calculate
-      const usage = 'totalUsage' in resp ? resp.totalUsage : resp.usage
-      let result: { input: number; output: number; cachedRead: number; cost: number }
+      const providerMetadata = resp.providerMetadata
+      const providerKey = providerMetadata && Object.hasOwn(providerMetadata, provider) ? provider : Object.keys(providerMetadata ?? {})[0]
+      const rawMetadata = providerMetadata?.[providerKey]
+      const metadata =
+        rawMetadata && typeof rawMetadata === 'object' && !Array.isArray(rawMetadata) ? (rawMetadata as Record<string, unknown>) : undefined
 
-      if ('inputTokenDetails' in usage || typeof usage.inputTokens === 'number') {
-        // AI package format
-        result = this.#calculateUsageAiPackage(usage as LanguageModelUsage, resp.providerMetadata, modelInfo)
-      } else {
-        // Provider format
-        result = this.#calculateProviderUsage(usage as LanguageModelV4Usage, resp.providerMetadata, modelInfo)
-      }
-
+      const usage = providerUsage('totalUsage' in resp ? resp.totalUsage : resp.usage)
+      const result = this.#calculateUsage(usage, providerKey ?? provider, metadata, modelInfo)
       this.#totals.input += result.input
       this.#totals.output += result.output
       this.#totals.cachedRead += result.cachedRead
-      this.#totals.cost += result.cost
+      const cost = reportedCost ?? result.cost
+      if (cost !== undefined) this.#totals.cost += cost
+      else this.#totals.unpricedModel ??= `${provider}/${llm.modelId}`
       if (options.messageAlreadyCounted !== true) {
         this.#totals.messageCount += 1
       }
 
       // Store provider metadata for analytics
-      if (resp.providerMetadata && Object.keys(resp.providerMetadata).length > 0) {
-        const providerKey = Object.keys(resp.providerMetadata)[0] || llm.provider
-        const metadata = resp.providerMetadata[providerKey]
-        // Type guard: ensure metadata is an object before storing
-        if (typeof metadata === 'object' && metadata !== null && !Array.isArray(metadata)) {
-          this.#providerMetadataEntries.push({
-            provider: providerKey,
-            model: llm.modelId,
-            metadata: metadata as Record<string, unknown>,
-            timestamp: Date.now(),
-          })
-        }
+      if (metadata) {
+        this.#providerMetadataEntries.push({ provider: providerKey, model: llm.modelId, metadata, timestamp: Date.now() })
 
         // Prevent unbounded growth of metadata entries (remove oldest in-place)
         if (this.#providerMetadataEntries.length > MAX_METADATA_ENTRIES) {
@@ -227,7 +179,11 @@ export class UsageMeter {
     if (newUsage.input != null) this.#totals.input = newUsage.input
     if (newUsage.output != null) this.#totals.output = newUsage.output
     if (newUsage.cachedRead != null) this.#totals.cachedRead = newUsage.cachedRead
-    if (newUsage.cost != null) this.#totals.cost = newUsage.cost
+    if (newUsage.cost != null) {
+      this.#totals.cost = newUsage.cost
+      delete this.#totals.unpricedModel
+    }
+    if (newUsage.unpricedModel) this.#totals.unpricedModel = newUsage.unpricedModel
     if (newUsage.messageCount != null) this.#totals.messageCount = newUsage.messageCount
     if (options.clearMetadata) {
       this.#providerMetadataEntries = []
@@ -250,6 +206,7 @@ export class UsageMeter {
 
   /** Reset the running totals. */
   resetUsage() {
+    this.#pendingUpdates.clear()
     this.#totals = { input: 0, output: 0, cachedRead: 0, cost: 0, messageCount: 0 }
     this.#providerMetadataEntries = []
   }
@@ -259,23 +216,30 @@ export class UsageMeter {
     const messageCount = this.#maxMessages > 0 && this.#totals.messageCount >= this.#maxMessages
     const cost = this.#maxCost > 0 && this.#totals.cost >= this.#maxCost
 
+    const unpricedModel = this.#maxCost > 0 ? this.#totals.unpricedModel : undefined
     return {
+      unpricedModel,
       messageCount,
       maxMessages: this.#maxMessages,
       cost,
       maxCost: this.#maxCost,
-      result: messageCount || cost,
+      result: messageCount || cost || Boolean(unpricedModel),
     }
   }
 
   /** Same as isLimitExceeded but throws an error if a limit is hit. */
   checkLimit() {
     const result = this.isLimitExceeded()
+    if (result.unpricedModel) throw new Error(this.unknownPriceMessage(result.unpricedModel))
     if (result.result) {
       throw new Error(
         `Usage limit exceeded. Message count: ${this.#totals.messageCount}/${result.maxMessages}, cost: ${this.#totals.cost}/${result.maxCost}`,
       )
     }
+  }
+
+  unknownPriceMessage(model: string): string {
+    return `Cost is unknown for ${model}. Configure its token rates under prices before continuing with a budget.`
   }
 
   /** Getter for the aggregated totals (immutable copy). */
@@ -341,31 +305,23 @@ export class UsageMeter {
     this.#totals.cachedRead += otherUsage.cachedRead
     this.#totals.cost += otherUsage.cost
     this.#totals.messageCount += otherUsage.messageCount
+    if (otherUsage.unpricedModel) this.#totals.unpricedModel ??= otherUsage.unpricedModel
     this.#providerMetadataEntries.push(...other.providerMetadata)
   }
 
   /** Wait for all pending usage updates to complete. */
   async waitForPending(): Promise<void> {
-    const pending = Array.from(this.#pendingUpdates)
-    // Use allSettled to ensure we don't crash if any promise rejects
-    await Promise.allSettled(pending)
+    await Promise.allSettled(this.#pendingUpdates)
   }
 
   getUsageText() {
     const u = this.usage
-    return `Usage - messages: ${u.messageCount}, input: ${u.input}, cached: ${u.cachedRead}, output: ${u.output}, cost: $${u.cost.toFixed(4)}`
+    const cost = u.unpricedModel ? `unknown ($${u.cost.toFixed(4)} accounted for)` : `$${u.cost.toFixed(4)}`
+    return `Usage - messages: ${u.messageCount}, input: ${u.input}, cached: ${u.cachedRead}, output: ${u.output}, cost: ${cost}`
   }
 
   onFinishHandler(llm: LanguageModelIdentity, options: { messageAlreadyCounted?: boolean } = {}) {
-    // Returns an async function that updates usage tracking.
-    // Note: The AI SDK's onFinish callback is fire-and-forget and doesn't await
-    // the result, so this is safe even though addUsage is async.
-    return async (
-      evt:
-        | { totalUsage: LanguageModelUsage; providerMetadata?: Record<string, unknown> }
-        | { totalUsage: LanguageModelV4Usage; providerMetadata?: Record<string, unknown> },
-    ) => {
-      await this.addUsage(llm, evt, options)
-    }
+    return (evt: { totalUsage: LanguageModelUsage | LanguageModelV4Usage; providerMetadata?: Record<string, unknown> }) =>
+      this.addUsage(llm, evt, options)
   }
 }

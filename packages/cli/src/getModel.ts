@@ -1,4 +1,5 @@
 import { appendFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { inspect } from 'node:util'
 import { createAnthropic } from '@ai-sdk/anthropic'
 import { createDeepSeek } from '@ai-sdk/deepseek'
@@ -62,11 +63,12 @@ export type ModelConfig = {
   name?: string // For OpenAI-compatible providers
 }
 
-export const getModel = (config: ModelConfig, debugLogging = false): LanguageModelV4 => {
-  const { TRACING_FILE } = getEnv()
+export const getModel = (config: ModelConfig, debugLogging = false, cwd = process.cwd()): LanguageModelV4 => {
+  const configuredTraceFile = getEnv().TRACING_FILE
+  const traceFile = configuredTraceFile ? resolve(cwd, configuredTraceFile) : undefined
 
   const fetchOverride: typeof fetch | undefined =
-    debugLogging || TRACING_FILE
+    debugLogging || traceFile
       ? ((async (url, options) => {
           const requestBody = options?.body ? JSON.parse(options.body as string) : undefined
 
@@ -76,9 +78,9 @@ export const getModel = (config: ModelConfig, debugLogging = false): LanguageMod
             console.error('-> Request Body:')
             console.error(inspect(requestBody, { depth: null, colors: process.stderr.isTTY }))
           }
-          if (TRACING_FILE) {
+          if (traceFile) {
             appendFileSync(
-              TRACING_FILE,
+              traceFile,
               `${JSON.stringify(
                 {
                   type: 'request',
@@ -115,7 +117,7 @@ export const getModel = (config: ModelConfig, debugLogging = false): LanguageMod
                     if (debugLogging) {
                       console.error('<- Stream chunk:', text.replace(/\n/g, '\\n'))
                     }
-                    if (TRACING_FILE) {
+                    if (traceFile) {
                       for (const line of text.split('\n')) {
                         if (line.startsWith('data:')) {
                           const content = line.slice('data:'.length).trim()
@@ -123,7 +125,7 @@ export const getModel = (config: ModelConfig, debugLogging = false): LanguageMod
                             try {
                               const json = JSON.parse(content)
                               appendFileSync(
-                                TRACING_FILE,
+                                traceFile,
                                 `${JSON.stringify(
                                   {
                                     type: 'response-chunk',
@@ -136,7 +138,7 @@ export const getModel = (config: ModelConfig, debugLogging = false): LanguageMod
                               )
                             } catch (_e) {
                               appendFileSync(
-                                TRACING_FILE,
+                                traceFile,
                                 `${JSON.stringify(
                                   {
                                     type: 'response-chunk',
@@ -182,9 +184,9 @@ export const getModel = (config: ModelConfig, debugLogging = false): LanguageMod
             console.error('<- Response Body:')
             console.error(inspect(responseBody, { depth: null, colors: process.stderr.isTTY }))
           }
-          if (TRACING_FILE) {
+          if (traceFile) {
             appendFileSync(
-              TRACING_FILE,
+              traceFile,
               `${JSON.stringify(
                 {
                   type: 'response',
@@ -270,7 +272,7 @@ export const getModel = (config: ModelConfig, debugLogging = false): LanguageMod
         location: config.location,
         project: config.project,
         googleAuthOptions: {
-          keyFile: config.keyFile,
+          keyFile: config.keyFile ? resolve(cwd, config.keyFile) : undefined,
         },
       })
       return vertex(config.model)

@@ -1,6 +1,22 @@
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
+import { FileLock } from '@polka-codes/cli-shared'
+import { z } from 'zod'
+import { WORKFLOW_MAPPING } from './constants'
 import type { ExecutionRecord, TaskType } from './types'
+
+const historySchema = z.array(
+  z.looseObject({
+    taskId: z.string(),
+    taskType: z.custom<TaskType>((value) => typeof value === 'string' && Object.hasOwn(WORKFLOW_MAPPING, value)),
+    success: z.boolean(),
+    duration: z.number(),
+    estimatedTime: z.number(),
+    actualTime: z.number(),
+    timestamp: z.number(),
+    error: z.string().optional(),
+  }),
+)
 
 /**
  * Tracks task execution history
@@ -17,8 +33,14 @@ export class TaskHistory {
    * Add execution record
    */
   async add(record: ExecutionRecord): Promise<void> {
-    this.#history.push(record)
-    await this.save()
+    await this.#withLock(async () => {
+      await this.load()
+      const records = [...this.#history, record]
+      const temporary = `${this.#historyFilePath}.tmp`
+      await fs.writeFile(temporary, JSON.stringify(records, null, 2))
+      await fs.rename(temporary, this.#historyFilePath)
+      this.#history = records
+    })
   }
 
   /**
@@ -42,7 +64,7 @@ export class TaskHistory {
    * Find slow tasks
    */
   findSlow(limit: number = 10): ExecutionRecord[] {
-    return this.#history.sort((a, b) => b.actualTime - a.actualTime).slice(0, limit)
+    return [...this.#history].sort((a, b) => b.actualTime - a.actualTime).slice(0, limit)
   }
 
   /**
@@ -105,17 +127,14 @@ Task History Report:
     `.trim()
   }
 
-  /**
-   * Save history to disk
-   */
-  private async save(): Promise<void> {
+  async #withLock(update: () => Promise<void>): Promise<void> {
+    await fs.mkdir(path.dirname(this.#historyFilePath), { recursive: true })
+    const lock = new FileLock(this.#historyFilePath)
+    await lock.acquire()
     try {
-      const dir = path.dirname(this.#historyFilePath)
-      await fs.mkdir(dir, { recursive: true })
-      await fs.writeFile(this.#historyFilePath, JSON.stringify(this.#history, null, 2))
-    } catch (error) {
-      // Log but don't throw - history is not critical
-      console.warn(`[TaskHistory] Failed to save history: ${error}`)
+      await update()
+    } finally {
+      await lock.release()
     }
   }
 
@@ -125,9 +144,9 @@ Task History Report:
   async load(): Promise<void> {
     try {
       const content = await fs.readFile(this.#historyFilePath, 'utf-8')
-      this.#history = JSON.parse(content)
-    } catch {
-      // No existing history
+      this.#history = historySchema.parse(JSON.parse(content))
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error
       this.#history = []
     }
   }
@@ -136,11 +155,9 @@ Task History Report:
    * Clear history
    */
   async clear(): Promise<void> {
-    this.#history = []
-    try {
-      await fs.unlink(this.#historyFilePath)
-    } catch {
-      // Ignore if file doesn't exist
-    }
+    await this.#withLock(async () => {
+      await fs.rm(this.#historyFilePath, { force: true })
+      this.#history = []
+    })
   }
 }
