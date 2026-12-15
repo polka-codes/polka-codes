@@ -39,12 +39,12 @@ import {
   ToolExecutionError,
   UserCancelledError,
 } from './errors'
-import { getModel } from './getModel'
+import { AiProvider, DEFAULT_OPENAI_COMPATIBLE_NAME, getModel } from './getModel'
 import { getProviderOptions } from './getProviderOptions'
 import { McpError } from './mcp/errors'
 import { McpManager } from './mcp/manager'
 import { type CliOptions, parseOptions } from './options'
-import prices from './prices'
+import { inferModelPrice } from './prices'
 import {
   type AgentContextParameters,
   initializeSkillContext,
@@ -253,11 +253,25 @@ export async function runWorkflow<TInput, TOutput, TTools extends ToolRegistry>(
     onWorkflowProgress: emitProgress,
   }
 
-  const modelPrices = merge({}, prices, config.prices)
+  const configuredPrices = config.prices ?? {}
+  let modelPrices = configuredPrices
+  const pricingProvider = commandConfig?.provider === AiProvider.OpenAICompatible ? AiProvider.OpenAICompatible : undefined
+  if (pricingProvider) {
+    const gatewayName = commandConfig?.name
+    const previousPriceKey = gatewayName?.split('.')[0] || DEFAULT_OPENAI_COMPATIBLE_NAME
+    const gatewayPrices = merge(
+      {},
+      configuredPrices[previousPriceKey],
+      configuredPrices[pricingProvider],
+      gatewayName ? configuredPrices[gatewayName] : undefined,
+    )
+    modelPrices = { ...configuredPrices, [pricingProvider]: gatewayPrices }
+  }
   const usage = new UsageMeter(modelPrices, {
     maxMessages: maxMessageCount,
     maxCost: budget,
     pricingService: new PricingService(),
+    inferModelPrice,
   })
 
   notifyUsageMeterCreated(options.onUsageMeterCreated, usage, logger)
@@ -374,6 +388,7 @@ export async function runWorkflow<TInput, TOutput, TTools extends ToolRegistry>(
 
     const parameters: AgentContextParameters = {
       providerOptions,
+      pricingProvider,
       scripts: config.scripts,
       retryCount: config.retryCount,
       requestTimeoutSeconds: config.requestTimeoutSeconds,

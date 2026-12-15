@@ -52,6 +52,8 @@ export enum AiProvider {
   Google = 'google',
 }
 
+export const DEFAULT_OPENAI_COMPATIBLE_NAME = 'OpenAI Compatible'
+
 export type ModelConfig = {
   provider: AiProvider
   model: string
@@ -260,7 +262,7 @@ export const getModel = (config: ModelConfig, debugLogging = false, cwd = proces
       const openaiCompatible = createOpenAICompatible({
         apiKey: config.apiKey,
         baseURL: config.baseUrl,
-        name: config.name || 'OpenAI Compatible',
+        name: config.name || DEFAULT_OPENAI_COMPATIBLE_NAME,
         fetch: fetchOverride,
       })
       return openaiCompatible(config.model)

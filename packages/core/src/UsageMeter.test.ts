@@ -812,6 +812,49 @@ test('reported and explicitly configured zero costs are complete', async () => {
   expect(meter.isLimitExceeded().result).toBe(false)
 })
 
+test('complete configured rates replace catalog rates while partial prices fill gaps from the catalog', async () => {
+  const meter = new UsageMeter(
+    { fixture: { free: { inputPrice: 0, outputPrice: 0 }, discount: { outputPrice: 1 } } },
+    { inferModelPrice: () => ({ inputPrice: 2, outputPrice: 4, cacheReadsPrice: 1, cacheWritesPrice: 3 }) },
+  )
+  const resp = { usage: createMockUsage(1_000_000, 1_000_000, 1_000_000) }
+
+  await meter.addUsage(createMockModel('fixture', 'free'), resp)
+  expect(meter.usage.cost).toBe(0)
+  expect(meter.usage.unpricedModel).toBeUndefined()
+
+  await meter.addUsage(createMockModel('fixture', 'discount'), resp)
+  expect(meter.usage.cost).toBe(4)
+})
+
+test('missing billable counts leave a known subtotal and stop the next budgeted request', async () => {
+  const meter = new UsageMeter({ fixture: { model: { inputPrice: 2, outputPrice: 4 } } })
+  const usage = createMockUsage(1_000_000, 0)
+  await meter.addUsage(createMockModel('fixture', 'model'), {
+    usage: { ...usage, outputTokens: { total: undefined, text: undefined, reasoning: undefined } },
+  })
+  expect(meter.usage.cost).toBe(2)
+  expect(() => meter.checkLimit()).toThrow('Cost is unknown for fixture/model')
+})
+
+test('compatible chat estimates separate reported cache writes from uncached input', async () => {
+  const meter = new UsageMeter({
+    'openai-compatible': { model: { inputPrice: 2, outputPrice: 0, cacheReadsPrice: 1, cacheWritesPrice: 3 } },
+  })
+  await meter.addUsage(createMockModel('openai-compatible.chat', 'model'), {
+    totalUsage: {
+      inputTokens: 600,
+      inputTokenDetails: { noCacheTokens: 400, cacheReadTokens: 200, cacheWriteTokens: undefined },
+      outputTokens: 0,
+      outputTokenDetails: { textTokens: 0, reasoningTokens: 0 },
+      totalTokens: 600,
+      raw: { prompt_tokens: 600, completion_tokens: 0, prompt_tokens_details: { cached_tokens: 200, cache_write_tokens: 300 } },
+    },
+  })
+  expect(meter.usage.cost).toBeCloseTo(0.0013, 8)
+  expect(meter.usage.unpricedModel).toBeUndefined()
+})
+
 test('reset excludes a pending price lookup from the new usage totals', async () => {
   const pricing = new PricingService()
   const response = Promise.withResolvers<undefined>()

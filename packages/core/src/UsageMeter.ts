@@ -26,6 +26,7 @@ type ProviderMetadataEntry = {
 }
 
 type LanguageModelIdentity = Pick<LanguageModelV4, 'provider' | 'modelId'>
+type UsageOptions = { messageAlreadyCounted?: boolean; pricingProvider?: string }
 
 function isProviderUsage(usage: LanguageModelUsage | LanguageModelV4Usage): usage is LanguageModelV4Usage {
   return typeof usage.inputTokens === 'object'
@@ -46,6 +47,7 @@ function providerUsage(usage: LanguageModelUsage | LanguageModelV4Usage): Langua
       text: usage.outputTokenDetails?.textTokens,
       reasoning: usage.outputTokenDetails?.reasoningTokens,
     },
+    raw: usage.raw,
   }
 }
 
@@ -54,7 +56,32 @@ function openRouterCost(metadata?: Record<string, unknown>): number | undefined 
   if (!router || typeof router !== 'object' || !('usage' in router)) return
   const usage = router.usage
   if (!usage || typeof usage !== 'object' || !('cost' in usage)) return
-  if (typeof usage.cost === 'number' && Number.isFinite(usage.cost) && usage.cost >= 0) return usage.cost
+  return nonnegativeNumber(usage.cost)
+}
+
+function nonnegativeNumber(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return value
+}
+
+function withCompatibleCacheWrites(usage: LanguageModelV4Usage): LanguageModelV4Usage {
+  const input = usage.inputTokens
+  if (input.cacheWrite !== undefined || input.total === undefined) return usage
+  const details = usage.raw?.prompt_tokens_details
+  if (!details || typeof details !== 'object' || !('cache_write_tokens' in details)) return usage
+
+  const cacheWrite = nonnegativeNumber(details.cache_write_tokens)
+  const tokensBeforeWrites = input.total - (input.cacheRead ?? 0)
+  if (cacheWrite === undefined || cacheWrite > tokensBeforeWrites) return usage
+  return { ...usage, inputTokens: { ...input, cacheWrite, noCache: tokensBeforeWrites - cacheWrite } }
+}
+
+function hasBillableTokenCounts(usage: LanguageModelV4Usage, compatibleGateway: boolean, rates: ModelInfo): boolean {
+  // The compatible chat adapter can fill omitted counts with zero in a usage object.
+  const raw = compatibleGateway ? usage.raw : undefined
+  const input = raw ? raw.prompt_tokens : (usage.inputTokens.total ?? usage.inputTokens.noCache)
+  const output = raw ? raw.completion_tokens : (usage.outputTokens.total ?? usage.outputTokens.text ?? usage.outputTokens.reasoning)
+  const billsInput = rates.inputPrice > 0 || rates.cacheReadsPrice > 0 || rates.cacheWritesPrice > 0
+  return (!billsInput || nonnegativeNumber(input) !== undefined) && (rates.outputPrice === 0 || nonnegativeNumber(output) !== undefined)
 }
 
 /**
@@ -70,15 +97,22 @@ export class UsageMeter {
   readonly #maxMessages: number
   readonly #maxCost: number
   readonly #pricingService?: PricingService
+  readonly #inferModelPrice?: (model: string, provider: string) => ModelInfo | undefined
 
   constructor(
     modelInfos: Record<string, Record<string, Partial<ModelInfo>>> = {},
-    opts: { maxMessages?: number; maxCost?: number; pricingService?: PricingService } = {},
+    opts: {
+      maxMessages?: number
+      maxCost?: number
+      pricingService?: PricingService
+      inferModelPrice?: (model: string, provider: string) => ModelInfo | undefined
+    } = {},
   ) {
     this.#modelInfos = indexPrices(modelInfos)
     this.#maxMessages = opts.maxMessages ?? 1000
     this.#maxCost = opts.maxCost ?? 100
     this.#pricingService = opts.pricingService
+    this.#inferModelPrice = opts.inferModelPrice
   }
 
   #calculateUsage(usage: LanguageModelV4Usage, provider: string, metadata: Record<string, unknown> | undefined, modelInfo?: ModelInfo) {
@@ -111,13 +145,19 @@ export class UsageMeter {
     resp:
       | { usage: LanguageModelV4Usage; providerMetadata?: Record<string, unknown> }
       | { totalUsage: LanguageModelUsage | LanguageModelV4Usage; providerMetadata?: Record<string, unknown> },
-    options: { modelInfo?: ModelInfo; messageAlreadyCounted?: boolean } = {},
+    options: UsageOptions & { modelInfo?: ModelInfo } = {},
   ): Promise<void> {
     const provider = normalizePricingProvider(llm.provider.split('.')[0])
-    const rates = this.#modelInfos(provider, llm.modelId)
+    const pricingProvider = options.pricingProvider ?? provider
+    const rates = this.#modelInfos(pricingProvider, llm.modelId)
     const totals = this.#totals
-    const reportedCost = openRouterCost(resp.providerMetadata)
+    const compatibleGateway = pricingProvider === 'openai-compatible'
+    const normalizedUsage = providerUsage('totalUsage' in resp ? resp.totalUsage : resp.usage)
+    const usage = compatibleGateway ? withCompatibleCacheWrites(normalizedUsage) : normalizedUsage
+    const reportedCost = openRouterCost(resp.providerMetadata) ?? (compatibleGateway ? nonnegativeNumber(usage.raw?.cost) : undefined)
     let modelInfo = options.modelInfo ?? completePrice(rates)
+    const inferredRates = reportedCost === undefined && !modelInfo ? this.#inferModelPrice?.(llm.modelId, pricingProvider) : undefined
+    if (inferredRates) modelInfo = completePrice({ ...inferredRates, ...rates })
 
     // Lazy fetch from PricingService if not found (async but non-blocking)
     const updatePromise = (async () => {
@@ -141,14 +181,14 @@ export class UsageMeter {
       const metadata =
         rawMetadata && typeof rawMetadata === 'object' && !Array.isArray(rawMetadata) ? (rawMetadata as Record<string, unknown>) : undefined
 
-      const usage = providerUsage('totalUsage' in resp ? resp.totalUsage : resp.usage)
       const result = this.#calculateUsage(usage, providerKey ?? provider, metadata, modelInfo)
       this.#totals.input += result.input
       this.#totals.output += result.output
       this.#totals.cachedRead += result.cachedRead
-      const cost = reportedCost ?? result.cost
+      const cost = reportedCost ?? nonnegativeNumber(result.cost)
       if (cost !== undefined) this.#totals.cost += cost
-      else this.#totals.unpricedModel ??= `${provider}/${llm.modelId}`
+      const missingCounts = reportedCost === undefined && modelInfo && !hasBillableTokenCounts(usage, compatibleGateway, modelInfo)
+      if (cost === undefined || missingCounts) this.#totals.unpricedModel ??= `${pricingProvider}/${llm.modelId}`
       if (options.messageAlreadyCounted !== true) {
         this.#totals.messageCount += 1
       }
@@ -239,7 +279,7 @@ export class UsageMeter {
   }
 
   unknownPriceMessage(model: string): string {
-    return `Cost is unknown for ${model}. Configure its token rates under prices before continuing with a budget.`
+    return `Cost is unknown for ${model}. Check that the endpoint reports streaming usage and configure any missing token rates under prices.`
   }
 
   /** Getter for the aggregated totals (immutable copy). */
@@ -320,7 +360,7 @@ export class UsageMeter {
     return `Usage - messages: ${u.messageCount}, input: ${u.input}, cached: ${u.cachedRead}, output: ${u.output}, cost: ${cost}`
   }
 
-  onFinishHandler(llm: LanguageModelIdentity, options: { messageAlreadyCounted?: boolean } = {}) {
+  onFinishHandler(llm: LanguageModelIdentity, options: UsageOptions = {}) {
     return (evt: { totalUsage: LanguageModelUsage | LanguageModelV4Usage; providerMetadata?: Record<string, unknown> }) =>
       this.addUsage(llm, evt, options)
   }
