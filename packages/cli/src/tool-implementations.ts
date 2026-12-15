@@ -61,6 +61,7 @@ import { createSkillContext } from './skillIntegration'
 
 export type AgentContextParameters = {
   providerOptions?: SharedV4ProviderOptions
+  pricingProvider?: string
   scripts?: Record<string, ScriptConfig>
   retryCount?: number
   requestTimeoutSeconds?: number
@@ -318,7 +319,10 @@ async function generateText(input: GenerateTextInput, context: ToolCallContext) 
       streamError = error instanceof Error ? error : new Error(String(error))
     }
 
-    const usageMeterOnFinishHandler = usageMeter.onFinishHandler(model, { messageAlreadyCounted: true })
+    const usageMeterOnFinishHandler = usageMeter.onFinishHandler(model, {
+      messageAlreadyCounted: true,
+      pricingProvider: context.parameters.pricingProvider,
+    })
 
     try {
       const stream = streamText({

@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from 'bun:test'
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -8,6 +8,137 @@ import * as api from '../api'
 import { reviewCommand } from './review'
 
 const cli = fileURLToPath(new URL('../index.ts', import.meta.url))
+
+test('review enforces the budget using gateway charges, configured rates, or OpenAI list prices', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'review-budget-'))
+  let model = 'gpt-5.6-sol'
+  let reportedCost: number | undefined
+  let reportTokenUsage = true
+  const review = { overview: 'No actionable findings.', specificReviews: [] }
+  let requests = 0
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch() {
+      requests += 1
+      const chunk = {
+        id: 'fixture',
+        model,
+        choices: [{ index: 0, delta: { content: requests === 1 ? 'Review complete.' : JSON.stringify(review) }, finish_reason: null }],
+      }
+      const end = {
+        ...chunk,
+        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+        usage: reportTokenUsage ? { prompt_tokens: 1000, completion_tokens: 100, total_tokens: 1100, cost: reportedCost } : undefined,
+      }
+      return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: ${JSON.stringify(end)}\n\ndata: [DONE]\n\n`, {
+        headers: { 'content-type': 'text/event-stream' },
+      })
+    },
+  })
+
+  const run = async (budget: string, provider = 'openai-compatible') => {
+    requests = 0
+    const child = Bun.spawn([process.execPath, cli, 'review', '--json', '--range', 'HEAD', '--budget', budget], {
+      cwd: dir,
+      env: {
+        PATH: process.env.PATH,
+        HOME: dir,
+        POLKA_API_PROVIDER: provider,
+        POLKA_MODEL: model,
+        POLKA_BASE_URL: server.url.href,
+        POLKA_API_KEY: 'test',
+      },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()])
+    return { code, stdout, stderr }
+  }
+
+  try {
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: dir })
+    git('init', '-q')
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-qm', 'initial')
+    await writeFile(join(dir, 'counter.ts'), 'export const counter = 1\n')
+    git('add', 'counter.ts')
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'Add counter')
+
+    const withinBudget = await run('0.02')
+    expect(withinBudget.code, withinBudget.stderr).toBe(0)
+    expect(JSON.parse(withinBudget.stdout)).toEqual(review)
+    expect(withinBudget.stderr).toContain('cost: $0.0160')
+    expect(requests).toBe(2)
+
+    model = 'openai/gpt-6.2-sol'
+    const viaOpenRouter = await run('0.02', 'openrouter')
+    expect(viaOpenRouter.code, viaOpenRouter.stderr).toBe(0)
+    expect(JSON.parse(viaOpenRouter.stdout)).toEqual(review)
+    expect(viaOpenRouter.stderr).toContain('cost: $0.0060')
+    expect(requests).toBe(2)
+
+    model = 'gpt-5.6-sol'
+    const overBudget = await run('0.006')
+    expect(overBudget.code).toBe(1)
+    expect(overBudget.stdout).toBe('')
+    expect(overBudget.stderr).toContain('quota exceeded')
+    expect(requests).toBe(1)
+
+    await writeFile(
+      join(dir, '.polkacodes.yml'),
+      `providers:
+  openai-compatible:
+    name: gateway.example
+prices:
+  openai-compatible:
+    ${model}:
+      inputPrice: 2
+      outputPrice: 10
+  gateway.example:
+    ${model}:
+      inputPrice: 1
+`,
+    )
+    reportedCost = -1
+    const withOverride = await run('0.006')
+    expect(withOverride.code, withOverride.stderr).toBe(0)
+    expect(JSON.parse(withOverride.stdout)).toEqual(review)
+    expect(withOverride.stderr).toContain('cost: $0.0040')
+    expect(requests).toBe(2)
+
+    reportedCost = 0.01
+    const billedOverBudget = await run('0.006')
+    expect(billedOverBudget.code).toBe(1)
+    expect(billedOverBudget.stderr).toContain('quota exceeded')
+    expect(billedOverBudget.stderr).toContain('cost: $0.0100')
+    expect(requests).toBe(1)
+
+    model = 'gateway-only-model'
+    reportedCost = 0
+    const freeModel = await run('0.006')
+    expect(freeModel.code, freeModel.stderr).toBe(0)
+    expect(JSON.parse(freeModel.stdout)).toEqual(review)
+    expect(freeModel.stderr).toContain('cost: $0.0000')
+    expect(requests).toBe(2)
+
+    model = 'gpt-5.6-sol'
+    reportedCost = undefined
+    reportTokenUsage = false
+    const missingUsage = await run('0.02')
+    expect(missingUsage.code).toBe(1)
+    expect(missingUsage.stderr).toContain('Check that the endpoint reports streaming usage')
+    expect(requests).toBe(1)
+
+    model = 'openai/gpt-6.2-sol'
+    const missingRouterUsage = await run('0.02', 'openrouter')
+    expect(missingRouterUsage.code).toBe(1)
+    expect(missingRouterUsage.stderr).toContain('Cost is unknown')
+    expect(requests).toBe(1)
+  } finally {
+    server.stop(true)
+    await rm(dir, { recursive: true, force: true })
+  }
+}, 30000)
 
 test('review CLI distinguishes empty and invalid ranges and rejects malformed counts', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'review-cli-'))

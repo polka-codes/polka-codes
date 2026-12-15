@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'bun:test'
 import { DEFAULT_MODELS } from './ApiProviderConfig'
 import { AiProvider } from './getModel'
-import prices, { type ModelInfo } from './prices'
+import prices, { inferModelPrice, type ModelInfo } from './prices'
 
 const priceFields = ({ inputPrice, outputPrice, cacheWritesPrice, cacheReadsPrice }: ModelInfo) => ({
   inputPrice,
@@ -20,7 +20,7 @@ describe('prices', () => {
         expect(modelChoices).toContain(DEFAULT_MODELS[provider])
       }
     }
-    expect(DEFAULT_MODELS[AiProvider.DeepSeek]).toBe('deepseek-v4-flash')
+    expect(DEFAULT_MODELS[AiProvider.DeepSeek]).toBe('deepseek-flash')
   })
 
   it('only exposes complete, non-negative finite pricing records', () => {
@@ -37,10 +37,8 @@ describe('prices', () => {
   it('keeps aliases priced identically to the models they resolve to', () => {
     expect(prices[AiProvider.OpenAI]['gpt-5.6']).toEqual(prices[AiProvider.OpenAI]['gpt-5.6-sol'])
     expect(prices[AiProvider.Anthropic]['claude-haiku-4-5']).toEqual(prices[AiProvider.Anthropic]['claude-haiku-4-5-20251001'])
-    expect(priceFields(prices[AiProvider.DeepSeek]['deepseek-chat'])).toEqual(priceFields(prices[AiProvider.DeepSeek]['deepseek-v4-flash']))
-    expect(priceFields(prices[AiProvider.DeepSeek]['deepseek-reasoner'])).toEqual(
-      priceFields(prices[AiProvider.DeepSeek]['deepseek-v4-flash']),
-    )
+    expect(prices[AiProvider.DeepSeek]['deepseek-v4-flash']).toBe(prices[AiProvider.DeepSeek]['deepseek-flash'])
+    expect(prices[AiProvider.DeepSeek]['deepseek-v4-flash-vision-exp']).toBe(prices[AiProvider.DeepSeek]['deepseek-flash'])
   })
 
   it('shares the Gemini catalog between Google providers', () => {
@@ -49,5 +47,15 @@ describe('prices', () => {
 
   it('leaves OpenRouter pricing to provider-reported usage', () => {
     expect(prices[AiProvider.OpenRouter]).toEqual({})
+  })
+
+  it('infers reference pricing from exact model IDs and publisher-qualified IDs', () => {
+    const sol = inferModelPrice('gpt-6.2-sol')
+    expect(sol && priceFields(sol)).toEqual({ inputPrice: 2, outputPrice: 10, cacheWritesPrice: 2.5, cacheReadsPrice: 0.1 })
+    expect(inferModelPrice('openai/gpt-6.2-sol')).toBe(sol)
+    expect(inferModelPrice('gemini-4-neon')).toBe(prices[AiProvider.Google]['gemini-4-neon'])
+    expect(inferModelPrice('claude-sonnet-5-5')).toBe(prices[AiProvider.Anthropic]['claude-sonnet-5-5'])
+    expect(inferModelPrice('gpt-6.2-sol-custom')).toBeUndefined()
+    expect(inferModelPrice('other/gpt-6.2-sol')).toBeUndefined()
   })
 })

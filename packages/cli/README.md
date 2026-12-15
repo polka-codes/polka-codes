@@ -261,7 +261,7 @@ POLKA_API_KEY=your_api_key_here
 
 # Optional - override defaults
 POLKA_API_PROVIDER=deepseek  # or anthropic, openrouter, openai, openai-compatible
-POLKA_MODEL=deepseek-chat  # or claude-3-7-sonnet-20250219
+POLKA_MODEL=deepseek-flash  # or claude-sonnet-5-5
 POLKA_BASE_URL=https://api.example.com/v1  # override the selected provider's base URL
 ```
 
@@ -272,7 +272,7 @@ Create `.polkacodes.yml` in your project root:
 ```yaml
 # AI provider settings
 defaultProvider: deepseek # default provider
-defaultModel: deepseek-chat # default model
+defaultModel: deepseek-flash # default model
 
 # Custom commands available to AI
 commands:

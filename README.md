@@ -422,6 +422,8 @@ The following environment variables can be used to configure Polka Codes. Note t
 
 When a provider omits the cost and token rates are unavailable, the CLI reports the known subtotal and marks the total as unknown. With a budget enabled, the next model request stops. To run with a budget, add the provider and model shown in the error under `prices` in `.polkacodes.yml`. Set `inputPrice` and `outputPrice` in USD per million tokens. Use explicit zeros for a free model.
 
+When a provider supplies a request cost, the CLI uses it. Otherwise, it uses configured rates or infers list prices from a known model ID such as `gpt-6.2-sol` or `openai/gpt-6.2-sol`. When you set both input and output rates, omitted cache rates default to zero. For OpenAI-compatible gateways, set shared rates under `prices.openai-compatible` or more specific rates under the configured gateway name. List-price estimates use standard text rates and can differ from provider billing for long contexts, processing tiers, or discounts.
+
 ## License
 
 This project is licensed under the [AGPL-3.0 License](LICENSE).
