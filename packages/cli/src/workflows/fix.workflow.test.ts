@@ -24,7 +24,7 @@ describe('fixWorkflow', () => {
     mock.restore()
   })
 
-  test('should succeed when command passes on first attempt', async () => {
+  test('runs an explicit command without configured checks or formatting', async () => {
     const { context, tools } = createWorkflowTestContext()
     const events: WorkflowProgressEvent[] = []
     mockSuccessfulCommand(tools, 'All tests passed')
@@ -33,6 +33,7 @@ describe('fixWorkflow', () => {
       {
         ...defaultInput,
         command: 'bun test',
+        config: { scripts: { format: 'bun format', check: 'bun typecheck' } },
         onWorkflowProgress: (event) => {
           events.push(event)
         },
@@ -40,6 +41,7 @@ describe('fixWorkflow', () => {
       context,
     )
 
+    expect(tools.executeCommand).toHaveBeenCalledTimes(1)
     expect(tools.executeCommand).toHaveBeenCalledWith({ command: 'bun test', shell: true, pipe: true })
     expect(events).toEqual([
       { kind: 'fix-started', command: 'bun test' },
@@ -71,10 +73,10 @@ describe('fixWorkflow', () => {
     const { context, tools } = createWorkflowTestContext()
     const config = {
       scripts: {
-        check: 'bun typecheck',
+        check: { command: 'bun typecheck', description: 'Check types' },
         test: 'bun test',
       },
-    } as any
+    }
 
     tools.input.mockResolvedValue('bun typecheck && bun test')
     mockSuccessfulCommand(tools, 'Success')
@@ -92,21 +94,22 @@ describe('fixWorkflow', () => {
     })
   })
 
-  test('should use default command when not interactive', async () => {
-    const { context, tools } = createWorkflowTestContext()
+  test('runs format before the configured check and skips unsupported workflow scripts', async () => {
+    const { context, tools, logger } = createWorkflowTestContext()
     const events: WorkflowProgressEvent[] = []
     const config = {
       scripts: {
         check: 'bun typecheck',
+        test: { workflow: 'test.yml' },
+        format: { script: 'scripts/format.ts' },
       },
-    } as any
+    }
 
     mockSuccessfulCommand(tools, '')
 
     await fixWorkflow(
       {
         ...defaultInput,
-        interactive: false,
         config,
         onWorkflowProgress: (event) => {
           events.push(event)
@@ -115,7 +118,11 @@ describe('fixWorkflow', () => {
       context,
     )
 
-    expect(tools.executeCommand).toHaveBeenCalledWith({ command: 'bun typecheck', shell: true, pipe: true })
+    expect(logger.warn).toHaveBeenCalledWith('Workflow scripts are not yet supported in fix workflow')
+    expect(tools.executeCommand.mock.calls.map(([args]) => args.command)).toEqual([
+      `"${process.argv[0]}" "${process.argv[1]}" run format`,
+      'bun typecheck',
+    ])
     expect(events).toEqual([
       { kind: 'fix-started', command: 'bun typecheck' },
       { kind: 'fix-succeeded', command: 'bun typecheck' },
@@ -124,10 +131,9 @@ describe('fixWorkflow', () => {
 
   test('should throw error when no command provided and user provides empty input', async () => {
     const { context, tools } = createWorkflowTestContext()
-    const config = {} as any
     tools.input.mockResolvedValue('')
 
-    const promise = fixWorkflow({ ...defaultInput, interactive: true, config }, context)
+    const promise = fixWorkflow({ ...defaultInput, interactive: true }, context)
 
     await expect(promise).rejects.toThrow('No command provided. Aborting.')
   })

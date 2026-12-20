@@ -68,73 +68,25 @@ export const fixWorkflow: WorkflowFn<
   CliToolRegistry
 > = async (input, context) => {
   const { tools, logger, step } = context
-  const { command: inputCommand, task, prompt, interactive = true, additionalTools, stateless = false } = input
-  let command = inputCommand
+  const { task, prompt, interactive = true, additionalTools, stateless = false } = input
+  let { command } = input
   const summaries: string[] = []
   let formatCommand: string | undefined
   let lastExitCode = -1
   let lastOutputExcerpt: string | undefined
   const emitProgress = createWorkflowProgressEmitter(input.onWorkflowProgress, logger)
 
-  // Helper function to build script invocation command
-  const buildScriptCommand = (scriptName: string): string => {
-    const runtime = process.argv[0]
-    const script = process.argv[1]
-    return `"${runtime}" "${script}" run ${scriptName}`
-  }
-
   if (!command) {
-    const config = input.config
-    const check = config?.scripts?.check
-    const test = config?.scripts?.test
-    const format = config?.scripts?.format
-
-    let checkCommand: string | undefined
-    if (typeof check === 'string') {
-      checkCommand = check
-    } else if (check && 'command' in check) {
-      checkCommand = check.command
-    } else if (check && 'script' in check) {
-      // For TypeScript scripts, invoke via CLI
-      checkCommand = buildScriptCommand('check')
-    } else if (check && 'workflow' in check) {
-      // Workflows not yet supported for fix workflow
+    const scriptCommand = (name: 'check' | 'test' | 'format'): string | undefined => {
+      const script = input.config?.scripts?.[name]
+      if (script === undefined || typeof script === 'string') return script
+      if ('command' in script) return script.command
+      if ('script' in script) return `"${process.argv[0]}" "${process.argv[1]}" run ${name}`
       logger.warn('Workflow scripts are not yet supported in fix workflow')
     }
 
-    let testCommand: string | undefined
-    if (typeof test === 'string') {
-      testCommand = test
-    } else if (test && 'command' in test) {
-      testCommand = test.command
-    } else if (test && 'script' in test) {
-      // For TypeScript scripts, invoke via CLI
-      testCommand = buildScriptCommand('test')
-    } else if (test && 'workflow' in test) {
-      // Workflows not yet supported for fix workflow
-      logger.warn('Workflow scripts are not yet supported in fix workflow')
-    }
-
-    if (typeof format === 'string') {
-      formatCommand = format
-    } else if (format && 'command' in format) {
-      formatCommand = format.command
-    } else if (format && 'script' in format) {
-      // For TypeScript scripts, invoke via CLI
-      formatCommand = buildScriptCommand('format')
-    } else if (format && 'workflow' in format) {
-      // Workflows not yet supported for fix workflow
-      logger.warn('Workflow scripts are not yet supported in fix workflow')
-    }
-
-    let defaultCommand: string | undefined
-    if (checkCommand && testCommand) {
-      defaultCommand = `${checkCommand} && ${testCommand}`
-    } else if (checkCommand) {
-      defaultCommand = checkCommand
-    } else if (testCommand) {
-      defaultCommand = testCommand
-    }
+    const defaultCommand = [scriptCommand('check'), scriptCommand('test')].filter(Boolean).join(' && ') || undefined
+    formatCommand = scriptCommand('format')
 
     if (interactive) {
       command = await tools.input({
