@@ -65,7 +65,8 @@ export function addSharedOptions(command: Command) {
 }
 
 export function readCliScripts({ baseDir, config }: Pick<CliOptions, 'baseDir' | 'config'>) {
-  return readMergedConfig(config, resolve(baseDir ?? '.'))?.scripts
+  const scripts = readMergedConfig(config, resolve(baseDir ?? '.'))?.scripts
+  return new Map(Object.entries(scripts ?? {}))
 }
 
 export async function parseOptions(

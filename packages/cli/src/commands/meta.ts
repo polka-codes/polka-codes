@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process'
 import type { Command } from 'commander'
 import { readCliScripts } from '../options'
 import { runWorkflow } from '../runWorkflow'
-import { executeScript, ScriptExecutionFailedError } from '../script/executor'
+import { executeScript } from '../script/executor'
 import { getBaseWorkflowOptions } from '../utils/command'
 import { getUserInput } from '../utils/userInput'
 import { metaWorkflow } from '../workflows/meta.workflow'
@@ -31,18 +31,12 @@ export async function runMeta(task: string | undefined, command: Command) {
     }
 
     const scripts = readCliScripts(workflowOpts)
-    const script = scripts && Object.hasOwn(scripts, input) ? scripts[input] : undefined
+    const script = scripts.get(input)
     if (script === undefined) {
-      const names = [...builtInCommands, ...Object.keys(scripts ?? {})]
+      const names = [...builtInCommands, ...scripts.keys()]
       command.error(`Unknown command '${input}'. Available commands: ${names.join(', ')}`)
     }
-    try {
-      await executeScript(script, input, workflowOpts)
-    } catch (error) {
-      if (!(error instanceof ScriptExecutionFailedError)) throw error
-      command.error(error.message)
-    }
-    return
+    return executeScript(command, workflowOpts, input, script)
   }
 
   const result = await runWorkflow(

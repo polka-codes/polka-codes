@@ -13,7 +13,7 @@ beforeAll(async () => {
   await writeFile(
     join(project, 'scripts.yml'),
     `scripts:
-  simple: echo hello
+  simple: bun echo.ts
   failure: {command: exit 7, description: Failed check}
   inspect: {workflow: inspect.yml, description: Inspect files}
   record:
@@ -34,6 +34,7 @@ beforeAll(async () => {
        await writeFile('result.json', JSON.stringify({ args, projectRoot }))
      }`,
   )
+  await writeFile(join(project, 'echo.ts'), 'console.log(JSON.stringify(process.argv.slice(2)))')
   await writeFile(join(project, 'broken.ts'), 'export function main() { throw new Error("Fixture error") }')
 })
 
@@ -99,15 +100,17 @@ test('rejects invalid script settings before running the module', async () => {
 
 test('runs scripts in the configured project with the original arguments and logger', async () => {
   const args = ['--label', 'two words', "editor's", '--quoted="value"', '🚀']
-  const result = run('run', 'record', '--', ...args)
+  const result = run('run', 'record', '--args', 'first', 'next', '--', ...args)
   expect(result.code, result.stderr).toBe(0)
   expect(result.stderr).toContain('Script permissions are currently advisory only')
   expect(result.stderr).toContain('Recording arguments')
   const readResult = async () => JSON.parse(await readFile(join(project, 'result.json'), 'utf8'))
-  expect(await readResult()).toEqual({ args, projectRoot: project })
+  expect(await readResult()).toEqual({ args: ['first', 'next', ...args], projectRoot: project })
   expect(run('record').code).toBe(0)
   expect(await readResult()).toEqual({ args: [], projectRoot: project })
-  expect(run('run', 'simple', '--', 'two words').stdout.trim()).toBe('hello two words')
+  const shell = run('run', 'simple', '--', 'two words', "editor's")
+  expect(shell.code, shell.stderr).toBe(0)
+  expect(JSON.parse(shell.stdout)).toEqual(['two words', "editor's"])
 })
 
 test('explicit and shorthand script commands report shell and module failures', () => {
