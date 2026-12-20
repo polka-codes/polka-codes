@@ -32,7 +32,7 @@
     "@polka-codes/core": "^0.13.10",
     "ai": "^7.1.15",
     "chalk": "^6.0.1",
-    "ignore": "^7.0.14",
+    "ignore": "^7.0.18",
     "lodash-es": "^4.18.1",
     "mime-types": "^3.0.2",
     "sql.js": "^1.17.0",
