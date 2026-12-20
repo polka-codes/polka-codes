@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, test } from 'bun:test'
 import type { ExitReason } from '@polka-codes/core'
 import { createScriptingApi, type ScriptingApi, type ScriptingApiDependencies } from './api'
-import type { WorkflowProgressCallback, WorkflowProgressEvent } from './workflow-events'
+import type { WorkflowProgressEvent } from './workflow-events'
 
 const structuredFailure: { success: false; reason: string; summaries: string[]; errorType: 'provider' } = {
   success: false,
@@ -12,16 +12,9 @@ const structuredFailure: { success: false; reason: string; summaries: string[]; 
 
 type WorkflowRunner = NonNullable<ScriptingApiDependencies['runWorkflow']>
 
-type ObservedWorkflowOptions = {
-  commandName?: string
-  errorResult?: 'structured' | 'exitReason'
-  interactive?: boolean
-  onEvent?: WorkflowProgressCallback
-}
-
 type WorkflowRunnerCall = {
   workflowInput: unknown
-  options: ObservedWorkflowOptions
+  options: Parameters<WorkflowRunner>[2]
 }
 
 type WorkflowRunnerImplementation = (...args: Parameters<WorkflowRunner>) => Promise<unknown>
@@ -32,7 +25,7 @@ function createRecordingWorkflowRunner() {
 
   const runWorkflow = (async (...args: Parameters<WorkflowRunner>) => {
     const [, workflowInput, options] = args
-    calls.push({ workflowInput, options: options as ObservedWorkflowOptions })
+    calls.push({ workflowInput, options })
 
     return implementation(...args)
   }) as WorkflowRunner
@@ -57,6 +50,17 @@ describe('scripting API', () => {
   beforeEach(() => {
     workflowRunner = createRecordingWorkflowRunner()
     api = createScriptingApi({ runWorkflow: workflowRunner.runWorkflow })
+  })
+
+  test('keeps execution options separate from plan input and defaults to interactive mode', async () => {
+    const onUsage = () => {}
+    await api.plan({ planFile: 'plan.md', task: 'Update the plan', baseDir: '/project', onUsage })
+
+    const { workflowInput, options } = workflowRunner.calls[0]
+    expect(workflowInput).toMatchObject({ filePath: 'plan.md', task: 'Update the plan' })
+    expect(options.context).toEqual({ baseDir: '/project' })
+    expect(options.interactive).toBe(true)
+    expect(options.onUsageMeterCreated).toBe(onUsage)
   })
 
   test('returns structured workflow failures and forwards stateless mode', async () => {
@@ -104,7 +108,7 @@ describe('scripting API', () => {
   test('returns direct non-interactive execution details collected from progress events', async () => {
     const forwardedEvents: WorkflowProgressEvent[] = []
     workflowRunner.respondWith(async (...args) => {
-      const options = args[2] as { onEvent?: WorkflowProgressCallback }
+      const options = args[2]
       await options.onEvent?.({ kind: 'write-attempted', path: 'tests/generated.rs' })
       await options.onEvent?.({ kind: 'write-finished', path: 'tests/generated.rs' })
       await options.onEvent?.({ kind: 'write-attempted', path: 'tests/blocked.rs' })
