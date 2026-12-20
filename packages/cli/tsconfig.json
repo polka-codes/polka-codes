@@ -7,6 +7,6 @@
     "emitDeclarationOnly": true
   },
   "include": ["src"],
-  "exclude": ["src/**/*.test.ts", "src/**/__tests__/**", "src/test/**", "src/agent/test-fixtures.ts", "src/workflows/testing/**"],
+  "exclude": ["src/**/*.test.ts", "src/**/__tests__/**", "src/test/**", "src/agent/test-fixtures.ts"],
   "references": [{ "path": "../core" }, { "path": "../cli-shared" }]
 }

@@ -1,97 +1,8 @@
 import { describe, expect, test } from 'bun:test'
-import type { LoadedConfig } from '@polka-codes/cli-shared'
-import { type AgentToolRegistry, createContext, type JsonResponseMessage, type StepFn, type WorkflowTools } from '@polka-codes/core'
-import { createAgentModelRound, formatModelRequest } from '../test/workflow-fixtures'
-import type { CliToolRegistry } from '../workflow-tools'
+import { createWorkflowTestContext, formatModelRequest, jsonModelRound } from '../test/workflow-fixtures'
 import { codeWorkflow } from './code.workflow'
 
-function jsonResponse(object: unknown): JsonResponseMessage {
-  return {
-    role: 'assistant',
-    content: `\`\`\`json
-${JSON.stringify(object)}
-\`\`\``,
-  }
-}
-
-function textParts(input: unknown): string[] {
-  if (!input || typeof input !== 'object' || !('messages' in input)) {
-    return []
-  }
-  const messages = (input as { messages: { content: unknown }[] }).messages
-  return messages.flatMap((message) => {
-    if (typeof message.content === 'string') {
-      return [message.content]
-    }
-    if (Array.isArray(message.content)) {
-      return message.content.flatMap((part) => {
-        if (part && typeof part === 'object' && 'type' in part && part.type === 'text' && 'text' in part) {
-          return [String(part.text)]
-        }
-        return []
-      })
-    }
-    return []
-  })
-}
-
-function createHarness(responses: JsonResponseMessage[]) {
-  const remainingResponses = [...responses]
-  const generateTextInputs: unknown[] = []
-  const executeCommandInputs: unknown[] = []
-  const toolCalls: string[] = []
-  const infoMessages: string[] = []
-
-  const tools = new Proxy({} as WorkflowTools<CliToolRegistry>, {
-    get(_target, prop) {
-      return async (input: unknown) => {
-        const toolName = String(prop)
-        toolCalls.push(toolName)
-
-        switch (toolName) {
-          case 'taskEvent':
-            return undefined
-          case 'getMemoryContext':
-            return ''
-          case 'generateText': {
-            generateTextInputs.push(input)
-            const response = remainingResponses.shift()
-            if (!response) {
-              throw new Error('No generateText response queued')
-            }
-            return createAgentModelRound([response])
-          }
-          case 'updateMemory':
-            return undefined
-          case 'readFile':
-            return 'file content'
-          case 'executeCommand':
-            executeCommandInputs.push(input)
-            return { exitCode: 0, stdout: '', stderr: '' }
-          default:
-            throw new Error(`Unexpected tool call: ${toolName}`)
-        }
-      }
-    },
-  })
-
-  const logger = {
-    debug: () => {},
-    info: (...args: unknown[]) => {
-      infoMessages.push(args.map(String).join(' '))
-    },
-    warn: () => {},
-    error: () => {},
-  }
-
-  return {
-    context: createContext<CliToolRegistry>(tools, undefined, logger),
-    generateTextInputs,
-    executeCommandInputs,
-    infoMessages,
-    toolCalls,
-  }
-}
+const direct = { mode: 'direct', interactive: false, additionalTools: {} } as const
 
 describe('codeWorkflow', () => {
   test.each([
@@ -99,84 +10,80 @@ describe('codeWorkflow', () => {
     { output: { plan: '' }, reason: 'Planning produced no implementation plan.' },
     { output: { plan: '   ' }, reason: 'Planning produced no implementation plan.' },
   ])('stops before implementation when planning returns $output', async ({ output, reason }) => {
-    const harness = createHarness([jsonResponse(output)])
+    const { context, tools, logger } = createWorkflowTestContext()
+    tools.generateText.mockResolvedValueOnce(jsonModelRound(output))
 
-    const result = await codeWorkflow(
-      { task: 'Implement an unspecified change.', interactive: false, additionalTools: {} },
-      harness.context,
-    )
+    const result = await codeWorkflow({ task: 'Implement an unspecified change.', interactive: false, additionalTools: {} }, context)
 
     expect(result).toEqual({ success: false, reason, summaries: [] })
-    expect(harness.generateTextInputs).toHaveLength(1)
-    expect(harness.executeCommandInputs).toHaveLength(0)
-    expect(harness.toolCalls).not.toContain('readFile')
-    expect(harness.infoMessages.join('\n')).not.toContain('Phase 2:')
+    expect(tools.generateText).toHaveBeenCalledTimes(1)
+    expect(tools.executeCommand).not.toHaveBeenCalled()
+    expect(tools.readFile).not.toHaveBeenCalled()
+    expect(logger.info).not.toHaveBeenCalledWith(expect.stringContaining('Phase 2:'))
   })
 
   test('direct mode calls the implementation agent without planning', async () => {
     const task = 'Replace the generated test scaffold.'
-    const harness = createHarness([jsonResponse({ summary: 'Replaced scaffold.', bailReason: null })])
+    const { context, tools, logger } = createWorkflowTestContext()
+    tools.generateText.mockResolvedValueOnce(jsonModelRound({ summary: 'Replaced scaffold.', bailReason: null }))
 
     const result = await codeWorkflow(
       {
+        ...direct,
         task,
-        mode: 'direct',
-        interactive: false,
         skipFix: true,
-        additionalTools: {},
       },
-      harness.context,
+      context,
     )
 
     expect(result).toEqual({ success: true, summaries: ['Replaced scaffold.'] })
-    expect(harness.generateTextInputs).toHaveLength(1)
-    expect(textParts(harness.generateTextInputs[0]).join('\n')).toContain(task)
-    expect(textParts(harness.generateTextInputs[0]).join('\n')).not.toContain('## Your Plan')
-    expect(harness.infoMessages.join('\n')).not.toContain('Phase 1: Creating implementation plan')
+    expect(tools.generateText).toHaveBeenCalledTimes(1)
+    const request = formatModelRequest(tools.generateText.mock.calls[0][0])
+    expect(request).toContain(task)
+    expect(request).not.toContain('## Your Plan')
+    expect(logger.info).not.toHaveBeenCalledWith(expect.stringContaining('Phase 1: Creating implementation plan'))
   })
 
   test('direct mode preserves additionalInstructions in the implementation system prompt', async () => {
-    const harness = createHarness([jsonResponse({ summary: 'Implemented direct task.', bailReason: null })])
+    const { context, tools } = createWorkflowTestContext()
+    tools.generateText.mockResolvedValueOnce(jsonModelRound({ summary: 'Implemented direct task.', bailReason: null }))
 
     await codeWorkflow(
       {
+        ...direct,
         task: 'Implement the constrained edit.',
-        mode: 'direct',
-        interactive: false,
         skipFix: true,
         additionalInstructions: 'First edit must replace the scaffold.',
         config: { loadRules: { 'AGENTS.md': false, 'CLAUDE.md': false } },
-        additionalTools: {},
       },
-      harness.context,
+      context,
     )
 
-    const firstInput = harness.generateTextInputs[0] as { messages: { role: string; content: string }[]; systemPrompt?: string }
+    const firstInput = tools.generateText.mock.calls[0][0]
     expect(firstInput.messages.some((message) => message.role === 'system')).toBe(false)
     expect(firstInput.systemPrompt).toContain('First edit must replace the scaffold.')
     expect(firstInput.systemPrompt).toContain('Implement the provided task directly')
     expect(firstInput.systemPrompt).not.toContain('approved in Phase 1')
-    expect(formatModelRequest(harness.generateTextInputs[0] as AgentToolRegistry['generateText']['input'])).toMatchSnapshot()
+    expect(formatModelRequest(firstInput)).toMatchSnapshot()
   })
 
   test('direct mode returns explicit needs_context failures', async () => {
-    const harness = createHarness([
-      jsonResponse({
+    const { context, tools } = createWorkflowTestContext()
+    tools.generateText.mockResolvedValueOnce(
+      jsonModelRound({
         summary: null,
         bailReason: 'Need the target file path before editing.',
         errorType: 'needs_context',
       }),
-    ])
+    )
 
     const result = await codeWorkflow(
       {
+        ...direct,
         task: 'Modify the selected generated test.',
-        mode: 'direct',
-        interactive: false,
         skipFix: true,
-        additionalTools: {},
       },
-      harness.context,
+      context,
     )
 
     expect(result).toEqual({
@@ -188,35 +95,34 @@ describe('codeWorkflow', () => {
   })
 
   test('stateless direct mode skips memory and broad default context', async () => {
-    const harness = createHarness([jsonResponse({ summary: 'Implemented stateless task.', bailReason: null })])
+    const { context, tools } = createWorkflowTestContext()
+    tools.generateText.mockResolvedValueOnce(jsonModelRound({ summary: 'Implemented stateless task.', bailReason: null }))
 
     const result = await codeWorkflow(
       {
+        ...direct,
         task: 'Implement only the requested file generation.',
-        mode: 'direct',
-        interactive: false,
         skipFix: true,
         stateless: true,
-        additionalTools: {},
       },
-      harness.context,
+      context,
     )
 
-    const firstInput = harness.generateTextInputs[0] as { messages: { role: string; content: unknown }[]; systemPrompt?: string }
+    const firstInput = tools.generateText.mock.calls[0][0]
 
     expect(result).toEqual({ success: true, summaries: ['Implemented stateless task.'] })
-    expect(harness.toolCalls).not.toContain('getMemoryContext')
-    expect(harness.toolCalls).not.toContain('updateMemory')
+    expect(tools.getMemoryContext).not.toHaveBeenCalled()
+    expect(tools.updateMemory).not.toHaveBeenCalled()
     expect(firstInput.systemPrompt).not.toContain('Memory Usage')
     expect(firstInput.systemPrompt).not.toContain('Project Instructions')
-    expect(textParts(firstInput).join('\n')).not.toContain('<file_list')
+    expect(formatModelRequest(firstInput)).not.toContain('<file_list')
   })
 
   test('stateless planned mode skips memory across planning and implementation', async () => {
-    const harness = createHarness([
-      jsonResponse({ plan: '1. Implement the requested change.', files: [] }),
-      jsonResponse({ summary: 'Implemented stateless planned task.', bailReason: null }),
-    ])
+    const { context, tools } = createWorkflowTestContext()
+    tools.generateText
+      .mockResolvedValueOnce(jsonModelRound({ plan: '1. Implement the requested change.', files: [] }))
+      .mockResolvedValueOnce(jsonModelRound({ summary: 'Implemented stateless planned task.', bailReason: null }))
 
     const result = await codeWorkflow(
       {
@@ -226,124 +132,75 @@ describe('codeWorkflow', () => {
         stateless: true,
         additionalTools: {},
       },
-      harness.context,
+      context,
     )
 
     expect(result).toEqual({ success: true, summaries: ['Implemented stateless planned task.'] })
-    expect(harness.generateTextInputs).toHaveLength(2)
-    expect(harness.toolCalls).not.toContain('getMemoryContext')
-    expect(harness.toolCalls).not.toContain('updateMemory')
+    expect(tools.generateText).toHaveBeenCalledTimes(2)
+    expect(tools.getMemoryContext).not.toHaveBeenCalled()
+    expect(tools.updateMemory).not.toHaveBeenCalled()
   })
 
   test('skipFix prevents the post-implementation fix phase', async () => {
-    const harness = createHarness([jsonResponse({ summary: 'Implemented without fix.', bailReason: null })])
+    const { context, tools, logger } = createWorkflowTestContext()
+    tools.generateText.mockResolvedValueOnce(jsonModelRound({ summary: 'Implemented without fix.', bailReason: null }))
 
     await codeWorkflow(
       {
+        ...direct,
         task: 'Implement without running checks.',
-        mode: 'direct',
-        interactive: false,
         skipFix: true,
         fixCommand: 'cargo check --tests -p pallet-example',
-        additionalTools: {},
       },
-      harness.context,
+      context,
     )
 
-    expect(harness.infoMessages.join('\n')).not.toContain('Checking for errors')
-    expect(harness.toolCalls).not.toContain('executeCommand')
+    expect(logger.info).not.toHaveBeenCalledWith(expect.stringContaining('Checking for errors'))
+    expect(tools.executeCommand).not.toHaveBeenCalled()
   })
 
   test('does not mask implementation errors with a passing fix phase', async () => {
-    const harness = createHarness([])
-    const implementationError = {
-      type: 'Error' as const,
-      error: { message: 'implementation crashed' },
-      messages: [],
-    }
-    const step = (async <T>(
-      name: string,
-      arg2: (() => Promise<T>) | { retry?: number },
-      arg3?: (() => Promise<T>) | { retry?: number },
-    ): Promise<T> => {
-      if (name === 'implement') {
-        return implementationError as never
-      }
-
-      const fn = typeof arg2 === 'function' ? arg2 : (arg3 as () => Promise<T>)
-      return await fn()
-    }) as StepFn
-    const context = createContext<CliToolRegistry>(harness.context.tools, step, harness.context.logger)
+    const { context, tools } = createWorkflowTestContext()
+    tools.generateText.mockRejectedValue(new Error('implementation crashed'))
 
     const result = await codeWorkflow(
       {
+        ...direct,
         task: 'Generate a Rust test.',
-        mode: 'direct',
-        interactive: false,
-        additionalTools: {},
       },
       context,
     )
 
     expect(result).toEqual({ success: false, reason: 'implementation crashed', summaries: [] })
-    expect(harness.executeCommandInputs).toEqual([])
+    expect(tools.executeCommand).not.toHaveBeenCalled()
   })
 
-  test('direct mode passes fixCommand to the fix phase', async () => {
-    const harness = createHarness([jsonResponse({ summary: 'Implemented with fix command.', bailReason: null })])
-
+  test.each([
+    { fixCommand: 'cargo check --tests -p pallet-example', expected: 'cargo check --tests -p pallet-example' },
+    { fixCommand: undefined, expected: 'bun typecheck' },
+  ])('direct mode runs $expected with the configured check as the default', async ({ fixCommand, expected }) => {
+    const { context, tools } = createWorkflowTestContext()
+    tools.generateText.mockResolvedValueOnce(jsonModelRound({ summary: 'Implemented with checks.', bailReason: null }))
+    tools.executeCommand.mockResolvedValue({ exitCode: 0, stdout: '', stderr: '' })
     const result = await codeWorkflow(
       {
+        ...direct,
         task: 'Generate a Rust test.',
-        mode: 'direct',
-        interactive: false,
         stateless: true,
-        fixCommand: 'cargo check --tests -p pallet-example',
-        additionalTools: {},
+        fixCommand,
+        config: { scripts: { check: 'bun typecheck' } },
       },
-      harness.context,
+      context,
     )
-
-    expect(result).toEqual({ success: true, summaries: ['Implemented with fix command.'] })
-    expect(harness.executeCommandInputs).toContainEqual({
-      command: 'cargo check --tests -p pallet-example',
-      shell: true,
-      pipe: true,
-    })
-  })
-
-  test('falls back to configured check command when fixCommand is not provided', async () => {
-    const harness = createHarness([jsonResponse({ summary: 'Implemented with configured fix.', bailReason: null })])
-    const config: LoadedConfig = {
-      scripts: {
-        check: 'bun typecheck',
-      },
-    }
-
-    await codeWorkflow(
-      {
-        task: 'Generate a Rust test.',
-        mode: 'direct',
-        interactive: false,
-        stateless: true,
-        config,
-        additionalTools: {},
-      },
-      harness.context,
-    )
-
-    expect(harness.executeCommandInputs).toContainEqual({
-      command: 'bun typecheck',
-      shell: true,
-      pipe: true,
-    })
+    expect(result).toEqual({ success: true, summaries: ['Implemented with checks.'] })
+    expect(tools.executeCommand).toHaveBeenCalledExactlyOnceWith({ command: expected, shell: true, pipe: true })
   })
 
   test('default mode still enters the planning path', async () => {
-    const harness = createHarness([
-      jsonResponse({ plan: '1. Modify the target file.', files: [] }),
-      jsonResponse({ summary: 'Implemented planned task.', bailReason: null }),
-    ])
+    const { context, tools, logger } = createWorkflowTestContext()
+    tools.generateText
+      .mockResolvedValueOnce(jsonModelRound({ plan: '1. Modify the target file.', files: [] }))
+      .mockResolvedValueOnce(jsonModelRound({ summary: 'Implemented planned task.', bailReason: null }))
 
     const result = await codeWorkflow(
       {
@@ -352,21 +209,24 @@ describe('codeWorkflow', () => {
         skipFix: true,
         additionalTools: {},
       },
-      harness.context,
+      context,
     )
 
     expect(result).toEqual({ success: true, summaries: ['Implemented planned task.'] })
-    expect(harness.generateTextInputs).toHaveLength(2)
-    expect(harness.infoMessages.join('\n')).toContain('Phase 1: Creating implementation plan')
-    expect(textParts(harness.generateTextInputs[1]).join('\n')).toContain('<plan>')
+    expect(tools.generateText).toHaveBeenCalledTimes(2)
+    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('Phase 1: Creating implementation plan'))
+    expect(formatModelRequest(tools.generateText.mock.calls[1][0])).toContain('<plan>')
   })
 
   test('planned mode preserves configured rules in the planning context', async () => {
-    const harness = createHarness([
-      jsonResponse({ plan: '1. Update the existing helper. 2. Verify its empty-input behavior.', files: ['src/helper.ts'] }),
-      jsonResponse({ summary: 'Implemented with configured context.', bailReason: null }),
-    ])
-    const config: LoadedConfig = {
+    const { context, tools } = createWorkflowTestContext()
+    tools.generateText
+      .mockResolvedValueOnce(
+        jsonModelRound({ plan: '1. Update the existing helper. 2. Verify its empty-input behavior.', files: ['src/helper.ts'] }),
+      )
+      .mockResolvedValueOnce(jsonModelRound({ summary: 'Implemented with configured context.', bailReason: null }))
+    tools.readFile.mockResolvedValue('file content')
+    const config = {
       rules: 'Keep the planner-specific contract.',
       loadRules: {
         'AGENTS.md': false,
@@ -386,16 +246,13 @@ describe('codeWorkflow', () => {
         config,
         additionalTools: {},
       },
-      harness.context,
+      context,
     )
 
     expect(result).toEqual({ success: true, summaries: ['Implemented with configured context.'] })
-    expect(textParts(harness.generateTextInputs[0]).join('\n')).toContain('<rules>\nKeep the planner-specific contract.\n</rules>')
-    expect(textParts(harness.generateTextInputs[1]).join('\n')).toContain(
-      'Update the helper and preserve the existing empty-input behavior.',
-    )
-    for (const request of harness.generateTextInputs) {
-      expect(formatModelRequest(request as AgentToolRegistry['generateText']['input'])).toMatchSnapshot()
-    }
+    const requests = tools.generateText.mock.calls.map(([input]) => formatModelRequest(input))
+    expect(requests[0]).toContain('<rules>\nKeep the planner-specific contract.\n</rules>')
+    expect(requests[1]).toContain('Update the helper and preserve the existing empty-input behavior.')
+    for (const request of requests) expect(request).toMatchSnapshot()
   })
 })

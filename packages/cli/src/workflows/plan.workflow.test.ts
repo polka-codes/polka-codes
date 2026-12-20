@@ -1,387 +1,118 @@
-import { afterEach, describe, expect, mock, test } from 'bun:test'
-import { type AgentToolRegistry, makeStepFn } from '@polka-codes/core'
+import { describe, expect, test } from 'bun:test'
+import { makeStepFn } from '@polka-codes/core'
 import { UserCancelledError } from '../errors'
-import { createAgentModelRound, createWorkflowTestContext, formatModelRequest } from '../test/workflow-fixtures'
-import type { CliToolRegistry } from './../workflow-tools'
+import { createWorkflowTestContext, formatModelRequest, jsonModelRound } from '../test/workflow-fixtures'
 import { planWorkflow } from './plan.workflow'
-import { createTestProxy, type ExpectedToolCall } from './testing/helper'
 
 describe('planWorkflow', () => {
-  let assert: () => void
-
-  afterEach(() => {
-    assert?.()
-    mock.restore()
-  })
+  const input = { task: 'Create a new component', interactive: true, additionalTools: {} }
+  const plan = '1. Create the component file.'
 
   test('saves the generated plan at the requested project-relative path', async () => {
-    const task = 'Create a new component'
-    const generatedPlan = '1. Create the component file.'
-    const savePath = '.plans/test.md'
+    const { context, tools, logger } = createWorkflowTestContext()
+    const path = '.plans/test.md'
+    tools.generateText.mockResolvedValue(jsonModelRound({ plan }))
+    tools.select.mockResolvedValue('save')
+    tools.input.mockResolvedValue(path)
 
-    const {
-      context,
-      assert: proxyAssert,
-      logger,
-    } = createTestProxy([
-      {
-        toolName: 'generateText',
-        args: expect.anything(),
-        returnValue: createAgentModelRound([
-          {
-            role: 'assistant',
-            content: JSON.stringify({ plan: generatedPlan }),
-          },
-        ]),
-      },
-      {
-        toolName: 'updateMemory',
-        args: expect.anything(),
-        returnValue: undefined,
-      },
-      {
-        toolName: 'select',
-        args: {
-          message: 'What do you want to do?',
-          choices: expect.anything(),
-        },
-        returnValue: 'save',
-      },
-      {
-        toolName: 'input',
-        args: {
-          message: 'Project-relative path for the plan',
-          default: expect.any(String),
-        },
-        returnValue: savePath,
-      },
-      {
-        toolName: 'writeToFile',
-        args: { path: savePath, content: generatedPlan },
-        returnValue: undefined,
-      },
-    ])
-    assert = proxyAssert
-
-    const result = await planWorkflow({ task, mode: 'interactive', interactive: true, additionalTools: {} }, context)
-
-    expect(result.plan).toBe(generatedPlan)
-    expect(logger.info).toHaveBeenCalledWith(`Plan saved to ${savePath}`)
+    expect(await planWorkflow(input, context)).toEqual({ plan, files: [] })
+    expect(tools.select).toHaveBeenCalledWith({ message: 'What do you want to do?', choices: expect.anything() })
+    expect(tools.input).toHaveBeenCalledWith({ message: 'Project-relative path for the plan', default: expect.any(String) })
+    expect(tools.writeToFile).toHaveBeenCalledWith({ path, content: plan })
+    expect(logger.info).toHaveBeenCalledWith(`Plan saved to ${path}`)
   })
 
-  test('should handle user feedback and regenerate plan', async () => {
-    const task = 'Create a new component'
-    const initialPlan = '1. Create the component file.'
+  test('feeds the requested changes into the next iteration and saves only the revised plan', async () => {
+    const { context, tools } = createWorkflowTestContext()
     const feedback = 'Add a test file.'
-    const regeneratedPlan = '1. Create the component file.\n2. Create a test file.'
+    const revised = `${plan}\n2. Add a test file.`
+    tools.generateText.mockResolvedValueOnce(jsonModelRound({ plan })).mockResolvedValueOnce(jsonModelRound({ plan: revised }))
+    tools.select.mockResolvedValueOnce('feedback').mockResolvedValueOnce('save')
+    tools.input.mockResolvedValueOnce(feedback).mockResolvedValueOnce('.plans/test.md')
 
-    const {
-      context,
-      assert: proxyAssert,
-      logger,
-    } = createTestProxy([
-      {
-        toolName: 'generateText',
-        args: expect.anything(),
-        returnValue: createAgentModelRound([
-          {
-            role: 'assistant',
-            content: `\`\`\`json
-${JSON.stringify({ plan: initialPlan })}
-\`\`\``,
-          },
-        ]),
-      },
-      {
-        toolName: 'updateMemory',
-        args: expect.anything(),
-        returnValue: undefined,
-      },
-      {
-        toolName: 'select',
-        args: {
-          message: 'What do you want to do?',
-          choices: expect.anything(),
-        },
-        returnValue: 'feedback',
-      },
-      {
-        toolName: 'input',
-        args: {
-          message: 'What changes do you want to make?',
-        },
-        returnValue: feedback,
-      },
-      {
-        toolName: 'generateText',
-        args: expect.anything(),
-        returnValue: createAgentModelRound([
-          {
-            role: 'assistant',
-            content: `\`\`\`json
-${JSON.stringify({ plan: regeneratedPlan })}
-\`\`\``,
-          },
-        ]),
-      },
-      {
-        toolName: 'updateMemory',
-        args: expect.anything(),
-        returnValue: undefined,
-      },
-      {
-        toolName: 'select',
-        args: {
-          message: 'What do you want to do?',
-          choices: expect.anything(),
-        },
-        returnValue: 'save',
-      },
-      {
-        toolName: 'input',
-        args: expect.anything(),
-        returnValue: '.plans/test.md',
-      },
-      {
-        toolName: 'writeToFile',
-        args: expect.anything(),
-        returnValue: undefined,
-      },
-    ])
-    assert = proxyAssert
-
-    const result = await planWorkflow({ task, mode: 'interactive', interactive: true, additionalTools: {} }, context)
-
-    expect(result.plan).toBe(regeneratedPlan)
-    expect(logger.info).toHaveBeenCalledWith('Plan saved to .plans/test.md')
+    expect((await planWorkflow(input, context)).plan).toBe(revised)
+    expect(tools.input).toHaveBeenCalledWith({ message: 'What changes do you want to make?' })
+    expect(formatModelRequest(tools.generateText.mock.calls[1][0])).toContain(feedback)
+    expect(tools.updateMemory).toHaveBeenCalledTimes(2)
+    expect(tools.writeToFile).toHaveBeenCalledTimes(1)
+    expect(tools.writeToFile).toHaveBeenCalledWith({ path: '.plans/test.md', content: revised })
   })
 
-  test('should exit the workflow', async () => {
-    const task = 'Create a new component'
-    const generatedPlan = '1. Create the component file.'
+  test('exiting keeps the draft without writing a file', async () => {
+    const { context, tools } = createWorkflowTestContext()
+    tools.generateText.mockResolvedValue(jsonModelRound({ plan }))
+    tools.select.mockResolvedValue('exit')
 
-    const { context, assert: proxyAssert } = createTestProxy([
-      {
-        toolName: 'generateText',
-        args: expect.anything(),
-        returnValue: createAgentModelRound([
-          {
-            role: 'assistant',
-            content: `\`\`\`json
-${JSON.stringify({ plan: generatedPlan })}
-\`\`\``,
-          },
-        ]),
-      },
-      {
-        toolName: 'updateMemory',
-        args: expect.anything(),
-        returnValue: undefined,
-      },
-      {
-        toolName: 'select',
-        args: {
-          message: 'What do you want to do?',
-          choices: expect.anything(),
-        },
-        returnValue: 'exit',
-      },
-    ])
-    assert = proxyAssert
-
-    const result = await planWorkflow({ task, mode: 'interactive', interactive: true, additionalTools: {} }, context)
-    expect(result.plan).toBe(generatedPlan)
+    expect((await planWorkflow(input, context)).plan).toBe(plan)
+    expect(tools.writeToFile).not.toHaveBeenCalled()
+    expect(tools.input).not.toHaveBeenCalled()
   })
 
-  test('should run in non-interactive mode', async () => {
-    const task = 'Create a new component'
-    const generatedPlan = '1. Create the component file.'
+  test('noninteractive planning reads the requested files without prompting', async () => {
+    const { context, tools } = createWorkflowTestContext()
+    const path = 'src/index.ts'
+    const content = 'export {}'
+    tools.generateText.mockResolvedValue(jsonModelRound({ plan, files: [path] }))
+    tools.readFile.mockResolvedValue(content)
 
-    const { context, assert: proxyAssert } = createTestProxy([
-      {
-        toolName: 'generateText',
-        args: expect.any(Object),
-        returnValue: createAgentModelRound([
-          {
-            role: 'assistant',
-            content: `\`\`\`json
-${JSON.stringify({ plan: generatedPlan })}
-\`\`\``,
-          },
-        ]),
-      },
-      {
-        toolName: 'updateMemory',
-        args: expect.anything(),
-        returnValue: undefined,
-      },
-    ])
-    assert = proxyAssert
+    const result = await planWorkflow({ ...input, interactive: false }, context)
 
-    const result = await planWorkflow({ task, mode: 'noninteractive', interactive: false, additionalTools: {} }, context)
-
-    expect(result.plan).toBe(generatedPlan)
+    expect(result).toEqual({ plan, files: [{ path, content }] })
+    expect(tools.readFile).toHaveBeenCalledWith({ path })
+    expect(tools.updateMemory).toHaveBeenCalledWith({ operation: 'replace', topic: 'plan:create-a-new-component', content: plan })
+    expect(tools.input).not.toHaveBeenCalled()
+    expect(tools.select).not.toHaveBeenCalled()
   })
 
-  test('returns the reason when no plan is needed', async () => {
+  test('returns the reason without saving when no plan is needed', async () => {
+    const { context, tools } = createWorkflowTestContext()
     const reason = 'The requested change is already implemented.'
-    const { context, assert: proxyAssert } = createTestProxy([
-      {
-        toolName: 'generateText',
-        args: expect.anything(),
-        returnValue: createAgentModelRound([
-          {
-            role: 'assistant',
-            content: JSON.stringify({ reason }),
-          },
-        ]),
-      },
-    ])
-    assert = proxyAssert
+    tools.generateText.mockResolvedValue(jsonModelRound({ reason }))
 
-    const result = await planWorkflow(
-      { task: 'Plan an already completed change', mode: 'noninteractive', interactive: false, additionalTools: {} },
-      context,
-    )
-
-    expect(result).toEqual({ plan: '', files: [], reason })
+    expect(await planWorkflow({ ...input, interactive: false }, context)).toEqual({ plan: '', files: [], reason })
+    expect(tools.updateMemory).not.toHaveBeenCalled()
   })
 
-  test('should run in confirm mode and be accepted', async () => {
-    const task = 'Create a new component'
-    const generatedPlan = '1. Create the component file.'
+  test('a blank confirmation accepts the current draft', async () => {
+    const { context, tools } = createWorkflowTestContext()
+    tools.generateText.mockResolvedValue(jsonModelRound({ plan }))
+    tools.input.mockResolvedValue('')
 
-    const { context, assert: proxyAssert } = createTestProxy([
-      {
-        toolName: 'generateText',
-        args: expect.any(Object),
-        returnValue: createAgentModelRound([
-          {
-            role: 'assistant',
-            content: `\`\`\`json
-${JSON.stringify({ plan: generatedPlan })}
-\`\`\``,
-          },
-        ]),
-      },
-      {
-        toolName: 'updateMemory',
-        args: expect.anything(),
-        returnValue: undefined,
-      },
-      {
-        toolName: 'input',
-        args: {
-          message: 'Do you approve this plan and want to proceed with implementation? (leave blank to approve, or enter feedback)',
-        },
-        returnValue: '',
-      },
-    ])
-    assert = proxyAssert
-
-    const result = await planWorkflow({ task, mode: 'confirm', interactive: true, additionalTools: {} }, context)
-
-    expect(result.plan).toBe(generatedPlan)
+    expect((await planWorkflow({ ...input, mode: 'confirm' }, context)).plan).toBe(plan)
+    expect(tools.input).toHaveBeenCalledWith({
+      message: 'Do you approve this plan and want to proceed with implementation? (leave blank to approve, or enter feedback)',
+    })
+    expect(tools.select).not.toHaveBeenCalled()
   })
 
-  test('should run in confirm mode and be rejected', async () => {
-    const task = 'Create a new component'
-    const generatedPlan = '1. Create the component file.'
+  test('propagates cancellation at confirmation', async () => {
+    const { context, tools } = createWorkflowTestContext()
+    tools.generateText.mockResolvedValue(jsonModelRound({ plan }))
+    tools.input.mockRejectedValue(new UserCancelledError())
 
-    const { context, assert: proxyAssert } = createTestProxy([
-      {
-        toolName: 'generateText',
-        args: expect.any(Object),
-        returnValue: createAgentModelRound([
-          {
-            role: 'assistant',
-            content: `\`\`\`json
-${JSON.stringify({ plan: generatedPlan })}
-\`\`\``,
-          },
-        ]),
-      },
-      {
-        toolName: 'updateMemory',
-        args: expect.anything(),
-        returnValue: undefined,
-      },
-      {
-        toolName: 'input',
-        args: {
-          message: 'Do you approve this plan and want to proceed with implementation? (leave blank to approve, or enter feedback)',
-        },
-        returnValue: new UserCancelledError(),
-        isError: true,
-      },
-    ])
-    assert = proxyAssert
-
-    await expect(planWorkflow({ task, mode: 'confirm', interactive: true, additionalTools: {} }, context)).rejects.toThrow(
-      UserCancelledError,
-    )
+    await expect(planWorkflow({ ...input, mode: 'confirm' }, context)).rejects.toThrow(UserCancelledError)
+    expect(tools.generateText).toHaveBeenCalledTimes(1)
   })
 
-  test('should handle agent asking a question', async () => {
-    const task = 'Create a new component'
+  test('passes the answer to a clarification back to the planner', async () => {
+    const { context, tools } = createWorkflowTestContext()
     const question = 'What is the name of the component?'
     const answer = 'MyComponent'
-    const generatedPlan = `1. Create ${answer}`
+    tools.generateText.mockResolvedValueOnce(jsonModelRound({ question: { question } })).mockResolvedValueOnce(jsonModelRound({ plan }))
+    tools.input.mockResolvedValueOnce(answer)
+    tools.select.mockResolvedValue('exit')
 
-    const { context, assert: proxyAssert } = createTestProxy([
-      {
-        toolName: 'generateText',
-        args: expect.any(Object),
-        returnValue: createAgentModelRound([
-          {
-            role: 'assistant',
-            content: `${JSON.stringify({ question: { question } })}`,
-          },
-        ]),
-      },
-      {
-        toolName: 'input',
-        args: { message: question, default: undefined },
-        returnValue: answer,
-      },
-      {
-        toolName: 'generateText',
-        args: expect.any(Object),
-        returnValue: createAgentModelRound([
-          {
-            role: 'assistant',
-            content: `\`\`\`json
-${JSON.stringify({ plan: generatedPlan })}
-\`\`\``,
-          },
-        ]),
-      },
-      {
-        toolName: 'updateMemory',
-        args: expect.anything(),
-        returnValue: undefined,
-      },
-      {
-        toolName: 'select',
-        args: {
-          message: 'What do you want to do?',
-          choices: expect.anything(),
-        },
-        returnValue: 'exit',
-      },
-    ])
-    assert = proxyAssert
-
-    const result = await planWorkflow({ task, mode: 'interactive', interactive: true, additionalTools: {} }, context)
-
-    expect(result.plan).toBe(generatedPlan)
+    expect((await planWorkflow(input, context)).plan).toBe(plan)
+    expect(tools.input).toHaveBeenCalledWith({ message: question, default: undefined })
+    expect(formatModelRequest(tools.generateText.mock.calls[1][0])).toContain(answer)
+    expect(tools.updateMemory).toHaveBeenCalledTimes(1)
   })
 
   test('regenerating a plan keeps the supplied draft and starts a fresh conversation', async () => {
     const { context, tools } = createWorkflowTestContext()
     tools.generateText
-      .mockResolvedValueOnce(createAgentModelRound([{ role: 'assistant', content: '{"plan":"Use CSV for exports."}' }]))
-      .mockResolvedValueOnce(createAgentModelRound([{ role: 'assistant', content: '{"plan":"Keep the JSON export and verify it."}' }]))
+      .mockResolvedValueOnce(jsonModelRound({ plan: 'Use CSV for exports.' }))
+      .mockResolvedValueOnce(jsonModelRound({ plan: 'Keep the JSON export and verify it.' }))
     tools.select.mockResolvedValueOnce('regenerate').mockResolvedValueOnce('exit')
 
     const result = await planWorkflow(
@@ -400,69 +131,15 @@ ${JSON.stringify({ plan: generatedPlan })}
     expect(tools.generateText.mock.calls[1][0].messages).toEqual(tools.generateText.mock.calls[0][0].messages)
     expect(formatModelRequest(tools.generateText.mock.calls[1][0])).toMatchSnapshot()
   })
-
-  test('should return a plan with files', async () => {
-    const task = 'Create a new component'
-    const generatedPlan = {
-      plan: '1. Create the component file.',
-      files: ['src/index.ts'],
-    }
-    const fileContent = 'export {}'
-
-    const expectedCalls: ExpectedToolCall<keyof CliToolRegistry>[] = [
-      {
-        toolName: 'generateText',
-        args: expect.anything(),
-        returnValue: createAgentModelRound([
-          {
-            role: 'assistant',
-            content: `\`\`\`json
-${JSON.stringify(generatedPlan)}
-\`\`\``,
-          },
-        ]),
-      },
-      {
-        toolName: 'readFile',
-        args: { path: 'src/index.ts' },
-        returnValue: fileContent,
-      },
-      {
-        toolName: 'updateMemory',
-        args: expect.anything(),
-        returnValue: undefined,
-      },
-    ]
-
-    const { context, assert: proxyAssert } = createTestProxy(expectedCalls)
-    assert = proxyAssert
-
-    const result = await planWorkflow({ task, mode: 'noninteractive', interactive: false, additionalTools: {} }, context)
-
-    expect(result.plan).toBe(generatedPlan.plan)
-    // Verify files structure
-    expect(result.files).toBeDefined()
-    expect(result.files).toBeInstanceOf(Array)
-    expect(result.files).toHaveLength(1)
-    expect(result.files[0]).toEqual({
-      path: 'src/index.ts',
-      content: fileContent,
-    })
-  })
 })
 
 test('retains the original planning context and only one output contract when a user clarifies the task', async () => {
   const { context, tools } = createWorkflowTestContext()
   tools.generateText
-    .mockImplementationOnce(({ messages }: AgentToolRegistry['generateText']['input']) =>
-      createAgentModelRound(
-        [{ role: 'assistant', content: '{"question":{"question":"Which output format should be the default?"}}' }],
-        messages,
-      ),
+    .mockImplementationOnce(async ({ messages }) =>
+      jsonModelRound({ question: { question: 'Which output format should be the default?' } }, messages),
     )
-    .mockResolvedValueOnce(
-      createAgentModelRound([{ role: 'assistant', content: '{"plan":"Keep text by default and add the JSON flag."}' }]),
-    )
+    .mockResolvedValueOnce(jsonModelRound({ plan: 'Keep text by default and add the JSON flag.' }))
   tools.input.mockResolvedValueOnce('Keep plain text.').mockResolvedValueOnce('')
   tools.getMemoryContext.mockResolvedValue('<memory topic=":default:">The CLI supports piped output.</memory>')
 
@@ -479,7 +156,7 @@ test('retains the original planning context and only one output contract when a 
 
   expect(result.plan).toBe('Keep text by default and add the JSON flag.')
   const request = tools.generateText.mock.calls[1][0]
-  expect(request.systemPrompt.split('<output_contract>')).toHaveLength(2)
+  expect(request.systemPrompt?.split('<output_contract>')).toHaveLength(2)
   expect(JSON.stringify(request.messages)).toContain('Add a JSON flag to the export command.')
   expect(formatModelRequest(request)).toMatchSnapshot()
   expect(await planWorkflow(input, cachedContext)).toEqual(result)
@@ -492,12 +169,8 @@ test('retains the original planning context and only one output contract when a 
 test('noninteractive planning repairs a question-only response without prompting', async () => {
   const { context, tools } = createWorkflowTestContext()
   tools.generateText
-    .mockImplementationOnce(({ messages }: AgentToolRegistry['generateText']['input']) =>
-      createAgentModelRound([{ role: 'assistant', content: '{"question":{"question":"Which export format?"}}' }], messages),
-    )
-    .mockResolvedValueOnce(
-      createAgentModelRound([{ role: 'assistant', content: '{"reason":"The required export format is unspecified."}' }]),
-    )
+    .mockImplementationOnce(async ({ messages }) => jsonModelRound({ question: { question: 'Which export format?' } }, messages))
+    .mockResolvedValueOnce(jsonModelRound({ reason: 'The required export format is unspecified.' }))
 
   const result = await planWorkflow(
     {
