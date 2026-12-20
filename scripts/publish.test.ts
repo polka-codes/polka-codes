@@ -13,10 +13,7 @@ test('only a definite registry miss makes a release version eligible for publish
     await expect(isVersionPublished('@polka-codes/core', '1.2.3')).resolves.toBe(true)
     await expect(isVersionPublished('@polka-codes/core', '1.2.3')).rejects.toThrow('HTTP 429')
     await expect(isVersionPublished('@polka-codes/core', '1.2.3')).rejects.toThrow('Could not check @polka-codes/core@1.2.3')
-    expect(request).toHaveBeenCalledWith(
-      'https://registry.npmjs.org/@polka-codes/core/-/core-1.2.3.tgz',
-      expect.objectContaining({ method: 'HEAD' }),
-    )
+    expect(request).toHaveBeenCalledWith('https://registry.npmjs.org/@polka-codes/core/1.2.3', expect.objectContaining({ method: 'HEAD' }))
   } finally {
     request.mockRestore()
   }
