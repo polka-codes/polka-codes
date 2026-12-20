@@ -18,7 +18,6 @@ const result = await runWorkflow(
       {
         ...context,
         workingDir: process.cwd(),
-        stateDir: process.cwd(),
         sessionId: 'contract-test',
         workflowInput: input,
       },

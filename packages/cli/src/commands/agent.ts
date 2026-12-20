@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import * as path from 'node:path'
 import type { WorkflowFn } from '@polka-codes/core'
 import { Command } from 'commander'
 import { z } from 'zod'
@@ -22,7 +21,6 @@ export const autonomousAgentWorkflow: WorkflowFn<
   const agentContext: CliWorkflowContext = {
     ...context,
     workingDir,
-    stateDir: path.join(workingDir, '.polka', 'agent-state'),
     sessionId: `agent-${Date.now()}-${randomUUID()}`,
     workflowInput: input,
   }

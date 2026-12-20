@@ -3,10 +3,10 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createWorkflowTestContext } from '../test/workflow-fixtures'
 import { resolveAgentConfig } from './config'
 import { AutonomousAgent } from './orchestrator'
 import { acquireSession } from './session'
+import { createAgentTestContext } from './test-fixtures'
 
 test('simultaneous startup has a single session owner', async () => {
   const sessionId = randomUUID()
@@ -21,14 +21,7 @@ test('failed startup and repeated cleanup cannot release a different agent’s s
   const workingDir = await mkdtemp(join(tmpdir(), 'polka-session-'))
   const sessionId = randomUUID()
   const config = resolveAgentConfig({})
-  const createAgent = () =>
-    new AutonomousAgent(config, {
-      ...createWorkflowTestContext().context,
-      sessionId,
-      workingDir,
-      stateDir: join(workingDir, '.polka', 'agent-state'),
-      workflowInput: { interactive: false, additionalTools: {} },
-    })
+  const createAgent = () => new AutonomousAgent(config, createAgentTestContext(workingDir, sessionId).context)
   const signals = ['SIGINT', 'SIGTERM', 'uncaughtException', 'unhandledRejection'] as const
   const listenerCounts = () => signals.map((signal) => process.listenerCount(signal))
   const before = listenerCounts()

@@ -21,7 +21,6 @@ const context: CliWorkflowContext<Record<string, never>> = {
   ...createContext({}, undefined, logger),
   sessionId: 'discovery-test',
   workingDir: process.cwd(),
-  stateDir: '.polka/state',
 }
 const loop = createContinuousImprovementLoop(
   context,

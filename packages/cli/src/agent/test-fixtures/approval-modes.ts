@@ -97,7 +97,6 @@ const context: CliWorkflowContext = {
   ...tools,
   sessionId: crypto.randomUUID(),
   workingDir: process.cwd(),
-  stateDir: join(process.cwd(), '.polka/state'),
   workflowInput: {
     interactive: false,
     additionalTools: {},

@@ -458,7 +458,6 @@ export interface ApprovalDecision {
 }
 
 export interface CliWorkflowContext<TTools extends ToolRegistry = CliToolRegistry> extends BaseWorkflowContext<TTools> {
-  stateDir: string
   workingDir: string
   sessionId: string
   config?: AgentConfig

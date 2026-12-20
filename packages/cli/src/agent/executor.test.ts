@@ -3,32 +3,23 @@ import { execFileSync } from 'node:child_process'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createContext } from '@polka-codes/core'
+import { jsonModelRound } from '../test/workflow-fixtures'
 import type { CliToolRegistry } from '../workflow-tools'
 import { WorkflowInvocationError } from './errors'
 import { TaskExecutor } from './executor'
-import { type CliWorkflowContext, Priority, type Task } from './types'
+import { createAgentTestContext, createTask } from './test-fixtures'
+import type { CliWorkflowContext } from './types'
 import { invokeWorkflow } from './workflow-adapter'
 
-const unused = async () => {
-  throw new Error('Unexpected tool call')
-}
-const task = (id = 'task'): Task => ({
-  id,
-  title: 'Review commit',
-  description: 'Review the current commit',
-  type: 'review',
-  priority: Priority.MEDIUM,
-  complexity: 'low',
-  estimatedTime: 1,
-  status: 'pending',
-  workflow: 'review',
-  workflowInput: { range: 'HEAD' },
-  dependencies: [],
-  files: [],
-  createdAt: Date.now(),
-  retryCount: 0,
-})
+const task = (id = 'task') =>
+  createTask({
+    id,
+    title: 'Review commit',
+    description: 'Review the current commit',
+    type: 'review',
+    workflow: 'review',
+    workflowInput: { range: 'HEAD' },
+  })
 
 async function withExecutor(
   run: (fixture: {
@@ -49,44 +40,17 @@ async function withExecutor(
   await writeFile(join(dir, 'file.txt'), 'test\n')
   execFileSync('git', ['add', '--all'], { cwd: dir })
   execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'initial'], { cwd: dir })
-  const base = createContext<CliToolRegistry>({
-    executeCommand: async (input) => {
-      calls.push(input)
-      started.resolve()
-      if (pending) await release.promise
-      if (input.shell) throw new Error('Unexpected shell')
-      return { stdout: execFileSync(input.command, input.args, { cwd: dir, encoding: 'utf8' }), stderr: '', exitCode: 0 }
-    },
-    generateText: async ({ messages }) => ({
-      requestMessages: messages,
-      responseMessages: [{ role: 'assistant', content: JSON.stringify({ overview: `Review ${++rounds}`, specificReviews: [] }) }],
-    }),
-    taskEvent: async () => {},
-    getMemoryContext: async () => '',
-    invokeTool: unused,
-    createCommit: unused,
-    printChangeFile: unused,
-    confirm: unused,
-    input: unused,
-    select: unused,
-    readFile: unused,
-    writeToFile: unused,
-    readMemory: unused,
-    listMemoryTopics: unused,
-    updateMemory: unused,
-    listTodoItems: unused,
-    getTodoItem: unused,
-    updateTodoItem: unused,
-    createPullRequest: unused,
-    runAgent: unused,
+  const { context, tools } = createAgentTestContext(dir)
+  tools.executeCommand.mockImplementation(async (input) => {
+    calls.push(input)
+    started.resolve()
+    if (pending) await release.promise
+    if (input.shell) throw new Error('Unexpected shell')
+    return { stdout: execFileSync(input.command, input.args, { cwd: dir, encoding: 'utf8' }), stderr: '', exitCode: 0 }
   })
-  const context: CliWorkflowContext = {
-    ...base,
-    stateDir: dir,
-    workingDir: dir,
-    sessionId: 'test',
-    workflowInput: { interactive: false, additionalTools: {}, config: { loadRules: { 'AGENTS.md': false, 'CLAUDE.md': false } } },
-  }
+  tools.generateText.mockImplementation(async ({ messages }) =>
+    jsonModelRound({ overview: `Review ${++rounds}`, specificReviews: [] }, messages),
+  )
   const executor = new TaskExecutor(context)
   try {
     await run({ executor, context, calls, started: started.promise, release: () => release.resolve() })
@@ -201,10 +165,7 @@ test('a thrown workflow error retains its workflow name and original error', asy
 for (const response of [{ reason: 'Requirements are missing' }, { plan: '   ' }]) {
   test(`planning tasks fail when the planner returns ${JSON.stringify(response)}`, async () => {
     await withExecutor(async ({ executor, context }) => {
-      context.tools.generateText = async ({ messages }) => ({
-        requestMessages: messages,
-        responseMessages: [{ role: 'assistant', content: JSON.stringify(response) }],
-      })
+      context.tools.generateText = async ({ messages }) => jsonModelRound(response, messages)
       const result = await executor.execute({ ...task(), workflow: 'plan', workflowInput: { task: 'Analyze login', stateless: true } })
       expect(result).toMatchObject({
         success: false,
@@ -216,10 +177,8 @@ for (const response of [{ reason: 'Requirements are missing' }, { plan: '   ' }]
 
 test('a successful planning task does not report files read for context as modified', async () => {
   await withExecutor(async ({ executor, context }) => {
-    context.tools.generateText = async ({ messages }) => ({
-      requestMessages: messages,
-      responseMessages: [{ role: 'assistant', content: JSON.stringify({ plan: 'Implement session validation', files: ['src/login.ts'] }) }],
-    })
+    context.tools.generateText = async ({ messages }) =>
+      jsonModelRound({ plan: 'Implement session validation', files: ['src/login.ts'] }, messages)
     context.tools.readFile = async () => 'export function login() {}'
     const result = await executor.execute({ ...task(), workflow: 'plan', workflowInput: { task: 'Analyze login', stateless: true } })
     expect(result).toEqual({ success: true, output: 'Implement session validation' })
