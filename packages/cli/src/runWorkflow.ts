@@ -95,39 +95,21 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Unknown error'
 }
 
-function errorStack(error: unknown): string | undefined {
-  return error instanceof Error ? error.stack : undefined
+function workflowFailureType(error: unknown): WorkflowFailureType {
+  if (error instanceof UserCancelledError) return 'user_cancelled'
+  if (error instanceof ConfigurationError) return 'configuration'
+  if (error instanceof QuotaExceededError) return 'quota'
+  if (error instanceof MessageLimitExceededError) return 'usage'
+  if (error instanceof AuthenticationError) return 'authentication'
+  if (error instanceof ModelAccessError) return 'model_access'
+  if (error instanceof ProviderError) return 'provider'
+  if (error instanceof McpError) return 'mcp'
+  if (error instanceof ToolExecutionError) return 'tool'
+  return 'workflow'
 }
 
-export function toStructuredWorkflowFailure(error: unknown): StructuredWorkflowFailure {
-  if (error instanceof UserCancelledError) {
-    return { success: false, reason: error.message, summaries: [], errorType: 'user_cancelled' }
-  }
-  if (error instanceof ConfigurationError) {
-    return { success: false, reason: error.message, summaries: [], errorType: 'configuration' }
-  }
-  if (error instanceof QuotaExceededError) {
-    return { success: false, reason: error.message, summaries: [], errorType: 'quota' }
-  }
-  if (error instanceof MessageLimitExceededError) {
-    return { success: false, reason: error.message, summaries: [], errorType: 'usage' }
-  }
-  if (error instanceof AuthenticationError) {
-    return { success: false, reason: error.message, summaries: [], errorType: 'authentication' }
-  }
-  if (error instanceof ModelAccessError) {
-    return { success: false, reason: error.message, summaries: [], errorType: 'model_access' }
-  }
-  if (error instanceof ProviderError) {
-    return { success: false, reason: error.message, summaries: [], errorType: 'provider' }
-  }
-  if (error instanceof McpError) {
-    return { success: false, reason: error.message, summaries: [], errorType: 'mcp' }
-  }
-  if (error instanceof ToolExecutionError) {
-    return { success: false, reason: error.message, summaries: [], errorType: 'tool' }
-  }
-  return { success: false, reason: errorMessage(error), summaries: [], errorType: 'workflow' }
+function toStructuredWorkflowFailure(error: unknown): StructuredWorkflowFailure {
+  return { success: false, reason: errorMessage(error), summaries: [], errorType: workflowFailureType(error) }
 }
 
 function toTerminalExitReason(error: unknown): ExitReason {
@@ -142,24 +124,16 @@ function toTerminalExitReason(error: unknown): ExitReason {
     type: 'Error',
     error: {
       message: errorMessage(error),
-      stack: errorStack(error),
+      stack: error instanceof Error ? error.stack : undefined,
     },
     messages: [],
   }
 }
 
-function isExitReason(output: unknown): output is ExitReason {
-  return output !== null && typeof output === 'object' && 'type' in output && (output.type === 'Exit' || output.type === 'Error')
-}
-
 function isSuccessfulWorkflowOutput(output: unknown): boolean {
-  if (output && typeof output === 'object' && 'success' in output) {
-    return output.success !== false
-  }
-  if (isExitReason(output)) {
-    return output.type === 'Exit'
-  }
-  return true
+  if (!output || typeof output !== 'object') return true
+  if ('success' in output) return output.success !== false
+  return !('type' in output && output.type === 'Error')
 }
 
 function notifyUsageMeterCreated(callback: ((meter: UsageMeter) => void) | undefined, meter: UsageMeter, logger: Logger): void {
@@ -202,20 +176,22 @@ export async function runWorkflow<TInput, TOutput, TTools extends ToolRegistry>(
     await emitProgress({ kind: 'workflow-finished', success })
   }
 
+  async function finishSetupFailure(error: unknown, report?: TaskEventCallback): Promise<ExitReason | StructuredWorkflowFailure> {
+    const exitReason = toTerminalExitReason(error)
+    await report?.({ kind: TaskEventKind.EndTask, exitReason })
+    await finishWorkflow(false)
+    if (options.errorResult === 'exitReason') return exitReason
+    if (options.errorResult === 'structured') return toStructuredWorkflowFailure(error)
+    throw error
+  }
+
   await emitProgress({ kind: 'workflow-started' })
 
   let parsedOptions: Awaited<ReturnType<typeof parseOptions>>
   try {
     parsedOptions = await parseOptions(context, { commandName, providerOverride, cwdArg: invocationDirectory })
   } catch (error) {
-    await finishWorkflow(false)
-    if (options.errorResult === 'exitReason') {
-      return toTerminalExitReason(error)
-    }
-    if (options.errorResult === 'structured') {
-      return toStructuredWorkflowFailure(error)
-    }
-    throw error
+    return finishSetupFailure(error)
   }
   const { cwd, providerConfig, commandConfig, config, verbose, maxMessageCount, budget } = parsedOptions
   const yes = context.yes
@@ -272,18 +248,6 @@ export async function runWorkflow<TInput, TOutput, TTools extends ToolRegistry>(
       await emitProgress(progressEvent)
     }
   }
-  const finishWithError = async (error: unknown): Promise<ExitReason | StructuredWorkflowFailure> => {
-    const exitReason = toTerminalExitReason(error)
-    await taskEventCallback({ kind: TaskEventKind.EndTask, exitReason })
-    await finishWorkflow(false)
-    if (options.errorResult === 'exitReason') {
-      return exitReason
-    }
-    if (options.errorResult === 'structured') {
-      return toStructuredWorkflowFailure(error)
-    }
-    throw error
-  }
 
   // All workflows currently require a provider, so validate config exists
   if (!commandConfig?.provider || !commandConfig.model) {
@@ -291,7 +255,7 @@ export async function runWorkflow<TInput, TOutput, TTools extends ToolRegistry>(
       `No provider configured for command: ${commandName}. Please run "polka init" to configure your AI provider.`,
     )
     logger.error(`Error: ${error.message}`)
-    return finishWithError(error)
+    return finishSetupFailure(error, taskEventCallback)
   }
 
   logger.info('Provider:', commandConfig.provider)
@@ -301,7 +265,7 @@ export async function runWorkflow<TInput, TOutput, TTools extends ToolRegistry>(
   try {
     model = getModel(commandConfig, false, cwd)
   } catch (error) {
-    return finishWithError(error)
+    return finishSetupFailure(error, taskEventCallback)
   }
 
   const excludeFiles = [...(config.excludeFiles ?? [])]

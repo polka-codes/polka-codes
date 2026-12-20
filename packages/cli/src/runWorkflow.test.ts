@@ -11,12 +11,16 @@ import {
   ProviderUnavailableError,
   QuotaExceededError,
   ToolExecutionError,
+  UserCancelledError,
 } from './errors'
+import { createLogger } from './logger'
 import { McpToolError } from './mcp/errors'
-import { runWorkflow, toStructuredWorkflowFailure } from './runWorkflow'
+import { runWorkflow, type WorkflowFailureType } from './runWorkflow'
 import type { WorkflowProgressEvent } from './workflow-events'
 import type { CliToolRegistry } from './workflow-tools'
 import { getProjectContext } from './workflows/workflow.utils'
+
+const testContext = { apiProvider: 'deepseek', model: 'deepseek-chat', apiKey: 'test-key', silent: true } as const
 
 function createTestLogger() {
   return {
@@ -26,78 +30,6 @@ function createTestLogger() {
     error: mock(() => {}),
   }
 }
-
-describe('toStructuredWorkflowFailure', () => {
-  test('preserves provider error messages', () => {
-    const failure = toStructuredWorkflowFailure(new AuthenticationError('openai', 'gpt-test'))
-
-    expect(failure.success).toBe(false)
-    expect(failure.errorType).toBe('authentication')
-    expect(failure.reason).toContain('openai authentication failed')
-  })
-
-  test('classifies quota failures separately', () => {
-    const failure = toStructuredWorkflowFailure(new QuotaExceededError('openai', 'gpt-test', 2, 1))
-
-    expect(failure).toMatchObject({
-      success: false,
-      summaries: [],
-      errorType: 'quota',
-    })
-    expect(failure.reason).toContain('quota exceeded')
-  })
-
-  test('classifies message-limit failures separately', () => {
-    const failure = toStructuredWorkflowFailure(new MessageLimitExceededError('openai', 'gpt-test', 3, 3))
-
-    expect(failure).toMatchObject({
-      success: false,
-      summaries: [],
-      errorType: 'usage',
-    })
-    expect(failure.reason).toContain('Message count: 3/3')
-  })
-
-  test('classifies configuration failures separately', () => {
-    const failure = toStructuredWorkflowFailure(new ConfigurationError('Invalid config'))
-
-    expect(failure).toEqual({
-      success: false,
-      reason: 'Invalid config',
-      summaries: [],
-      errorType: 'configuration',
-    })
-  })
-
-  test('preserves tool failure root causes', () => {
-    const failure = toStructuredWorkflowFailure(new ToolExecutionError('getMemoryContext', new Error('memory unavailable')))
-
-    expect(failure).toEqual({
-      success: false,
-      reason: "Tool 'getMemoryContext' failed: memory unavailable",
-      summaries: [],
-      errorType: 'tool',
-    })
-  })
-
-  test('classifies MCP tool failures', () => {
-    const failure = toStructuredWorkflowFailure(new McpToolError('rust-tools', 'generateTest', 'provider crashed'))
-
-    expect(failure.errorType).toBe('mcp')
-    expect(failure.reason).toContain("Tool 'generateTest' on server 'rust-tools' failed")
-  })
-
-  test('falls back to workflow failures for generic errors', () => {
-    const failure = toStructuredWorkflowFailure(new Error('unexpected workflow failure'))
-
-    expect(failure).toEqual({
-      success: false,
-      reason: 'unexpected workflow failure',
-      summaries: [],
-      errorType: 'workflow',
-    })
-  })
-})
 
 describe('runWorkflow progress events', () => {
   test('exposes connected MCP tools through the workflow context', async () => {
@@ -141,13 +73,7 @@ await server.connect(new StdioServerTransport())
         {},
         {
           commandName: 'code',
-          context: {
-            apiProvider: 'deepseek',
-            model: 'deepseek-chat',
-            apiKey: 'test-key',
-            config: configPath,
-            silent: true,
-          },
+          context: { ...testContext, config: configPath },
           logger,
         },
       )
@@ -169,12 +95,7 @@ await server.connect(new StdioServerTransport())
       {},
       {
         commandName: 'code',
-        context: {
-          apiProvider: 'deepseek',
-          model: 'deepseek-chat',
-          apiKey: 'test-key',
-          silent: true,
-        },
+        context: testContext,
         logger,
         onEvent: (event) => {
           events.push(event)
@@ -198,12 +119,7 @@ await server.connect(new StdioServerTransport())
       {},
       {
         commandName: 'code',
-        context: {
-          apiProvider: 'deepseek',
-          model: 'deepseek-chat',
-          apiKey: 'test-key',
-          silent: true,
-        },
+        context: testContext,
         logger,
         onEvent: (event) => {
           events.push(event)
@@ -226,12 +142,7 @@ await server.connect(new StdioServerTransport())
       {},
       {
         commandName: 'task',
-        context: {
-          apiProvider: 'deepseek',
-          model: 'deepseek-chat',
-          apiKey: 'test-key',
-          silent: true,
-        },
+        context: testContext,
         logger,
         onEvent: (event) => {
           events.push(event)
@@ -256,12 +167,7 @@ await server.connect(new StdioServerTransport())
       {},
       {
         commandName: 'task',
-        context: {
-          apiProvider: 'deepseek',
-          model: 'deepseek-chat',
-          apiKey: 'test-key',
-          silent: true,
-        },
+        context: testContext,
         logger,
         onEvent: (event) => {
           events.push(event)
@@ -283,12 +189,7 @@ await server.connect(new StdioServerTransport())
       {},
       {
         commandName: 'code',
-        context: {
-          apiProvider: 'deepseek',
-          model: 'deepseek-chat',
-          apiKey: 'test-key',
-          silent: true,
-        },
+        context: testContext,
         logger,
         onUsageMeterCreated: () => {
           throw new Error('observer failed')
@@ -320,14 +221,7 @@ commands:
         {},
         {
           commandName: 'code',
-          context: {
-            apiProvider: 'deepseek',
-            model: 'deepseek-chat',
-            apiKey: 'test-key',
-            config: configPath,
-            maxMessages: 3,
-            silent: true,
-          },
+          context: { ...testContext, config: configPath, maxMessages: 3 },
           logger,
           onUsageMeterCreated: (meter) => {
             limits = meter.isLimitExceeded()
@@ -351,12 +245,7 @@ commands:
     })
     const options = {
       commandName: 'code',
-      context: {
-        apiProvider: 'deepseek',
-        model: 'deepseek-chat',
-        apiKey: 'test-key',
-        silent: true,
-      },
+      context: testContext,
       logger,
       getProvider,
       onEvent: (event: WorkflowProgressEvent) => {
@@ -425,48 +314,66 @@ describe('runWorkflow terminal error results', () => {
     }
   })
 
-  const errorCases: Array<[string, () => Error]> = [
-    ['configuration', () => new ConfigurationError('Invalid config')],
-    ['quota', () => new QuotaExceededError('openai', 'gpt-test', 2, 1)],
-    ['authentication', () => new AuthenticationError('openai', 'gpt-test')],
-    ['model access', () => new ModelAccessError('openai', 'gpt-test', 403)],
-    ['provider', () => new ProviderUnavailableError('openai', 'gpt-test', 503)],
-    ['MCP', () => new McpToolError('rust-tools', 'generateTest', 'provider crashed')],
-    ['tool', () => new ToolExecutionError('getMemoryContext', new Error('memory unavailable'))],
-    ['generic workflow', () => new Error('unexpected workflow failure')],
+  const options = {
+    commandName: 'task',
+    context: testContext,
+    logger: createLogger({ verbose: -1 }),
+  }
+
+  test('reports option errors before running the workflow and rethrows by default', async () => {
+    const workflow = mock(async () => 'done')
+    const events: WorkflowProgressEvent[] = []
+    const invalid = { ...options, context: { ...options.context, budget: -1 } }
+    const reason = 'Budget must be a non-negative number'
+    const result = await runWorkflow(
+      workflow,
+      {},
+      {
+        ...invalid,
+        errorResult: 'structured',
+        onEvent: (event) => {
+          events.push(event)
+        },
+      },
+    )
+    expect(result).toEqual({ success: false, errorType: 'configuration', reason, summaries: [] })
+    expect(events).toEqual([{ kind: 'workflow-started' }, { kind: 'workflow-finished', success: false }])
+    await expect(runWorkflow(workflow, {}, invalid)).rejects.toThrow(reason)
+    expect(workflow).not.toHaveBeenCalled()
+  })
+
+  const errorCases: Array<[WorkflowFailureType, Error, string]> = [
+    ['configuration', new ConfigurationError('Invalid config'), 'Invalid config'],
+    ['quota', new QuotaExceededError('openai', 'gpt-test', 2, 1), 'quota exceeded'],
+    ['usage', new MessageLimitExceededError('openai', 'gpt-test', 3, 3), 'Message count: 3/3'],
+    ['authentication', new AuthenticationError('openai', 'gpt-test'), 'openai authentication failed'],
+    ['model_access', new ModelAccessError('openai', 'gpt-test', 403), 'HTTP 403'],
+    ['provider', new ProviderUnavailableError('openai', 'gpt-test', 503), 'HTTP 503'],
+    ['mcp', new McpToolError('rust-tools', 'generateTest', 'provider crashed'), "Tool 'generateTest' on server 'rust-tools' failed"],
+    [
+      'tool',
+      new ToolExecutionError('getMemoryContext', new Error('memory unavailable')),
+      "Tool 'getMemoryContext' failed: memory unavailable",
+    ],
+    ['workflow', new Error('unexpected workflow failure'), 'unexpected workflow failure'],
+    ['user_cancelled', new UserCancelledError('Skip this step'), 'Skip this step'],
   ]
 
-  for (const [errorType, createError] of errorCases) {
-    test(`returns ${errorType} failures as Error exit reasons without an event callback`, async () => {
-      const logger = createTestLogger()
-      const error = createError()
+  for (const [errorType, error, message] of errorCases) {
+    test(`preserves ${errorType} failures in structured and terminal results`, async () => {
+      const workflow = async () => {
+        throw error
+      }
+      const structured = await runWorkflow(workflow, {}, { ...options, errorResult: 'structured' })
+      expect(structured).toEqual({ success: false, reason: error.message, summaries: [], errorType })
+      expect(structured.reason).toContain(message)
 
-      const result = await runWorkflow(
-        async () => {
-          throw error
-        },
-        {},
-        {
-          commandName: 'task',
-          context: {
-            apiProvider: 'deepseek',
-            model: 'deepseek-chat',
-            apiKey: 'test-key',
-            silent: true,
-          },
-          logger,
-          errorResult: 'exitReason',
-        },
-      )
-
-      expect(result).toEqual({
-        type: 'Error',
-        error: {
-          message: error.message,
-          stack: error.stack,
-        },
-        messages: [],
-      })
+      const terminal = await runWorkflow(workflow, {}, { ...options, errorResult: 'exitReason' })
+      if (errorType === 'user_cancelled') {
+        expect(terminal).toEqual({ type: 'Exit', message: error.message, messages: [] })
+      } else {
+        expect(terminal).toEqual({ type: 'Error', error: { message: error.message, stack: error.stack }, messages: [] })
+      }
     })
   }
 })
@@ -480,7 +387,7 @@ test('overlapping workflow invocations keep their files, subprocesses and rules 
   const release = Promise.withResolvers<void>()
   const options = (baseDir: string) => ({
     commandName: 'code',
-    context: { baseDir, apiProvider: 'deepseek', model: 'deepseek-chat', apiKey: 'fixture', silent: true },
+    context: { ...testContext, baseDir },
     logger: createTestLogger(),
   })
   try {
