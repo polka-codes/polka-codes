@@ -1,6 +1,6 @@
 {
   "name": "@polka-codes/cli",
-  "version": "0.13.11",
+  "version": "0.13.12",
   "license": "AGPL-3.0",
   "author": "github@polka.codes",
   "repository": {
@@ -25,7 +25,7 @@
     "access": "public"
   },
   "scripts": {
-    "build": "rm -rf dist && tsc --build --force && bun run ../../scripts/fix-declaration-imports.ts dist && bun build src/index.ts --outfile dist/index.js --target node --format esm --packages external --tsconfig-override=../../tsconfig.bundle.json --external=@polka-codes/core --external=@polka-codes/cli-shared && bun build src/bin.ts --outfile dist/bin.cjs --target node --format cjs --banner '#!/usr/bin/env node' && bun run build:copy-wasm",
+    "build": "rm -rf dist && tsc --build --force && bun run ../../scripts/fix-declaration-imports.ts dist && bun build src/index.ts --outfile dist/index.js --target node --format esm --packages external --tsconfig-override=../../tsconfig.bundle.json --external=@polka-codes/core --external=@polka-codes/cli-shared && bun build src/bin.ts --outfile dist/bin.cjs --target node --format cjs --define import.meta.filename:module.filename --banner '#!/usr/bin/env node' && bun run build:copy-wasm",
     "build:copy-wasm": "mkdir -p dist && cp ../cli-shared/node_modules/sql.js/dist/sql-wasm.wasm dist/"
   },
   "dependencies": {
@@ -39,8 +39,8 @@
     "@inquirer/prompts": "^10.0.1",
     "@modelcontextprotocol/sdk": "^1.32.3",
     "@openrouter/ai-sdk-provider": "^3.1.0",
-    "@polka-codes/cli-shared": "^0.13.11",
-    "@polka-codes/core": "^0.13.11",
+    "@polka-codes/cli-shared": "^0.13.12",
+    "@polka-codes/core": "^0.13.12",
     "ai": "^7.1.15",
     "chalk": "^6.0.1",
     "commander": "^15.1.0",

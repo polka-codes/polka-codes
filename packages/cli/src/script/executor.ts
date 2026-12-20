@@ -3,16 +3,8 @@ import type { Logger, ScriptConfig } from '@polka-codes/core'
 import type { Command } from 'commander'
 import type { CliOptions } from '../options'
 import { runWorkflowFile } from '../workflows/dynamic-file'
+import { quoteShellArg } from './command'
 import { runScriptFile, ScriptValidationError } from './runner'
-
-function quoteShellArg(arg: string): string {
-  if (process.platform === 'win32') {
-    // Double backslashes before quotes and at the end of a quoted Windows argument.
-    const escaped = arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, '$1$1')
-    return `"${escaped}"`
-  }
-  return `'${arg.replace(/'/g, "'\\''")}'`
-}
 
 export async function executeScript(
   command: Command,

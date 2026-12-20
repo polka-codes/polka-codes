@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
 
-const cli = fileURLToPath(new URL('../index.ts', import.meta.url))
+const cli = fileURLToPath(new URL('../bin.ts', import.meta.url))
 const requestSchema = z.object({
   messages: z.array(z.unknown()),
   tools: z.array(z.object({ function: z.object({ name: z.string() }) })).default([]),

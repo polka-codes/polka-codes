@@ -142,6 +142,7 @@ export const codeWorkflow: WorkflowFn<
         task,
         additionalTools,
         config: input.config,
+        configPaths: input.configPaths,
         onWorkflowProgress: input.onWorkflowProgress,
         stateless,
       },

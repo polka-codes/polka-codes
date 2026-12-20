@@ -151,7 +151,7 @@ describe('MCP tool contracts', () => {
       await client.connect(
         new StdioClientTransport({
           command: process.execPath,
-          args: [join(import.meta.dirname, '../index.ts'), '--silent', 'mcp-server'],
+          args: [join(import.meta.dirname, '../bin.ts'), '--silent', 'mcp-server'],
           cwd: home,
           env: { HOME: home },
         }),

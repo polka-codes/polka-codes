@@ -2,9 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
-import { createRequire } from 'node:module'
 import { dirname, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import type { DatabaseStats, IMemoryStore, MemoryConfig, MemoryEntry, MemoryOperation, MemoryQuery } from '@polka-codes/core'
 import { DEFAULT_MEMORY_CONFIG, memoryPrioritySchema, resolveHomePath } from '@polka-codes/core'
 import initSqlJs, { type Database, type SqlJsStatic } from 'sql.js'
@@ -15,12 +13,8 @@ import { isWithinDirectory } from './utils/paths.js'
 // Re-export types from core for convenience
 export type { MemoryEntry, MemoryOperation, MemoryQuery }
 
-// Check for a WASM file beside the CommonJS entrypoint before using the module
-// directory. Bun replaces import.meta.url with a source URL in CommonJS bundles.
-const moduleWasmPath = resolve(dirname(fileURLToPath(import.meta.url)), 'sql-wasm.wasm')
-const mainModulePath = createRequire(import.meta.url).main?.filename
-const mainModuleWasmPath = mainModulePath ? resolve(dirname(mainModulePath), 'sql-wasm.wasm') : null
-const bundledWasmPath = mainModuleWasmPath && existsSync(mainModuleWasmPath) ? mainModuleWasmPath : moduleWasmPath
+// The standalone CommonJS build maps import.meta.filename to its own module.filename.
+const bundledWasmPath = resolve(dirname(import.meta.filename), 'sql-wasm.wasm')
 const hasBundledWasm = existsSync(bundledWasmPath)
 
 async function getSqlJs(): Promise<SqlJsStatic> {

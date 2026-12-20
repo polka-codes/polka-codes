@@ -36,7 +36,7 @@
     "typecheck": "tsc --noEmit",
     "prepare": "husky",
     "clean": "rm -rf packages/*/dist packages/*/tsconfig.tsbuildinfo packages/*/.tsbuildinfo packages/*/node_modules/.cache",
-    "cli": "bun run --no-check packages/cli/src/index.ts",
+    "cli": "bun run --no-check packages/cli/src/bin.ts",
     "release": "bun run scripts/release.ts",
     "release:publish": "bun run scripts/trigger-release.ts",
     "pr": "bun cli pr",

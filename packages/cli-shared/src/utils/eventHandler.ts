@@ -5,8 +5,10 @@ import chalk from 'chalk'
 import { simplifyToolParameters } from './parameterSimplifier.js'
 
 type ToolStat = { calls: number; success: number; errors: number }
-const taskToolCallStats = new Map<string, ToolStat>()
-const globalToolCallStats = new Map<string, ToolStat>()
+export type ToolCallStats = Map<string, ToolStat>
+
+// Direct cli-shared callers can aggregate multiple printers. Workflows supply their own totals.
+const defaultTotals: ToolCallStats = new Map()
 
 export function logToolCallStats(stream: Writable, statsMap: Map<string, ToolStat>, title: string) {
   const customConsole = new Console(stream, stream) as globalThis.Console
@@ -27,37 +29,27 @@ export function logToolCallStats(stream: Writable, statsMap: Map<string, ToolSta
     customConsole.log('No tools were called.')
   }
 }
-const mergeToolCallStats = (a: Map<string, ToolStat>, b: Map<string, ToolStat>) => {
-  const merged = new Map<string, ToolStat>()
-  for (const [tool, stat] of a) {
-    merged.set(tool, { ...stat })
-  }
 
-  for (const [tool, stat] of b) {
-    const existing = merged.get(tool)
-    if (existing) {
-      existing.calls += stat.calls
-      existing.success += stat.success
-      existing.errors += stat.errors
-    } else {
-      merged.set(tool, { ...stat })
-    }
-  }
-  return merged
+export function logGlobalToolCallStats(stream: Writable, verbose = 0, totals: ToolCallStats = defaultTotals) {
+  if (verbose >= 0) logToolCallStats(stream, totals, 'Global Tool Call Stats')
 }
 
-export function logGlobalToolCallStats(stream: Writable, verbose: number = 0) {
-  if (verbose < 0) {
-    return
-  }
-  const merged = mergeToolCallStats(globalToolCallStats, taskToolCallStats)
-
-  logToolCallStats(stream, merged, 'Global Tool Call Stats')
-}
-
-export const printEvent = (verbose: number, usageMeter: UsageMeter, stream: Writable = process.stdout) => {
+export const printEvent = (
+  verbose: number,
+  usageMeter: UsageMeter,
+  stream: Writable = process.stdout,
+  totals: ToolCallStats = defaultTotals,
+) => {
   if (verbose < 0) {
     return (_event: TaskEvent) => {}
+  }
+  const taskToolCallStats: ToolCallStats = new Map()
+  function count(tool: string, field: keyof ToolStat) {
+    for (const stats of [taskToolCallStats, totals]) {
+      const entry = stats.get(tool) ?? { calls: 0, success: 0, errors: 0 }
+      entry[field]++
+      stats.set(tool, entry)
+    }
   }
   const customConsole = new Console(stream, stream) as globalThis.Console
   let hadReasoning = false
@@ -154,23 +146,17 @@ export const printEvent = (verbose: number, usageMeter: UsageMeter, stream: Writ
           const params = verbose > 1 ? event.params : simplifyToolParameters(event.tool, event.params)
           customConsole.log(chalk.yellow('\n\nTool use:', event.tool), params)
         }
-        const stats = taskToolCallStats.get(event.tool) ?? { calls: 0, success: 0, errors: 0 }
-        stats.calls++
-        taskToolCallStats.set(event.tool, stats)
+        count(event.tool, 'calls')
         break
       }
       case TaskEventKind.ToolReply: {
-        const stats = taskToolCallStats.get(event.tool) ?? { calls: 0, success: 0, errors: 0 }
-        stats.success++
-        taskToolCallStats.set(event.tool, stats)
+        count(event.tool, 'success')
         break
       }
       case TaskEventKind.ToolError: {
         customConsole.error(chalk.red('\n\nTool error:', event.tool))
         customConsole.error(event.error)
-        const stats = taskToolCallStats.get(event.tool) ?? { calls: 0, success: 0, errors: 0 }
-        stats.errors++
-        taskToolCallStats.set(event.tool, stats)
+        count(event.tool, 'errors')
         break
       }
       case TaskEventKind.UsageExceeded:
@@ -188,13 +174,6 @@ export const printEvent = (verbose: number, usageMeter: UsageMeter, stream: Writ
             }
             break
           }
-        }
-        for (const [tool, taskStats] of taskToolCallStats.entries()) {
-          const globalStats = globalToolCallStats.get(tool) ?? { calls: 0, success: 0, errors: 0 }
-          globalStats.calls += taskStats.calls
-          globalStats.success += taskStats.success
-          globalStats.errors += taskStats.errors
-          globalToolCallStats.set(tool, globalStats)
         }
         if (verbose > 0) {
           logToolCallStats(stream, taskToolCallStats, 'Task Tool Call Stats')
