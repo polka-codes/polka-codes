@@ -29,27 +29,40 @@ function cachedContext(responses: JsonResponseMessage[]) {
 }
 
 describe('dynamic workflow cache identity', () => {
-  test('passes runtime input only to built-in workflows, preserving user arguments', async () => {
+  test('merges parent input, state, child overrides and built-in runtime options in order', async () => {
     const fixture = cachedContext([
+      { role: 'assistant', content: '"refined"' },
       {
         role: 'assistant',
-        content: [{ type: 'tool-call', toolCallId: 'one', toolName: 'runWorkflow', input: { workflowId: 'inspect' } }],
+        content: [
+          { type: 'tool-call', toolCallId: 'one', toolName: 'runWorkflow', input: { workflowId: 'inspect', input: { scope: 'UI' } } },
+        ],
       },
       { role: 'assistant', content: 'Finished' },
     ])
     const run = createDynamicWorkflow<AgentToolRegistry>(
-      { workflows: { main: { task: 'Delegate', steps: [{ id: 'delegate', task: 'Call inspect', tools: ['runWorkflow'] }] } } },
+      {
+        workflows: {
+          main: {
+            task: 'Delegate',
+            steps: [
+              { id: 'prepare', task: 'Refine the plan', output: 'plan' },
+              { id: 'delegate', task: 'Call inspect', tools: ['runWorkflow'] },
+            ],
+          },
+        },
+      },
       {
         toolInfo: [],
         builtInWorkflows: {
           inspect: async (input: unknown) => {
-            expect(input).toEqual({ task: 'Inspect the UI', interactive: false })
+            expect(input).toEqual({ task: 'Inspect the UI', plan: 'refined', scope: 'UI', interactive: false })
             return 'Inspected'
           },
         },
       },
     )
-    await run('main', { task: 'Inspect the UI', interactive: true }, fixture.context, { interactive: false })
+    await run('main', { task: 'Inspect the UI', plan: 'draft', scope: 'all', interactive: true }, fixture.context, { interactive: false })
     expect(fixture.events).toContainEqual(
       expect.objectContaining({ kind: TaskEventKind.ToolReply, content: { type: 'json', value: 'Inspected' } }),
     )

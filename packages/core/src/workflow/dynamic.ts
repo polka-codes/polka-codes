@@ -340,43 +340,26 @@ function validateAndApplyDefaults(
   return validatedInput
 }
 
-function createRunWorkflowFn<
-  TTools extends ToolRegistry,
-  TContext extends BaseWorkflowContext<TTools> = BaseWorkflowContext<TTools>,
->(args: {
+// Keep the step's cache scope and cancellation signal separate from the shared workflow state.
+type WorkflowRun<TContext> = {
+  workflowId: string
   input: Record<string, unknown>
   state: Record<string, unknown>
-  context: TContext
+  options: DynamicWorkflowRunnerOptions
   runInternal: (
     workflowId: string,
     input: Record<string, unknown>,
     context: TContext,
     inheritedState: Record<string, unknown>,
   ) => Promise<unknown>
-}) {
-  return async (subWorkflowId: string, subInput?: Record<string, unknown>) => {
-    const mergedInput = { ...args.input, ...args.state, ...(subInput ?? {}) }
-    return await args.runInternal(subWorkflowId, mergedInput, args.context, args.state)
-  }
 }
 
-async function executeStepWithAgent<
-  TTools extends ToolRegistry,
-  TContext extends BaseWorkflowContext<TTools> = BaseWorkflowContext<TTools>,
->(
+async function executeStepWithAgent<TContext extends BaseWorkflowContext<ToolRegistry>>(
   stepDef: WorkflowStepDefinition,
-  workflowId: string,
-  input: Record<string, unknown>,
-  state: Record<string, unknown>,
+  run: WorkflowRun<TContext>,
   context: TContext,
-  options: DynamicWorkflowRunnerOptions,
-  runInternal: (
-    workflowId: string,
-    input: Record<string, unknown>,
-    context: TContext,
-    inheritedState: Record<string, unknown>,
-  ) => Promise<unknown>,
 ): Promise<unknown> {
+  const { workflowId, input, state, options, runInternal } = run
   const tools = context.tools as unknown as WorkflowTools<AgentToolRegistry>
   if (typeof tools.generateText !== 'function' || typeof tools.invokeTool !== 'function' || typeof tools.taskEvent !== 'function') {
     throw new Error(
@@ -456,8 +439,6 @@ Use tools when needed. Report the observed result or the specific blocker if the
     2,
   )
 
-  const runWorkflow = createRunWorkflowFn({ input, state, context, runInternal })
-
   const agentTools: WorkflowTools<AgentToolRegistry> = {
     generateText: tools.generateText.bind(tools),
     taskEvent: tools.taskEvent.bind(tools),
@@ -482,7 +463,8 @@ Use tools when needed. Report the observed result or the specific blocker if the
           }
         }
         try {
-          const output = await runWorkflow(subWorkflowId, subInput)
+          const mergedInput = { ...input, ...state, ...subInput }
+          const output = await runInternal(subWorkflowId, mergedInput, context, state)
           const jsonResult: ToolResponseResult = { type: 'json', value: output as never }
           return { success: true, message: jsonResult }
         } catch (error) {
@@ -538,24 +520,15 @@ Use tools when needed. Report the observed result or the specific blocker if the
   throw new Error(`Agent step '${stepDef.id}' in workflow '${workflowId}' exited unexpectedly with unhandled type`)
 }
 
-async function executeStep<TTools extends ToolRegistry, TContext extends BaseWorkflowContext<TTools> = BaseWorkflowContext<TTools>>(
+async function executeStep<TContext extends BaseWorkflowContext<ToolRegistry>>(
   stepDef: WorkflowStepDefinition,
-  workflowId: string,
-  input: Record<string, unknown>,
-  state: Record<string, unknown>,
+  run: WorkflowRun<TContext>,
   context: TContext,
-  options: DynamicWorkflowRunnerOptions,
-  runInternal: (
-    workflowId: string,
-    input: Record<string, unknown>,
-    context: TContext,
-    inheritedState: Record<string, unknown>,
-  ) => Promise<unknown>,
 ): Promise<unknown> {
   const executeStepLogic = async (stepContext: TContext): Promise<unknown> => {
     stepContext.signal?.throwIfAborted()
     context.logger.debug(`[Step] Executing step '${stepDef.id}' with agent`)
-    const result = await executeStepWithAgent(stepDef, workflowId, input, state, stepContext, options, runInternal)
+    const result = await executeStepWithAgent(stepDef, run, stepContext)
     context.logger.debug(`[Step] Agent execution completed for step '${stepDef.id}'`)
     return result
   }
@@ -569,7 +542,7 @@ async function executeStep<TTools extends ToolRegistry, TContext extends BaseWor
     let timeoutId: ReturnType<typeof setTimeout> | undefined
     const timeoutPromise = new Promise<never>((_, reject) => {
       timeoutId = setTimeout(() => {
-        const error = new Error(`Step '${stepDef.id}' in workflow '${workflowId}' timed out after ${stepDef.timeout}ms`)
+        const error = new Error(`Step '${stepDef.id}' in workflow '${run.workflowId}' timed out after ${stepDef.timeout}ms`)
         controller.abort(error)
         reject(error)
       }, timeout)
@@ -652,24 +625,13 @@ function getStepId(step: WorkflowControlFlowStep): string {
 /**
  * Execute a single control flow step (basic step, while loop, if/else, break, continue)
  */
-async function executeControlFlowStep<
-  TTools extends ToolRegistry,
-  TContext extends BaseWorkflowContext<TTools> = BaseWorkflowContext<TTools>,
->(
+async function executeControlFlowStep<TContext extends BaseWorkflowContext<ToolRegistry>>(
   step: WorkflowControlFlowStep,
-  workflowId: string,
-  input: Record<string, unknown>,
-  state: Record<string, unknown>,
+  run: WorkflowRun<TContext>,
   context: TContext,
-  options: DynamicWorkflowRunnerOptions,
-  runInternal: (
-    workflowId: string,
-    input: Record<string, unknown>,
-    context: TContext,
-    inheritedState: Record<string, unknown>,
-  ) => Promise<unknown>,
   loopDepth: number,
 ): Promise<{ result: unknown; shouldBreak: boolean; shouldContinue: boolean }> {
+  const { workflowId, input, state, options } = run
   // Handle break statement
   if (isBreakStep(step)) {
     if (loopDepth === 0) {
@@ -718,12 +680,8 @@ async function executeControlFlowStep<
       for (const [index, bodyStep] of step.while.steps.entries()) {
         const { result, shouldBreak, shouldContinue } = await executeControlFlowStep(
           bodyStep,
-          workflowId,
-          input,
-          state,
+          run,
           withStepScope(context, `iteration:${iterationCount}/step:${index}`),
-          options,
-          runInternal,
           loopDepth + 1,
         )
 
@@ -776,12 +734,8 @@ async function executeControlFlowStep<
     for (const [index, branchStep] of branchSteps.entries()) {
       const { result, shouldBreak, shouldContinue } = await executeControlFlowStep(
         branchStep,
-        workflowId,
-        input,
-        state,
+        run,
         withStepScope(context, `${branchName}/step:${index}`),
-        options,
-        runInternal,
         loopDepth,
       )
 
@@ -820,12 +774,8 @@ async function executeControlFlowStep<
       for (const [index, tryStepItem] of tryStep.try.trySteps.entries()) {
         const { result, shouldBreak, shouldContinue } = await executeControlFlowStep(
           tryStepItem,
-          workflowId,
-          input,
-          state,
+          run,
           withStepScope(context, `try/step:${index}`),
-          options,
-          runInternal,
           loopDepth,
         )
 
@@ -855,12 +805,8 @@ async function executeControlFlowStep<
       for (const [index, catchStepItem] of tryStep.try.catchSteps.entries()) {
         const { result, shouldBreak, shouldContinue } = await executeControlFlowStep(
           catchStepItem,
-          workflowId,
-          input,
-          state,
+          run,
           withStepScope(context, `catch/step:${index}`),
-          options,
-          runInternal,
           loopDepth,
         )
 
@@ -886,7 +832,7 @@ async function executeControlFlowStep<
 
   // Handle basic step (must be WorkflowStepDefinition at this point)
   const stepDef = step as WorkflowStepDefinition
-  const stepResult = await executeStep(stepDef, workflowId, input, state, context, options, runInternal)
+  const stepResult = await executeStep(stepDef, run, context)
 
   return { result: stepResult, shouldBreak: false, shouldContinue: false }
 }
@@ -907,12 +853,7 @@ export function createDynamicWorkflow<
   if (!validation.success) throw new Error(`Workflow validation failed:\n${validation.errors.join('\n')}`)
 
   return async (workflowId: string, input: Record<string, unknown>, context: TContext, builtInInput?: Record<string, unknown>) => {
-    const runInternal = async (
-      workflowId: string,
-      input: Record<string, unknown>,
-      context: TContext,
-      inheritedState: Record<string, unknown>,
-    ): Promise<unknown> => {
+    const runInternal: WorkflowRun<TContext>['runInternal'] = async (workflowId, input, context, inheritedState) => {
       context = withStepScope(context, `workflow:${encodeURIComponent(workflowId)}`)
       const workflow = definition.workflows[workflowId]
       if (!workflow) {
@@ -933,6 +874,7 @@ export function createDynamicWorkflow<
       context.logger.debug(`[Workflow] Steps: ${workflow.steps.map((s) => ('id' in s ? s.id : '<control flow>')).join(', ')}`)
 
       const state: Record<string, unknown> = { ...inheritedState }
+      const run: WorkflowRun<TContext> = { workflowId, input: validatedInput, state, options, runInternal }
       let lastOutput: unknown
 
       for (let i = 0; i < workflow.steps.length; i++) {
@@ -942,16 +884,7 @@ export function createDynamicWorkflow<
         context.logger.info(`[Workflow] Step ${i + 1}/${workflow.steps.length}: ${stepId}`)
 
         // Execute control flow step
-        const { result } = await executeControlFlowStep(
-          stepDef,
-          workflowId,
-          validatedInput,
-          state,
-          withStepScope(context, `step:${i}`),
-          options,
-          runInternal,
-          0, // loop depth
-        )
+        const { result } = await executeControlFlowStep(stepDef, run, withStepScope(context, `step:${i}`), 0)
 
         lastOutput = result
 
