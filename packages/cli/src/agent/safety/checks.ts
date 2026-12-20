@@ -1,174 +1,55 @@
-import type { Logger } from '@polka-codes/core'
-import type { SafetyCheckResult, Task } from '../types'
+import type { CliWorkflowContext, SafetyCheck, SafetyCheckResult, Task } from '../types'
 
-/**
- * Performs safety checks before task execution
- */
-export class SafetyChecker {
-  #tools: any
+type ExecuteCommand = CliWorkflowContext['tools']['executeCommand']
+const criticalFiles = ['package.json', 'tsconfig.json', '.env', '.gitignore', 'yarn.lock', 'package-lock.json', 'bun.lock']
 
-  constructor(_logger: Logger, tools: any) {
-    this.#tools = tools
+async function readGit(execute: ExecuteCommand, command: string): Promise<string | undefined> {
+  try {
+    const result = await execute({ command, shell: true })
+    if (result.exitCode === 0) return result.stdout.trim()
+  } catch {
+    // The Git checks are advisory. An unavailable command produces a warning.
   }
+}
 
-  /**
-   * Perform pre-execution safety checks
-   */
-  async preExecutionCheck(task: Task): Promise<SafetyCheckResult> {
-    const checks: any[] = []
+function checkStatus(status: string | undefined): SafetyCheck {
+  const name = 'uncommitted-changes'
+  if (status === undefined) return { name, passed: false, action: 'warn', message: 'Could not check git status' }
+  if (status) return { name, passed: false, action: 'warn', message: 'Repository has uncommitted changes before commit task' }
+  return { name, passed: true, action: 'ignore', message: 'Repository is clean' }
+}
 
-    // Check 1: Repository has uncommitted changes
-    checks.push(await this.checkUncommittedChanges(task))
-
-    // Check 2: Task affects critical files
-    checks.push(await this.checkCriticalFiles(task))
-
-    // Check 3: Working branch is clean
-    checks.push(await this.checkWorkingBranch(task))
-
-    const failed = checks.filter((c) => !c.passed && c.action === 'block')
-    const warnings = checks.filter((c) => !c.passed && c.action === 'warn')
-    const _passed = checks.filter((c) => c.passed)
-
+function checkBranch(branch: string | undefined): SafetyCheck {
+  const name = 'working-branch'
+  if (branch === undefined) return { name, passed: false, action: 'warn', message: 'Could not determine current branch' }
+  if (branch === 'main' || branch === 'master') {
     return {
-      safe: failed.length === 0,
-      checks,
-      failed,
-      warnings,
+      name,
+      passed: false,
+      action: 'warn',
+      message: `Committing directly to ${branch} branch`,
+      error: `Consider creating a feature branch instead of committing to ${branch}`,
     }
   }
+  return { name, passed: true, action: 'ignore', message: `Working on branch: ${branch}` }
+}
 
-  /**
-   * Check multiple tasks
-   */
-  async checkTasks(tasks: Task[]): Promise<SafetyCheckResult> {
-    const allChecks: any[] = []
-    const allFailed: any[] = []
-    const allWarnings: any[] = []
+function checkFiles(task: Task): SafetyCheck {
+  const name = 'critical-files'
+  const files = task.files.filter((file) => criticalFiles.some((pattern) => file.includes(pattern))).join(', ')
+  if (files)
+    return { name, passed: false, action: 'warn', message: `Task affects critical files: ${files}`, error: `Critical files: ${files}` }
+  return { name, passed: true, action: 'ignore', message: 'No critical files affected' }
+}
 
-    for (const task of tasks) {
-      const result = await this.preExecutionCheck(task)
-      allChecks.push(...result.checks)
-      allFailed.push(...result.failed)
-      allWarnings.push(...result.warnings)
-    }
-
-    return {
-      safe: allFailed.length === 0,
-      checks: allChecks,
-      failed: allFailed,
-      warnings: allWarnings,
-    }
-  }
-
-  /**
-   * Check for uncommitted changes
-   */
-  private async checkUncommittedChanges(task: Task): Promise<any> {
-    try {
-      const result = await this.#tools.executeCommand({
-        command: 'git status --porcelain',
-        shell: true,
-      })
-
-      const hasChanges = result.stdout.trim().length > 0
-
-      if (hasChanges && task.type === 'commit') {
-        return {
-          name: 'uncommitted-changes',
-          passed: false,
-          message: 'Repository has uncommitted changes before commit task',
-          action: 'warn',
-        }
-      }
-
-      return {
-        name: 'uncommitted-changes',
-        passed: true,
-        message: hasChanges ? 'Repository has uncommitted changes' : 'Repository is clean',
-        action: 'ignore',
-      }
-    } catch {
-      return {
-        name: 'uncommitted-changes',
-        passed: true,
-        message: 'Could not check git status',
-        action: 'ignore',
-      }
-    }
-  }
-
-  /**
-   * Check for critical files
-   */
-  private async checkCriticalFiles(task: Task): Promise<any> {
-    const criticalPatterns = [
-      'package.json',
-      'tsconfig.json',
-      '.env',
-      '.gitignore',
-      'yarn.lock',
-      'package-lock.json',
-      'bun.lock',
-      'bun.lockb',
-    ]
-
-    const affectedCritical = task.files.filter((file) => criticalPatterns.some((pattern) => file.includes(pattern)))
-
-    if (affectedCritical.length > 0) {
-      return {
-        name: 'critical-files',
-        passed: false,
-        message: `Task affects critical files: ${affectedCritical.join(', ')}`,
-        action: 'warn',
-        error: `Critical files: ${affectedCritical.join(', ')}`,
-      }
-    }
-
-    return {
-      name: 'critical-files',
-      passed: true,
-      message: 'No critical files affected',
-      action: 'ignore',
-    }
-  }
-
-  /**
-   * Check working branch
-   */
-  private async checkWorkingBranch(task: Task): Promise<any> {
-    try {
-      const result = await this.#tools.executeCommand({
-        command: 'git branch --show-current',
-        shell: true,
-      })
-
-      const currentBranch = result.stdout.trim()
-
-      // Check if we're on main/master
-      if ((currentBranch === 'main' || currentBranch === 'master') && task.type === 'commit') {
-        return {
-          name: 'working-branch',
-          passed: false,
-          message: `Committing directly to ${currentBranch} branch`,
-          action: 'warn',
-          error: `Consider creating a feature branch instead of committing to ${currentBranch}`,
-        }
-      }
-
-      return {
-        name: 'working-branch',
-        passed: true,
-        message: `Working on branch: ${currentBranch}`,
-        action: 'ignore',
-      }
-    } catch {
-      return {
-        name: 'working-branch',
-        passed: true,
-        message: 'Could not determine current branch',
-        action: 'ignore',
-      }
-    }
-  }
+export async function checkTasks(tasks: Task[], execute: ExecuteCommand): Promise<SafetyCheckResult> {
+  const hasCommit = tasks.some((task) => task.type === 'commit')
+  const status = hasCommit ? await readGit(execute, 'git status --porcelain') : undefined
+  const branch = hasCommit ? await readGit(execute, 'git branch --show-current') : undefined
+  const checks = tasks.flatMap((task) =>
+    task.type === 'commit' ? [checkStatus(status), checkFiles(task), checkBranch(branch)] : [checkFiles(task)],
+  )
+  const failed = checks.filter((check) => !check.passed && check.action === 'block')
+  const warnings = checks.filter((check) => !check.passed && check.action === 'warn')
+  return { safe: failed.length === 0, checks, failed, warnings }
 }

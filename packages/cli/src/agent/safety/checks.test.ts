@@ -1,107 +1,51 @@
-import { beforeEach, describe, expect, it, mock } from 'bun:test'
-import type { Logger } from '@polka-codes/core'
-import { Priority, type Task } from '../types'
-import { SafetyChecker } from './checks'
+import { expect, mock, test } from 'bun:test'
+import { createTask } from '../test-fixtures'
+import type { CliWorkflowContext } from '../types'
+import { checkTasks } from './checks'
 
-// Mock Logger
-const mockLogger = {
-  info: mock(() => {}),
-  warn: mock(() => {}),
-  error: mock(() => {}),
-} as unknown as Logger
+type Execute = CliWorkflowContext['tools']['executeCommand']
 
-// Mock Tools
-const mockExecuteCommand = mock(async (_args: { command: string }) => ({ stdout: '', stderr: '', exitCode: 0 }))
-const mockTools = {
-  executeCommand: mockExecuteCommand,
-}
+test('one git snapshot covers every commit while critical file warnings remain task-specific', async () => {
+  const executeCommand = mock<Execute>(async ({ command }) => ({
+    stdout: command === 'git status --porcelain' ? ' M edited.ts\n' : 'main\n',
+    stderr: '',
+    exitCode: 0,
+  }))
+  const result = await checkTasks(
+    [createTask({ files: ['packages/core/package.json'] }), createTask({ type: 'commit' }), createTask({ type: 'commit' })],
+    executeCommand,
+  )
+  expect(executeCommand.mock.calls.map(([input]) => input.command)).toEqual(['git status --porcelain', 'git branch --show-current'])
+  expect(result.safe).toBe(true)
+  expect(result.warnings.map((w) => w.name)).toEqual([
+    'critical-files',
+    'uncommitted-changes',
+    'working-branch',
+    'uncommitted-changes',
+    'working-branch',
+  ])
+  expect(result.warnings[0].message).toContain('packages/core/package.json')
+})
 
-describe('SafetyChecker', () => {
-  let checker: SafetyChecker
+test('non-commit tasks check their files without inspecting git', async () => {
+  const run = mock<Execute>()
+  const result = await checkTasks([createTask({ files: ['bun.lockb'] })], run)
+  expect(run).not.toHaveBeenCalled()
+  expect(result.warnings.map((w) => w.name)).toEqual(['critical-files'])
+})
 
-  const createTask = (overrides: Partial<Task> = {}): Task => ({
-    id: 'test-task',
-    type: 'feature',
-    title: 'Test Task',
-    description: 'Description',
-    priority: Priority.MEDIUM,
-    complexity: 'medium',
-    dependencies: [],
-    estimatedTime: 10,
-    status: 'pending',
-    files: [],
-    workflow: 'code',
-    workflowInput: {},
-    retryCount: 0,
-    createdAt: Date.now(),
-    ...overrides,
-  })
+test('a clean feature branch needs no warnings', async () => {
+  const executeCommand: Execute = async ({ command }) => ({ stdout: command.includes('branch') ? 'feature' : '', exitCode: 0, stderr: '' })
+  const result = await checkTasks([createTask({ type: 'commit' })], executeCommand)
+  expect(result.warnings).toEqual([])
+  expect(result.failed).toEqual([])
+})
 
-  beforeEach(() => {
-    mockExecuteCommand.mockClear()
-    checker = new SafetyChecker(mockLogger, mockTools)
-  })
-
-  describe('checkTasks', () => {
-    it('should pass when all checks pass', async () => {
-      mockExecuteCommand.mockResolvedValue({ stdout: '', stderr: '', exitCode: 0 }) // Clean git status
-
-      const task = createTask()
-      const result = await checker.checkTasks([task])
-
-      expect(result.safe).toBe(true)
-      expect(result.failed).toHaveLength(0)
-    })
-
-    it('should warn on uncommitted changes for commit tasks', async () => {
-      mockExecuteCommand.mockImplementation(async ({ command }: { command: string }) => {
-        if (command.includes('git status')) {
-          return { stdout: 'M file.ts', stderr: '', exitCode: 0 }
-        }
-        return { stdout: 'feature-branch', stderr: '', exitCode: 0 }
-      })
-
-      const task = createTask({ type: 'commit' })
-      const result = await checker.checkTasks([task])
-
-      expect(result.safe).toBe(true) // It's a warning, not a block
-      expect(result.warnings).toHaveLength(1)
-      expect(result.warnings[0].name).toBe('uncommitted-changes')
-    })
-
-    it('should warn when affecting critical files', async () => {
-      mockExecuteCommand.mockResolvedValue({ stdout: '', stderr: '', exitCode: 0 })
-
-      const task = createTask({ files: ['package.json'] })
-      const result = await checker.checkTasks([task])
-
-      expect(result.safe).toBe(true) // Warning
-      expect(result.warnings).toHaveLength(1)
-      expect(result.warnings[0].name).toBe('critical-files')
-    })
-
-    it('should warn when committing to main branch', async () => {
-      mockExecuteCommand.mockImplementation(async ({ command }: { command: string }) => {
-        if (command.includes('git branch')) {
-          return { stdout: 'main', stderr: '', exitCode: 0 }
-        }
-        return { stdout: '', stderr: '', exitCode: 0 }
-      })
-
-      const task = createTask({ type: 'commit' })
-      const result = await checker.checkTasks([task])
-
-      expect(result.safe).toBe(true) // Warning
-      expect(result.warnings).toHaveLength(1)
-      expect(result.warnings[0].name).toBe('working-branch')
-    })
-
-    it('should handle multiple tasks', async () => {
-      mockExecuteCommand.mockResolvedValue({ stdout: '', stderr: '', exitCode: 0 })
-      const tasks = [createTask(), createTask()]
-      const result = await checker.checkTasks(tasks)
-      expect(result.safe).toBe(true)
-      expect(result.checks.length).toBeGreaterThan(0)
-    })
-  })
+test('unavailable git details do not imply a clean repository', async () => {
+  const executeCommand = mock<Execute>()
+    .mockResolvedValueOnce({ exitCode: 128, stdout: '', stderr: 'not a git repository' })
+    .mockRejectedValueOnce(new Error('git not found'))
+  const result = await checkTasks([createTask({ type: 'commit' })], executeCommand)
+  expect(result.safe).toBe(true)
+  expect(result.warnings.map((w) => w.name)).toEqual(['uncommitted-changes', 'working-branch'])
 })

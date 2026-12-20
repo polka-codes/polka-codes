@@ -7,7 +7,7 @@ import { createContinuousImprovementLoop } from './improvement-loop'
 import { MetricsCollector } from './metrics'
 import { createPlan } from './planner'
 import { ApprovalManager } from './safety/approval'
-import { SafetyChecker } from './safety/checks'
+import { checkTasks } from './safety/checks'
 import { InterruptHandler } from './safety/interrupt'
 import { acquireSession } from './session'
 import { AgentStateManager } from './state-manager'
@@ -38,7 +38,6 @@ export class AutonomousAgent {
   #logger: Logger
   readonly #metrics = new MetricsCollector()
   #approvalManager: ApprovalManager
-  #safetyChecker: SafetyChecker
   #session?: { lock: FileLock; interrupts: InterruptHandler }
   #goalDecomposer: GoalDecomposer
   #taskExecutor: TaskExecutor
@@ -59,7 +58,6 @@ export class AutonomousAgent {
     this.#stateManager = new AgentStateManager(stateDir, context.sessionId)
     this.#logger = context.logger
     this.#approvalManager = new ApprovalManager(this.#logger, config)
-    this.#safetyChecker = new SafetyChecker(this.#logger, context.tools)
     this.#goalDecomposer = new GoalDecomposer(context)
     this.#taskExecutor = new TaskExecutor(context)
 
@@ -185,7 +183,8 @@ export class AutonomousAgent {
       // 2. Safety check
       this.#logger.info('[Run] Phase 2: Checking safety...')
 
-      const safetyResult = await this.#safetyChecker.checkTasks(decomposition.tasks)
+      const safetyResult = await checkTasks(decomposition.tasks, this.#context.tools.executeCommand)
+      for (const warning of safetyResult.warnings) this.#logger.debug('[Run]', warning.message)
 
       if (!safetyResult.safe) {
         const violations = safetyResult.failed.map((f) => f.message).join(', ')
