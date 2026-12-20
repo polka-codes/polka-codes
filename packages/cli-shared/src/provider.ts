@@ -3,7 +3,7 @@ import { dirname, resolve } from 'node:path'
 import { vertex } from '@ai-sdk/google-vertex'
 import type { LanguageModelV4 } from '@ai-sdk/provider'
 import { input, select } from '@inquirer/prompts'
-import type { CommandResult, IMemoryStore, MemoryProvider, TodoItem, ToolProvider } from '@polka-codes/core'
+import type { CommandResult, IMemoryStore, MemoryProvider, TodoItem, TodoProvider, ToolProvider } from '@polka-codes/core'
 import { generateText, stepCountIs } from 'ai'
 import ignore from 'ignore'
 import { lookup } from 'mime-types'
@@ -13,29 +13,7 @@ import { isWithinDirectory } from './utils/paths.js'
 import { searchFiles } from './utils/searchFiles.js'
 import { spawnCommand } from './utils/spawnCommand.js'
 
-export interface ProviderDataStore<T> {
-  read(): Promise<T | undefined>
-  write(data: T): Promise<void>
-}
-
-export interface TodoItemStore {
-  read(): Promise<TodoItem[]>
-  write(data: TodoItem[]): Promise<void>
-}
-
-export class InMemoryStore<T> implements ProviderDataStore<T> {
-  #data: T | undefined
-
-  async read() {
-    return this.#data
-  }
-
-  async write(data: T) {
-    this.#data = data
-  }
-}
-
-type MemoryStore = ProviderDataStore<Record<string, string>> | Pick<IMemoryStore, 'readMemory' | 'updateMemory' | 'selectMemory'>
+type MemoryStore = Pick<IMemoryStore, 'readMemory' | 'updateMemory' | 'selectMemory'>
 
 export type ProviderOptions = {
   cwd?: string
@@ -50,7 +28,6 @@ export type ProviderOptions = {
   summarizeOutput?: (stdout: string, stderr: string) => Promise<string | undefined>
   summaryThreshold?: number
   memoryStore?: MemoryStore
-  todoItemStore?: ProviderDataStore<TodoItem[]>
   getModel?: (command: string) => LanguageModelV4 | undefined
   yes?: boolean
 }
@@ -63,9 +40,9 @@ function notifyCommandObserver<T>(callback: ((value: T) => void) | undefined, va
   }
 }
 
-function createMemoryProvider(store: MemoryStore = new InMemoryStore<Record<string, string>>()): MemoryProvider {
+function createMemoryProvider(store?: MemoryStore): MemoryProvider {
   const defaultTopic = ':default:'
-  if ('readMemory' in store) {
+  if (store) {
     return {
       readMemory: (topic = defaultTopic) => store.readMemory(topic),
       updateMemory: (operation, topic, content) => store.updateMemory(operation, topic ?? defaultTopic, content),
@@ -73,19 +50,62 @@ function createMemoryProvider(store: MemoryStore = new InMemoryStore<Record<stri
     }
   }
 
+  const topics: Record<string, string | undefined> = Object.create(null)
   return {
-    readMemory: async (topic = defaultTopic) => (await store.read())?.[topic],
-    listMemoryTopics: async () => Object.keys((await store.read()) ?? {}),
-    updateMemory: async (operation, topic, content) => {
-      const name = topic ?? defaultTopic
-      const data = (await store.read()) ?? {}
+    readMemory: async (topic = defaultTopic) => topics[topic],
+    listMemoryTopics: async () => Object.keys(topics),
+    updateMemory: async (operation, topic = defaultTopic, content) => {
       if (operation === 'remove') {
-        delete data[name]
-      } else {
-        if (content === undefined) throw new Error(`Content is required for ${operation} operation.`)
-        data[name] = operation === 'append' ? `${data[name] || ''}\n${content}` : content
+        delete topics[topic]
+        return
       }
-      await store.write(data)
+      if (content === undefined) throw new Error(`Content is required for ${operation} operation.`)
+      topics[topic] = operation === 'append' ? `${topics[topic] ?? ''}\n${content}` : content
+    },
+  }
+}
+
+function createTodoProvider(): TodoProvider {
+  const items: TodoItem[] = []
+
+  function getItem(id: string, label = 'To-do item') {
+    const item = items.find((item) => item.id === id)
+    if (!item) throw new Error(`${label} with id ${id} not found`)
+    return item
+  }
+
+  function children(parentId?: string | null) {
+    const prefix = parentId ? `${parentId}.` : ''
+    return items.filter(({ id }) => id.startsWith(prefix) && !id.includes('.', prefix.length))
+  }
+
+  return {
+    async listTodoItems(id, status) {
+      if (id) getItem(id)
+      const siblings = children(id)
+      return status ? siblings.filter((item) => item.status === status) : siblings
+    },
+    async getTodoItem(id) {
+      const item = getItem(id)
+      return { ...item, subItems: children(id).map(({ id, title }) => ({ id, title })) }
+    },
+    async updateTodoItem(input) {
+      const { parentId, title, description, status } = input
+      if (input.operation === 'add') {
+        if (!title) throw new Error('Title is required for add operation')
+        if (parentId) getItem(parentId, 'Parent to-do item')
+        // Items are append-only, so sibling order is also the numeric ID order.
+        const next = children(parentId).length + 1
+        const id = parentId ? `${parentId}.${next}` : String(next)
+        items.push({ id, title, description: description ?? '', status: status ?? 'open' })
+        return { id }
+      }
+      if (!input.id) throw new Error('ID is required for update operation')
+      const item = getItem(input.id)
+      if (title != null) item.title = title
+      if (description != null) item.description = description
+      if (status != null) item.status = status
+      return { id: item.id }
     },
   }
 }
@@ -152,119 +172,14 @@ function runCommand(command: string, args: string[] | undefined, options: Provid
   })
 }
 
-export const getProvider = (providerOptions: ProviderOptions = {}): ToolProvider => {
+export const getProvider = (providerOptions: ProviderOptions = {}) => {
   const cwd = resolve(providerOptions.cwd ?? process.cwd())
   const options = { ...providerOptions, cwd }
   const ig = ignore().add(options.excludeFiles ?? [])
-  const todoItemStore = options.todoItemStore ?? new InMemoryStore<TodoItem[]>()
   const searchModel = options.getModel?.('search')
 
-  const provider: ToolProvider = {
-    listTodoItems: async (id?: string | null, status?: string | null) => {
-      const todoItems = (await todoItemStore.read()) ?? []
-      let items: TodoItem[]
-      if (!id) {
-        items = todoItems.filter((i) => !i.id.includes('.'))
-      } else {
-        const parent = todoItems.find((i) => i.id === id)
-        if (!parent) {
-          throw new Error(`To-do item with id ${id} not found`)
-        }
-        items = todoItems.filter((i) => i.id.startsWith(`${id}.`) && i.id.split('.').length === id.split('.').length + 1)
-      }
-
-      if (status) {
-        items = items.filter((item) => item.status === status)
-      }
-
-      items.sort((a, b) => {
-        const aParts = a.id.split('.')
-        const bParts = b.id.split('.')
-        const len = Math.min(aParts.length, bParts.length)
-        for (let i = 0; i < len; i++) {
-          const comparison = aParts[i].localeCompare(bParts[i], undefined, { numeric: true })
-          if (comparison !== 0) {
-            return comparison
-          }
-        }
-        return aParts.length - bParts.length
-      })
-
-      return items
-    },
-    getTodoItem: async (id) => {
-      const todoItems = (await todoItemStore.read()) ?? []
-      const item = todoItems.find((i) => i.id === id)
-      if (!item) {
-        throw new Error(`To-do item with id ${id} not found`)
-      }
-      const subItems = todoItems
-        .filter((i) => i.id.startsWith(`${id}.`) && i.id.split('.').length === id.split('.').length + 1)
-        .map(({ id, title }) => ({ id, title }))
-
-      return { ...item, subItems }
-    },
-    updateTodoItem: async (input) => {
-      const todoItems = (await todoItemStore.read()) ?? []
-      if (input.operation === 'add') {
-        const { parentId, title, description, status } = input
-        if (!title) {
-          throw new Error('Title is required for add operation')
-        }
-        let newId: string
-        if (parentId) {
-          const parent = todoItems.find((i) => i.id === parentId)
-          if (!parent) {
-            throw new Error(`Parent to-do item with id ${parentId} not found`)
-          }
-          const childItems = todoItems.filter(
-            (i) => i.id.startsWith(`${parentId}.`) && i.id.split('.').length === parentId.split('.').length + 1,
-          )
-          const maxId = childItems.reduce((max, item) => {
-            const parts = item.id.split('.')
-            const lastPart = parseInt(parts[parts.length - 1], 10)
-            return Math.max(max, lastPart)
-          }, 0)
-          newId = `${parentId}.${maxId + 1}`
-        } else {
-          const rootItems = todoItems.filter((i) => !i.id.includes('.'))
-          const maxId = rootItems.reduce((max, item) => {
-            const idNum = parseInt(item.id, 10)
-            return Math.max(max, idNum)
-          }, 0)
-          newId = `${maxId + 1}`
-        }
-        const newItem: TodoItem = {
-          id: newId,
-          title,
-          description: description ?? '',
-          status: status ?? 'open',
-        }
-        await todoItemStore.write([...todoItems, newItem])
-        return { id: newId }
-      } else {
-        // update
-        const { id } = input
-        if (!id) {
-          throw new Error('ID is required for update operation')
-        }
-        const item = todoItems.find((i) => i.id === id)
-        if (!item) {
-          throw new Error(`To-do item with id ${id} not found`)
-        }
-        if (input.title != null) {
-          item.title = input.title
-        }
-        if (input.description != null) {
-          item.description = input.description ?? ''
-        }
-        if (input.status != null) {
-          item.status = input.status
-        }
-        await todoItemStore.write(todoItems)
-        return { id }
-      }
-    },
+  const provider: ToolProvider & MemoryProvider & TodoProvider = {
+    ...createTodoProvider(),
     ...createMemoryProvider(options.memoryStore),
     readFile: async (path: string, includeIgnored: boolean): Promise<string | undefined> => {
       if (!includeIgnored && ig.ignores(path)) {

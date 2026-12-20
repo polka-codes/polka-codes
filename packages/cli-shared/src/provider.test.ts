@@ -159,6 +159,37 @@ describe('getProvider', () => {
     })
   })
 
+  it('assigns distinct IDs on concurrent to-do additions and lists only immediate children in numeric order', async () => {
+    const { listTodoItems, getTodoItem, updateTodoItem } = getProvider()
+    const parents = await Promise.all(['Release', 'Cleanup'].map((title) => updateTodoItem({ operation: 'add', title })))
+    expect(parents).toEqual([{ id: '1' }, { id: '2' }])
+    const titles = Array.from({ length: 11 }, (_, i) => `Change ${i + 1}`)
+    await Promise.all(titles.map((title) => updateTodoItem({ operation: 'add', parentId: '1', title })))
+    await updateTodoItem({ operation: 'add', parentId: '1.1', title: 'Verify' })
+    await updateTodoItem({ operation: 'update', id: '1.2', status: 'completed' })
+    expect((await listTodoItems()).map((item) => item.title)).toEqual(['Release', 'Cleanup'])
+    expect((await listTodoItems('1')).map((item) => item.title)).toEqual(titles)
+    expect(await listTodoItems('1', 'completed')).toEqual([{ id: '1.2', title: 'Change 2', description: '', status: 'completed' }])
+    expect((await getTodoItem('1.1'))?.subItems).toEqual([{ id: '1.1.1', title: 'Verify' }])
+    await expect(updateTodoItem({ operation: 'add', parentId: 'missing', title: 'No parent' })).rejects.toThrow(
+      'Parent to-do item with id missing not found',
+    )
+    await expect(listTodoItems('missing')).rejects.toThrow('To-do item with id missing not found')
+    await expect(getTodoItem('missing')).rejects.toThrow('To-do item with id missing not found')
+    await expect(updateTodoItem({ operation: 'update', id: 'missing', title: 'Missing' })).rejects.toThrow(
+      'To-do item with id missing not found',
+    )
+  })
+
+  it('keeps concurrent in-memory writes distinct even for object property names', async () => {
+    const { readMemory, updateMemory, listMemoryTopics } = getProvider()
+    await Promise.all(['one', 'two', '__proto__', 'constructor'].map((name) => updateMemory('replace', name, name)))
+    expect(await listMemoryTopics()).toEqual(['one', 'two', '__proto__', 'constructor'])
+    expect(await readMemory('__proto__')).toBe('__proto__')
+    await updateMemory('remove', 'constructor', undefined)
+    expect(await readMemory('constructor')).toBeUndefined()
+  })
+
   for (const backend of ['in-memory', 'sqlite'] as const) {
     it(`handles default and named memory topics with ${backend} storage`, async () => {
       const dir = await mkdtemp(join(tmpdir(), 'polka-provider-'))
@@ -168,7 +199,6 @@ describe('getProvider', () => {
           : undefined
       try {
         const { readMemory, updateMemory, listMemoryTopics } = getProvider({ memoryStore: store })
-        if (!readMemory || !updateMemory || !listMemoryTopics) throw new Error('Memory provider missing')
         expect(await listMemoryTopics()).toEqual([])
         await updateMemory('replace', undefined, 'original')
         await updateMemory('append', undefined, 'extra')
