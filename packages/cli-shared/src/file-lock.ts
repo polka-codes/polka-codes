@@ -1,6 +1,10 @@
 import { lstat, mkdir, mkdtemp, open, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { z } from 'zod'
+
+const LOCK_TIMEOUT_MS = 30_000
+const CLEANUP_AGE_MS = 600_000
+const CLEANUP_INTERVAL_MS = 60_000
 
 const lockDataSchema = z.object({ pid: z.number().int().positive(), acquiredAt: z.number().positive() })
 
@@ -13,77 +17,36 @@ function hasErrorCode(error: unknown, ...codes: string[]): boolean {
  * inode-specific recovery path lets only one contender retire that owner.
  */
 export class FileLock {
-  #lockfilePath: string
+  readonly #lockfilePath: string
   #attemptDirectory?: string
-  private static readonly LOCK_TIMEOUT = 30000
-  private static readonly CLEANUP_AGE = 600000 // 10 minutes - cleanup old lock files
-  private static lastCleanupTime = 0
-  private static readonly CLEANUP_THROTTLE = 60000 // Throttle cleanup to once per minute
+  static #lastCleanupTime = 0
 
-  constructor(dbPath: string) {
-    this.#lockfilePath = `${dbPath}.lock`
+  constructor(filePath: string) {
+    this.#lockfilePath = `${filePath}.lock`
   }
 
-  /**
-   * Reset the cleanup throttle. For testing purposes only.
-   */
-  static resetCleanupThrottle(): void {
-    FileLock.lastCleanupTime = 0
-  }
-
-  /**
-   * Clean up old lock files (.released.*, .stale.*, .invalid.*, .corrupt.*)
-   * Only removes files older than CLEANUP_AGE (10 minutes by default)
-   * This method is safe to call multiple times concurrently
-   * Cleanup is throttled to run at most once per minute to avoid performance impact
-   * @param force - Skip throttling and force cleanup (for testing)
-   */
-  static async cleanupOldLockFiles(dbPath: string, maxAge = FileLock.CLEANUP_AGE, force = false): Promise<void> {
-    // Throttle cleanup to avoid performance impact on high-throughput scenarios
+  async #cleanupLegacyLocks(): Promise<void> {
     const now = Date.now()
-    if (!force && now - FileLock.lastCleanupTime < FileLock.CLEANUP_THROTTLE) {
-      return
-    }
-    FileLock.lastCleanupTime = now
+    if (now - FileLock.#lastCleanupTime < CLEANUP_INTERVAL_MS) return
+    FileLock.#lastCleanupTime = now
 
+    const directory = dirname(this.#lockfilePath)
+    const prefix = `${basename(this.#lockfilePath)}.`
     try {
-      const lockDir = dirname(dbPath)
-      const dbBaseName = basename(dbPath)
-      const files = await readdir(lockDir)
+      for (const file of await readdir(directory)) {
+        if (!file.startsWith(prefix)) continue
+        const match = /^(?:released|stale|invalid|corrupt)\.(\d+)$/.exec(file.slice(prefix.length))
+        if (!match || now - Number(match[1]) <= CLEANUP_AGE_MS) continue
 
-      const now = Date.now()
-
-      for (const file of files) {
-        // Match lock file patterns: {dbBaseName}.lock.released.*, etc.
-        // Use strict prefix check to avoid matching db.sqlite-wal when looking for db.sqlite.lock.*
-        if (!file.startsWith(`${dbBaseName}.lock.`)) {
-          continue
-        }
-
-        const match = file.match(/\.lock\.(released|stale|invalid|corrupt)\.(\d+)$/)
-        if (!match) {
-          continue
-        }
-
-        const filePath = resolve(lockDir, file)
-        const timestamp = Number.parseInt(match[2], 10)
-        const age = now - timestamp
-
-        // Only remove files older than maxAge
-        if (age > maxAge) {
-          try {
-            await unlink(filePath)
-          } catch (error) {
-            // Ignore errors - file might have been deleted by another process
-            const errorCode = (error as NodeJS.ErrnoException)?.code
-            if (errorCode !== 'ENOENT') {
-              console.warn(`[FileLock] Failed to delete old lock file ${file}: ${error instanceof Error ? error.message : String(error)}`)
-            }
+        try {
+          await unlink(join(directory, file))
+        } catch (error) {
+          if (!hasErrorCode(error, 'ENOENT')) {
+            console.warn(`[FileLock] Failed to delete old lock file ${file}: ${error instanceof Error ? error.message : String(error)}`)
           }
         }
       }
     } catch (error) {
-      // Silently ignore cleanup errors - this is a maintenance task, not critical
       console.debug(`[FileLock] Cleanup encountered an error: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
@@ -121,36 +84,32 @@ export class FileLock {
       const lock = await lstat(this.#lockfilePath)
       // Old releases used a regular JSON file at this same path.
       const ownerPath = lock.isDirectory() ? join(this.#lockfilePath, 'owner.json') : this.#lockfilePath
-      const record = await open(ownerPath, 'r')
+      await using record = await open(ownerPath, 'r')
+      // Keep the observed record open so a released owner's inode cannot be reused.
+      const stat = await record.stat({ bigint: true })
+      const content = await record.readFile('utf8')
+      let parsed: unknown
       try {
-        // Keep the observed record open so a released owner's inode cannot be reused.
-        const stat = await record.stat({ bigint: true })
-        const content = await record.readFile('utf8')
-        let parsed: unknown
-        try {
-          parsed = JSON.parse(content)
-        } catch (error) {
-          if (!(error instanceof SyntaxError)) throw error
-        }
-        const owner = lockDataSchema.safeParse(parsed)
-        const acquiredAt = owner.success ? owner.data.acquiredAt : Number(stat.mtimeMs)
-        if (Date.now() - acquiredAt <= FileLock.LOCK_TIMEOUT) return
-        if (owner.success) {
-          try {
-            process.kill(owner.data.pid, 0)
-            return
-          } catch (error) {
-            if (!hasErrorCode(error, 'ESRCH')) throw error
-          }
-        }
-        const current = await lstat(ownerPath, { bigint: true })
-        if (current.dev !== stat.dev || current.ino !== stat.ino) return
-        // Retain this destination: another recovery leaves the same fence, so a
-        // delayed contender cannot retire a newer owner's nonempty directory.
-        await rename(this.#lockfilePath, `${this.#lockfilePath}.retired-${stat.dev}-${stat.ino}`)
-      } finally {
-        await record.close()
+        parsed = JSON.parse(content)
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error
       }
+      const owner = lockDataSchema.safeParse(parsed)
+      const acquiredAt = owner.success ? owner.data.acquiredAt : Number(stat.mtimeMs)
+      if (Date.now() - acquiredAt <= LOCK_TIMEOUT_MS) return
+      if (owner.success) {
+        try {
+          process.kill(owner.data.pid, 0)
+          return
+        } catch (error) {
+          if (!hasErrorCode(error, 'ESRCH')) throw error
+        }
+      }
+      const current = await lstat(ownerPath, { bigint: true })
+      if (current.dev !== stat.dev || current.ino !== stat.ino) return
+      // Retain this destination: another recovery leaves the same fence, so a
+      // delayed contender cannot retire a newer owner's nonempty directory.
+      await rename(this.#lockfilePath, `${this.#lockfilePath}.retired-${stat.dev}-${stat.ino}`)
     } catch (error) {
       if (!hasErrorCode(error, 'ENOENT', 'EEXIST', 'ENOTEMPTY', 'ENOTDIR', 'EISDIR')) throw error
     }
@@ -164,6 +123,10 @@ export class FileLock {
     await rename(this.#lockfilePath, join(attempt, 'owner'))
     this.#attemptDirectory = undefined
     await rm(attempt, { recursive: true, force: true })
-    await FileLock.cleanupOldLockFiles(this.#lockfilePath.slice(0, -5))
+    await this.#cleanupLegacyLocks()
+  }
+
+  [Symbol.asyncDispose](): Promise<void> {
+    return this.release()
   }
 }

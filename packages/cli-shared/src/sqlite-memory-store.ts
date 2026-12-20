@@ -53,13 +53,6 @@ export class SQLiteMemoryStore implements IMemoryStore {
   #transaction?: WriteTransaction
   #writerReady = Promise.resolve()
 
-  /**
-   * Reset the lock file cleanup throttle. For testing purposes only.
-   */
-  static resetCleanupThrottle(): void {
-    FileLock.resetCleanupThrottle()
-  }
-
   // Whitelists for validation
   private static readonly SORT_COLUMNS = {
     created: 'created_at',
@@ -218,18 +211,14 @@ export class SQLiteMemoryStore implements IMemoryStore {
     try {
       const path = this.#resolvePath()
       await mkdir(dirname(path), { recursive: true, mode: 0o700 })
-      const lock = new FileLock(path)
+      await using lock = new FileLock(path)
       await lock.acquire()
-      try {
-        // Reload the latest committed bytes only after acquiring the writer lock.
-        await this.close()
-        const db = await this.#getDatabase(path)
-        const result = await this.#runTransaction(db, callback)
-        await this.#saveDatabase(db, path)
-        return result
-      } finally {
-        await lock.release()
-      }
+      // Reload the latest committed bytes only after acquiring the writer lock.
+      await this.close()
+      const db = await this.#getDatabase(path)
+      const result = await this.#runTransaction(db, callback)
+      await this.#saveDatabase(db, path)
+      return result
     } finally {
       turn.resolve()
     }

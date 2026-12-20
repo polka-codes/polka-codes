@@ -553,6 +553,7 @@ describe('SQLiteMemoryStore', () => {
       `test.sqlite.lock.released.${recent}`,
       `test.sqlite.lock.stale.${recent}`,
       `test.sqlite.bak.lock.invalid.${old}`,
+      `test.sqlite.lock.backup.lock.stale.${old}`,
       'test.sqlite.lock.corrupt.invalid',
       'test.sqlite.lock.retired-123-456',
     ]
@@ -561,9 +562,10 @@ describe('SQLiteMemoryStore', () => {
       await writeFile(`${store.configuredPath}.lock.${kind}.${old}`, 'expired')
     }
 
-    // release() waits for legacy lock cleanup, which is throttled across stores.
-    SQLiteMemoryStore.resetCleanupThrottle()
-    await store.updateMemory('replace', 'topic', 'saved')
+    // A fresh writer runs cleanup regardless of the per-process throttle.
+    const fixture = join(import.meta.dirname, 'test-fixtures/memory-path.ts')
+    const writer = Bun.spawn([process.execPath, fixture, store.configuredPath], { stderr: 'pipe' })
+    expect({ code: await writer.exited, stderr: await new Response(writer.stderr).text() }).toEqual({ code: 0, stderr: '' })
     expect((await readdir(directory)).sort()).toEqual(['test.sqlite', ...kept].sort())
   })
 })
