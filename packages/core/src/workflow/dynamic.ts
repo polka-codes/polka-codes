@@ -5,12 +5,7 @@ import type { FullToolInfo, ToolResponseResult } from '../tool.js'
 import { type AgentToolRegistry, agentWorkflow } from './agent.workflow.js'
 import { evaluateCondition } from './condition.js'
 import {
-  type BreakStep,
-  type ContinueStep,
-  type IfElseStep,
-  type TryCatchStep,
   type ValidationResult,
-  type WhileLoopStep,
   type WorkflowControlFlowStep,
   type WorkflowDefinition,
   type WorkflowFile,
@@ -203,23 +198,19 @@ export function validateWorkflowFile(definition: WorkflowFile, availableTools?: 
             }
           }
         }
-        if (isBreakStep(step) || isContinueStep(step)) {
-          if (!inLoop) {
-            errors.push(`${path} has break/continue outside of a loop`)
-          }
+        if (!inLoop && ('break' in step || 'continue' in step)) {
+          errors.push(`${path} has break/continue outside of a loop`)
         }
-        if (isWhileLoopStep(step)) {
+        if ('while' in step) {
           checkSteps(step.while.steps, true, `${path}/${step.id}`)
         }
-        if (isIfElseStep(step)) {
-          if (step.if.thenBranch) {
-            checkSteps(step.if.thenBranch, inLoop, `${path}/${step.id}/then`)
-          }
+        if ('if' in step) {
+          checkSteps(step.if.thenBranch, inLoop, `${path}/${step.id}/then`)
           if (step.if.elseBranch) {
             checkSteps(step.if.elseBranch, inLoop, `${path}/${step.id}/else`)
           }
         }
-        if (isTryCatchStep(step)) {
+        if ('try' in step) {
           checkSteps(step.try.trySteps, inLoop, `${path}/${step.id}/try`)
           checkSteps(step.try.catchSteps, inLoop, `${path}/${step.id}/catch`)
         }
@@ -558,103 +549,53 @@ async function executeStep<TContext extends BaseWorkflowContext<ToolRegistry>>(
   return await executeStepLogic(context)
 }
 
-/**
- * Check if a step is a break statement
- */
-function isBreakStep(step: WorkflowControlFlowStep): step is BreakStep {
-  return typeof step === 'object' && step !== null && 'break' in step && step.break === true
-}
-
-/**
- * Check if a step is a continue statement
- */
-function isContinueStep(step: WorkflowControlFlowStep): step is ContinueStep {
-  return typeof step === 'object' && step !== null && 'continue' in step && step.continue === true
-}
-
-/**
- * Check if a step is a while loop
- */
-function isWhileLoopStep(step: WorkflowControlFlowStep): step is WhileLoopStep {
-  return typeof step === 'object' && step !== null && 'while' in step
-}
-
-/**
- * Check if a step is an if/else branch
- */
-function isIfElseStep(step: WorkflowControlFlowStep): step is IfElseStep {
-  return typeof step === 'object' && step !== null && 'if' in step
-}
-
-/**
- * Check if a step is a try/catch block
- */
-function isTryCatchStep(step: WorkflowControlFlowStep): step is TryCatchStep {
-  return typeof step === 'object' && step !== null && 'try' in step
-}
-
-/**
- * Store step output in state if output key is specified
- */
-function storeStepOutput(step: WorkflowControlFlowStep, result: unknown, state: Record<string, unknown>): void {
-  if ('id' in step && step.output) {
-    const outputKey = step.output
-    state[outputKey] = result
-  }
-}
-
-/**
- * Get step ID for logging purposes
- */
 function getStepId(step: WorkflowControlFlowStep): string {
   if ('id' in step && step.id) {
     return step.id
   }
-  if (isWhileLoopStep(step)) {
+  if ('while' in step) {
     return 'while'
   }
-  if (isIfElseStep(step)) {
+  if ('if' in step) {
     return 'if'
   }
-  if (isTryCatchStep(step)) {
+  if ('try' in step) {
     return 'try'
   }
   return 'control'
 }
 
-/**
- * Execute a single control flow step (basic step, while loop, if/else, break, continue)
- */
+type StepOutcome = { result: unknown } | { control: 'break' | 'continue' }
+
 async function executeControlFlowStep<TContext extends BaseWorkflowContext<ToolRegistry>>(
   step: WorkflowControlFlowStep,
   run: WorkflowRun<TContext>,
   context: TContext,
   loopDepth: number,
-): Promise<{ result: unknown; shouldBreak: boolean; shouldContinue: boolean }> {
+): Promise<StepOutcome> {
   const { workflowId, input, state, options } = run
-  // Handle break statement
-  if (isBreakStep(step)) {
+  const { logger } = context
+
+  if ('break' in step || 'continue' in step) {
+    const control = 'break' in step ? 'break' : 'continue'
     if (loopDepth === 0) {
-      throw new Error(`'break' statement found outside of a loop in workflow '${workflowId}'`)
+      throw new Error(`'${control}' statement found outside of a loop in workflow '${workflowId}'`)
     }
-    context.logger.debug(`[ControlFlow] Executing break statement (loop depth: ${loopDepth})`)
-    return { result: undefined, shouldBreak: true, shouldContinue: false }
+    logger.debug(`[ControlFlow] Executing ${control} statement (loop depth: ${loopDepth})`)
+    return { control }
   }
 
-  // Handle continue statement
-  if (isContinueStep(step)) {
-    if (loopDepth === 0) {
-      throw new Error(`'continue' statement found outside of a loop in workflow '${workflowId}'`)
-    }
-    context.logger.debug(`[ControlFlow] Executing continue statement (loop depth: ${loopDepth})`)
-    return { result: undefined, shouldBreak: false, shouldContinue: true }
+  if ('task' in step) {
+    const result = await executeStep(step, run, context)
+    if (step.output) state[step.output] = result
+    return { result }
   }
 
-  // Handle while loop
-  if (isWhileLoopStep(step)) {
-    context.logger.info(`[ControlFlow] Executing while loop '${step.id}'`)
-    context.logger.debug(`[ControlFlow] Condition: ${step.while.condition}`)
-    context.logger.debug(`[ControlFlow] Loop body has ${step.while.steps.length} step(s)`)
+  const outputKey = step.output ?? step.id
+  if ('while' in step) {
+    logger.info(`[ControlFlow] Executing while loop '${step.id}'`)
+    logger.debug(`[ControlFlow] Condition: ${step.while.condition}`)
+    logger.debug(`[ControlFlow] Loop body has ${step.while.steps.length} step(s)`)
 
     let iterationCount = 0
     let loopResult: unknown
@@ -667,174 +608,79 @@ async function executeControlFlowStep<TContext extends BaseWorkflowContext<ToolR
         )
       }
 
-      // Evaluate condition
       const conditionResult = evaluateCondition(step.while.condition, input, state, options.allowUnsafeCodeExecution)
-      context.logger.debug(`[ControlFlow] While loop '${step.id}' iteration ${iterationCount}: condition = ${conditionResult}`)
+      logger.debug(`[ControlFlow] While loop '${step.id}' iteration ${iterationCount}: condition = ${conditionResult}`)
 
       if (!conditionResult) {
-        context.logger.info(`[ControlFlow] While loop '${step.id}' terminated after ${iterationCount - 1} iteration(s)`)
+        logger.info(`[ControlFlow] While loop '${step.id}' terminated after ${iterationCount - 1} iteration(s)`)
         break
       }
 
-      // Execute loop body steps
       for (const [index, bodyStep] of step.while.steps.entries()) {
-        const { result, shouldBreak, shouldContinue } = await executeControlFlowStep(
-          bodyStep,
-          run,
-          withStepScope(context, `iteration:${iterationCount}/step:${index}`),
-          loopDepth + 1,
-        )
-
-        if (shouldBreak) {
-          context.logger.debug(`[ControlFlow] Breaking from while loop '${step.id}'`)
-          break loop
+        const childContext = withStepScope(context, `iteration:${iterationCount}/step:${index}`)
+        const outcome = await executeControlFlowStep(bodyStep, run, childContext, loopDepth + 1)
+        if ('control' in outcome) {
+          if (outcome.control === 'break') {
+            logger.debug(`[ControlFlow] Breaking from while loop '${step.id}'`)
+            break loop
+          }
+          logger.debug(`[ControlFlow] Continuing to next iteration of while loop '${step.id}'`)
+          continue loop
         }
 
-        if (shouldContinue) {
-          context.logger.debug(`[ControlFlow] Continuing to next iteration of while loop '${step.id}'`)
-          break
-        }
-
-        // Store output if specified
-        storeStepOutput(bodyStep, result, state)
-
-        // Last result becomes loop result
-        loopResult = result
+        loopResult = outcome.result
       }
     }
 
-    // Store loop output if specified
-    const outputKey = step.output ?? step.id
     state[outputKey] = loopResult
-    context.logger.debug(`[ControlFlow] While loop '${step.id}' stored output as '${outputKey}'`)
-
-    return { result: loopResult, shouldBreak: false, shouldContinue: false }
+    logger.debug(`[ControlFlow] While loop '${step.id}' stored output as '${outputKey}'`)
+    return { result: loopResult }
   }
 
-  // Handle if/else branch
-  if (isIfElseStep(step)) {
-    const ifStep = step as IfElseStep
-    context.logger.info(`[ControlFlow] Executing if/else branch '${ifStep.id}'`)
-    context.logger.debug(`[ControlFlow] Condition: ${ifStep.if.condition}`)
-    context.logger.debug(`[ControlFlow] Then branch has ${ifStep.if.thenBranch.length} step(s)`)
-    if (ifStep.if.elseBranch) {
-      context.logger.debug(`[ControlFlow] Else branch has ${ifStep.if.elseBranch.length} step(s)`)
+  // A jump skips the rest of the branch and leaves its own output untouched.
+  const executeBranch = async (steps: WorkflowControlFlowStep[], scope: string): Promise<StepOutcome> => {
+    let result: unknown
+    for (const [index, child] of steps.entries()) {
+      const childContext = withStepScope(context, `${scope}/step:${index}`)
+      const outcome = await executeControlFlowStep(child, run, childContext, loopDepth)
+      if ('control' in outcome) return outcome
+      result = outcome.result
     }
-
-    const conditionResult = evaluateCondition(ifStep.if.condition, input, state, options.allowUnsafeCodeExecution)
-    context.logger.debug(`[ControlFlow] If/else '${ifStep.id}' condition = ${conditionResult}`)
-
-    const branchSteps = conditionResult ? ifStep.if.thenBranch : (ifStep.if.elseBranch ?? [])
-    const branchName = conditionResult ? 'then' : ifStep.if.elseBranch ? 'else' : 'else (empty)'
-
-    context.logger.info(`[ControlFlow] Taking '${branchName}' branch of '${ifStep.id}'`)
-
-    let branchResult: unknown
-
-    for (const [index, branchStep] of branchSteps.entries()) {
-      const { result, shouldBreak, shouldContinue } = await executeControlFlowStep(
-        branchStep,
-        run,
-        withStepScope(context, `${branchName}/step:${index}`),
-        loopDepth,
-      )
-
-      // Propagate break/continue from within branches
-      if (shouldBreak || shouldContinue) {
-        return { result, shouldBreak, shouldContinue }
-      }
-
-      // Store output if specified
-      storeStepOutput(branchStep, result, state)
-
-      // Last result becomes branch result
-      branchResult = result
-    }
-
-    // Store branch output if specified
-    const outputKey = ifStep.output ?? ifStep.id
-    state[outputKey] = branchResult
-    context.logger.debug(`[ControlFlow] If/else '${ifStep.id}' stored output as '${outputKey}'`)
-
-    return { result: branchResult, shouldBreak: false, shouldContinue: false }
+    state[outputKey] = result
+    return { result }
   }
 
-  // Handle try/catch block
-  if (isTryCatchStep(step)) {
-    const tryStep = step as TryCatchStep
-    context.logger.info(`[ControlFlow] Executing try/catch block '${tryStep.id}'`)
-    context.logger.debug(`[ControlFlow] Try block has ${tryStep.try.trySteps.length} step(s)`)
-    context.logger.debug(`[ControlFlow] Catch block has ${tryStep.try.catchSteps.length} step(s)`)
+  if ('if' in step) {
+    const { condition, thenBranch, elseBranch } = step.if
+    logger.info(`[ControlFlow] Executing if/else branch '${step.id}'`)
+    logger.debug(`[ControlFlow] Condition: ${condition}`)
+    logger.debug(`[ControlFlow] Then branch has ${thenBranch.length} step(s)`)
+    if (elseBranch) logger.debug(`[ControlFlow] Else branch has ${elseBranch.length} step(s)`)
 
-    let tryResult: unknown
-    let caughtError: Error | undefined
+    const matched = evaluateCondition(condition, input, state, options.allowUnsafeCodeExecution)
+    logger.debug(`[ControlFlow] If/else '${step.id}' condition = ${matched}`)
+    const branchName = matched ? 'then' : elseBranch ? 'else' : 'else (empty)'
+    logger.info(`[ControlFlow] Taking '${branchName}' branch of '${step.id}'`)
 
-    try {
-      // Execute try steps
-      for (const [index, tryStepItem] of tryStep.try.trySteps.entries()) {
-        const { result, shouldBreak, shouldContinue } = await executeControlFlowStep(
-          tryStepItem,
-          run,
-          withStepScope(context, `try/step:${index}`),
-          loopDepth,
-        )
-
-        if (shouldBreak || shouldContinue) {
-          return { result, shouldBreak, shouldContinue }
-        }
-
-        // Store output if specified
-        storeStepOutput(tryStepItem, result, state)
-
-        // Last result becomes try result
-        tryResult = result
-      }
-
-      // Store try/catch output if specified
-      const outputKey = tryStep.output ?? tryStep.id
-      state[outputKey] = tryResult
-      context.logger.debug(`[ControlFlow] Try/catch '${tryStep.id}' completed successfully`)
-
-      return { result: tryResult, shouldBreak: false, shouldContinue: false }
-    } catch (error) {
-      caughtError = error instanceof Error ? error : new Error(String(error))
-      context.logger.warn(`[ControlFlow] Try/catch '${tryStep.id}' caught error: ${caughtError.message}`)
-
-      // Execute catch steps
-      let catchResult: unknown
-      for (const [index, catchStepItem] of tryStep.try.catchSteps.entries()) {
-        const { result, shouldBreak, shouldContinue } = await executeControlFlowStep(
-          catchStepItem,
-          run,
-          withStepScope(context, `catch/step:${index}`),
-          loopDepth,
-        )
-
-        if (shouldBreak || shouldContinue) {
-          return { result, shouldBreak, shouldContinue }
-        }
-
-        // Store output if specified
-        storeStepOutput(catchStepItem, result, state)
-
-        // Last result becomes catch result
-        catchResult = result
-      }
-
-      // Store try/catch output if specified
-      const outputKey = tryStep.output ?? tryStep.id
-      state[outputKey] = catchResult
-      context.logger.debug(`[ControlFlow] Try/catch '${tryStep.id}' caught error and executed catch block`)
-
-      return { result: catchResult, shouldBreak: false, shouldContinue: false }
-    }
+    const outcome = await executeBranch(matched ? thenBranch : (elseBranch ?? []), branchName)
+    if ('result' in outcome) logger.debug(`[ControlFlow] If/else '${step.id}' stored output as '${outputKey}'`)
+    return outcome
   }
 
-  // Handle basic step (must be WorkflowStepDefinition at this point)
-  const stepDef = step as WorkflowStepDefinition
-  const stepResult = await executeStep(stepDef, run, context)
-
-  return { result: stepResult, shouldBreak: false, shouldContinue: false }
+  const { trySteps, catchSteps } = step.try
+  logger.info(`[ControlFlow] Executing try/catch block '${step.id}'`)
+  logger.debug(`[ControlFlow] Try block has ${trySteps.length} step(s)`)
+  logger.debug(`[ControlFlow] Catch block has ${catchSteps.length} step(s)`)
+  try {
+    const outcome = await executeBranch(trySteps, 'try')
+    if ('result' in outcome) logger.debug(`[ControlFlow] Try/catch '${step.id}' completed successfully`)
+    return outcome
+  } catch (error) {
+    logger.warn(`[ControlFlow] Try/catch '${step.id}' caught error: ${error instanceof Error ? error.message : String(error)}`)
+    const outcome = await executeBranch(catchSteps, 'catch')
+    if ('result' in outcome) logger.debug(`[ControlFlow] Try/catch '${step.id}' caught error and executed catch block`)
+    return outcome
+  }
 }
 
 export function createDynamicWorkflow<
@@ -875,25 +721,15 @@ export function createDynamicWorkflow<
 
       const state: Record<string, unknown> = { ...inheritedState }
       const run: WorkflowRun<TContext> = { workflowId, input: validatedInput, state, options, runInternal }
-      let lastOutput: unknown
 
-      for (let i = 0; i < workflow.steps.length; i++) {
-        const stepDef = workflow.steps[i]
-        const stepId = getStepId(stepDef)
+      for (const [index, step] of workflow.steps.entries()) {
+        context.logger.info(`[Workflow] Step ${index + 1}/${workflow.steps.length}: ${getStepId(step)}`)
+        const outcome = await executeControlFlowStep(step, run, withStepScope(context, `step:${index}`), 0)
 
-        context.logger.info(`[Workflow] Step ${i + 1}/${workflow.steps.length}: ${stepId}`)
-
-        // Execute control flow step
-        const { result } = await executeControlFlowStep(stepDef, run, withStepScope(context, `step:${i}`), 0)
-
-        lastOutput = result
-
-        // Store output if specified
-        storeStepOutput(stepDef, result, state)
-
-        if ('id' in stepDef && stepDef.output) {
+        if ('id' in step && step.output && 'result' in outcome) {
+          const { result } = outcome
           context.logger.debug(
-            `[Workflow] Step output stored as '${stepDef.output}': ${typeof lastOutput === 'object' ? JSON.stringify(lastOutput).substring(0, 200) : lastOutput}`,
+            `[Workflow] Step output stored as '${step.output}': ${typeof result === 'object' ? JSON.stringify(result).substring(0, 200) : result}`,
           )
         }
       }

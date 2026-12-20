@@ -449,22 +449,28 @@ workflows:
     })
   })
 
-  describe('state management edge cases', () => {
-    it('should handle state mutation in loops', () => {
-      const workflowDef: WorkflowFile = {
+  it('retains the last completed loop result when a branch breaks out of recovery', async () => {
+    const run = createDynamicWorkflow<AgentToolRegistry>(
+      {
         workflows: {
-          test: {
-            task: 'State mutation',
+          main: {
+            task: 'Stop after recording a failed attempt',
             steps: [
               {
                 id: 'loop',
                 while: {
-                  condition: 'state.count < 3',
+                  condition: 'true',
                   steps: [
+                    { id: 'start', task: 'Get attempt', output: 'attempt' },
                     {
-                      id: 'increment',
-                      task: 'Increment',
-                      output: 'count',
+                      id: 'guard',
+                      try: {
+                        trySteps: [{ id: 'fail', if: { condition: 'invalid', thenBranch: [] } }],
+                        catchSteps: [
+                          { id: 'record', task: 'Record error', output: 'error' },
+                          { id: 'stop', if: { condition: 'state.error', thenBranch: [{ break: true }] } },
+                        ],
+                      },
                     },
                   ],
                 },
@@ -472,50 +478,46 @@ workflows:
             ],
           },
         },
-      }
+      },
+      { toolInfo: [] },
+    )
+    const { context } = createAgentTestContext([[{ role: 'assistant', content: '1' }], [{ role: 'assistant', content: 'failed' }]])
+    expect(await run('main', {}, context)).toStrictEqual({ attempt: 1, error: 'failed', loop: 1 })
+  })
 
-      const workflow = createDynamicWorkflow(workflowDef, {
-        toolInfo: mockToolInfo,
-      })
-
-      expect(workflow).toBeDefined()
-    })
-
-    it('should propagate state through nested structures', () => {
-      const workflowDef: WorkflowFile = {
+  it('stores the last branch result under the selected output or the control step id', async () => {
+    const run = createDynamicWorkflow<AgentToolRegistry>(
+      {
         workflows: {
-          test: {
-            task: 'State propagation',
+          main: {
+            task: 'Choose a result',
             steps: [
               {
-                id: 'first',
-                task: 'First step',
-                output: 'value1',
-              },
-              {
-                id: 'conditional',
-                if: {
-                  condition: 'true',
-                  thenBranch: [
+                id: 'guard',
+                try: {
+                  trySteps: [
+                    { id: 'first', task: 'Read the status', output: 'ready' },
                     {
-                      id: 'second',
-                      task: 'Second step',
-                      output: 'value2',
+                      id: 'choose',
+                      output: 'selection',
+                      if: {
+                        condition: 'state.ready',
+                        thenBranch: [],
+                        elseBranch: [{ id: 'no', task: 'Wait' }],
+                      },
                     },
                   ],
+                  catchSteps: [],
                 },
               },
             ],
           },
         },
-      }
-
-      const workflow = createDynamicWorkflow(workflowDef, {
-        toolInfo: mockToolInfo,
-      })
-
-      expect(workflow).toBeDefined()
-    })
+      },
+      { toolInfo: [] },
+    )
+    const { context } = createAgentTestContext([[{ role: 'assistant', content: 'false' }], [{ role: 'assistant', content: 'wait' }]])
+    expect(await run('main', {}, context)).toStrictEqual({ ready: false, selection: 'wait', guard: 'wait' })
   })
 
   describe('agent step output prompting', () => {
