@@ -5,7 +5,7 @@ import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readConfig } from '@polka-codes/cli-shared'
 
-const cli = fileURLToPath(new URL('../../index.ts', import.meta.url))
+const cli = fileURLToPath(new URL('../../bin.ts', import.meta.url))
 let project: string
 
 beforeAll(async () => {

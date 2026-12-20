@@ -56,7 +56,7 @@ test('agent CLI honors the configured wait and cycle limit on a clean project', 
       configPath,
       JSON.stringify({ agent: { strategy: 'continuous-improvement', continuousImprovement: { maxCycles: 2, sleepTimeOnNoTasks: 25 } } }),
     )
-    const cli = fileURLToPath(new URL('../index.ts', import.meta.url))
+    const cli = fileURLToPath(new URL('../bin.ts', import.meta.url))
     const run = () =>
       Bun.spawnSync([process.execPath, cli, 'agent', '--config', configPath], {
         cwd: dir,

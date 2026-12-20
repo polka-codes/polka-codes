@@ -132,7 +132,7 @@ function expectedRuntimeAssets(packageName: string): string[] {
   return []
 }
 
-function validateCliMemory(packageDirectory: string, packageJson: PackageJson): void {
+function validateCli(packageDirectory: string, packageJson: PackageJson): void {
   if (packageJson.name !== '@polka-codes/cli') {
     return
   }
@@ -146,6 +146,15 @@ function validateCliMemory(packageDirectory: string, packageJson: PackageJson): 
 
   try {
     writeFileSync(join(isolatedHome, 'package.json'), '{}')
+    const host = Bun.spawnSync(['node', join(import.meta.dir, 'fixtures/host-cli.mjs'), '--host-only', 'dist/index.js'], {
+      cwd: isolatedHome,
+      env: { HOME: isolatedHome, PATH: process.env.PATH, POLKA_BASE_URL: 'http://127.0.0.1:1' },
+    })
+    assert(
+      host.exitCode === 0 && host.stderr.length === 0 && host.stdout.toString() === 'host completed\n',
+      `Host CLI failed with packaged imports: ${host.stderr}${host.stdout}`,
+    )
+
     runNode(
       packageJson.name,
       [
@@ -214,7 +223,7 @@ async function validatePackage(packageDirectory: string): Promise<void> {
     assert(!packedFile.endsWith('.d.ts.map'), `${packageJson.name} npm tarball contains unusable declaration map ${packedFile}`)
   }
 
-  validateCliMemory(packageDirectory, packageJson)
+  validateCli(packageDirectory, packageJson)
 
   console.log(`Validated ${packageJson.name}: ${declarationCount} declarations, ${packedFiles.size} packed files.`)
 }

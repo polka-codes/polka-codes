@@ -68,7 +68,13 @@ export const metaWorkflow: WorkflowFn<MetaWorkflowInput & BaseWorkflowInput, Met
 
   const { workflow } = result.object
   logger.info(`\nDecision: Using '${workflow}' workflow.`)
-  const workflowInput = { task, interactive: input.interactive, additionalTools: input.additionalTools, config: input.config }
+  const workflowInput = {
+    task,
+    interactive: input.interactive,
+    additionalTools: input.additionalTools,
+    config: input.config,
+    configPaths: input.configPaths,
+  }
   if (workflow === 'code') {
     const codeResult = await codeWorkflow(workflowInput, context)
     return {

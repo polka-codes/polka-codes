@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readConfig } from '@polka-codes/cli-shared'
 
-const cli = fileURLToPath(new URL('../../index.ts', import.meta.url))
+const cli = fileURLToPath(new URL('../../bin.ts', import.meta.url))
 
 test('init script registers runnable templates and preserves existing configuration', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'polka-init-script-'))

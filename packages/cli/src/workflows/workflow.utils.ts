@@ -19,6 +19,7 @@ export type BaseWorkflowInput = {
     mcpTools?: FullToolInfo[]
   }
   config?: LoadedConfig
+  configPaths?: string[]
   onWorkflowProgress?: WorkflowProgressCallback
 }
 

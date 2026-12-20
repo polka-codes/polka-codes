@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import type { MemoryEntry } from '@polka-codes/core'
 
 async function invoke(dir: string, ...args: string[]) {
-  const cli = fileURLToPath(new URL('../index.ts', import.meta.url))
+  const cli = fileURLToPath(new URL('../bin.ts', import.meta.url))
   const child = Bun.spawn([process.execPath, cli, 'memory', ...args], {
     cwd: dir,
     env: { ...process.env, HOME: dir },

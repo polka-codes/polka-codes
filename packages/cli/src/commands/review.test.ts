@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import * as api from '../api'
 import { reviewCommand } from './review'
 
-const cli = fileURLToPath(new URL('../index.ts', import.meta.url))
+const cli = fileURLToPath(new URL('../bin.ts', import.meta.url))
 
 test('review enforces the budget using gateway charges, configured rates, or OpenAI list prices', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'review-budget-'))

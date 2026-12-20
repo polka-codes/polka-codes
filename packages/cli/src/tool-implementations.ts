@@ -124,6 +124,7 @@ type ToolCallContext = {
   agentCallback?: TaskEventCallback
   toolProvider: ToolProvider
   yes?: boolean
+  silent?: boolean
   workflowContext: ToolCallWorkflowContext
 }
 
@@ -234,18 +235,19 @@ async function executeCommand(input: CliToolRegistry['executeCommand']['input'],
   return new Promise<{ exitCode: number; stdout: string; stderr: string }>((resolve, reject) => {
     const child = spawnCommand(input.command, input.shell ? undefined : (input.args ?? []), input.signal, context.workflowContext.cwd)
 
+    const pipe = input.pipe && !context.silent
     let stdout = ''
     let stderr = ''
     child.stdout.setEncoding(input.stdoutEncoding ?? 'utf8')
     child.stdout.on('data', (data: string) => {
-      if (input.pipe) {
+      if (pipe) {
         process.stdout.write(data)
       }
       stdout += data
     })
     child.stderr.setEncoding('utf8')
     child.stderr.on('data', (data: string) => {
-      if (input.pipe) {
+      if (pipe) {
         process.stderr.write(data)
       }
       stderr += data

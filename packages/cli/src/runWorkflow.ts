@@ -7,6 +7,7 @@ import {
   type ProviderOptions,
   printEvent,
   SQLiteMemoryStore,
+  type ToolCallStats,
 } from '@polka-codes/cli-shared'
 import {
   type BaseWorkflowContext,
@@ -214,6 +215,7 @@ export async function runWorkflow<TInput, TOutput, TTools extends ToolRegistry>(
     interactive: resolvedInteractive,
     additionalTools,
     config,
+    configPaths: typeof context.config === 'string' ? [context.config] : context.config,
     onWorkflowProgress: emitProgress,
   }
 
@@ -240,7 +242,8 @@ export async function runWorkflow<TInput, TOutput, TTools extends ToolRegistry>(
 
   notifyUsageMeterCreated(options.onUsageMeterCreated, usage, logger)
 
-  const printTaskEvent = printEvent(verbose, usage, process.stderr)
+  const toolCallStats: ToolCallStats = new Map()
+  const printTaskEvent = printEvent(verbose, usage, process.stderr, toolCallStats)
   const progressState: WorkflowProgressState = { modelOutputStarted: false }
   const taskEventCallback: TaskEventCallback = async (event) => {
     printTaskEvent(event)
@@ -365,6 +368,7 @@ export async function runWorkflow<TInput, TOutput, TTools extends ToolRegistry>(
               agentCallback: taskEventCallback,
               toolProvider,
               yes: context.yes,
+              silent: context.silent,
               workflowContext: workflowContext,
             } as ToolCallContext)
           } catch (error) {
@@ -436,6 +440,6 @@ export async function runWorkflow<TInput, TOutput, TTools extends ToolRegistry>(
     }
     // Disconnect MCP servers
     await mcpManager.disconnectAll()
-    logGlobalToolCallStats(process.stderr, verbose)
+    logGlobalToolCallStats(process.stderr, verbose, toolCallStats)
   }
 }

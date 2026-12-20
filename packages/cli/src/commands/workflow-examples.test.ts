@@ -8,7 +8,7 @@ import { z } from 'zod'
 import { toolHandlers } from '../tool-implementations'
 
 const root = fileURLToPath(new URL('../../../../', import.meta.url))
-const cli = join(root, 'packages/cli/src/index.ts')
+const cli = join(root, 'packages/cli/src/bin.ts')
 const files = [
   'task-discovery.yml',
   'continuous-improvement.yml',

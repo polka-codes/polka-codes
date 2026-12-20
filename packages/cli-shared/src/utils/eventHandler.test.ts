@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { PassThrough } from 'node:stream'
-import { TaskEventKind } from '@polka-codes/core'
-import { logGlobalToolCallStats, printEvent } from './eventHandler'
+import { TaskEventKind, UsageMeter } from '@polka-codes/core'
+import { logGlobalToolCallStats, printEvent, type ToolCallStats } from './eventHandler'
 
 class TestStream extends PassThrough {
   output = ''
@@ -12,6 +12,21 @@ class TestStream extends PassThrough {
 }
 
 describe('eventHandler', () => {
+  test('interleaved workflows keep task and cumulative totals separate', () => {
+    const stream = new TestStream()
+    const totals: ToolCallStats = new Map()
+    const first = printEvent(1, new UsageMeter(), stream, totals)
+    const second = printEvent(1, new UsageMeter(), new TestStream(), new Map())
+    first({ kind: TaskEventKind.ToolUse, tool: 'first', params: {} })
+    second({ kind: TaskEventKind.StartTask, systemPrompt: 'sys' })
+    second({ kind: TaskEventKind.ToolUse, tool: 'second', params: {} })
+    stream.output = ''
+    first({ kind: TaskEventKind.EndTask, exitReason: { type: 'Exit', message: 'done', messages: [] } })
+    expect(stream.output).toContain('first')
+    expect(stream.output).not.toContain('second')
+    expect([...totals.keys()]).toEqual(['first'])
+  })
+
   test('should not double count stats when logGlobalToolCallStats is called after EndTask', () => {
     const stream = new TestStream()
     const usageMeter = { getUsageText: () => '' } as any

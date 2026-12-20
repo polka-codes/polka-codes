@@ -105,7 +105,7 @@ describe('fixWorkflow', () => {
 
     expect(logger.warn).toHaveBeenCalledWith('Workflow scripts are not yet supported in fix workflow')
     expect(tools.executeCommand.mock.calls.map(([args]) => args.command)).toEqual([
-      `"${process.argv[0]}" "${process.argv[1]}" run format`,
+      expect.stringMatching(/bin\.ts['"] run format$/),
       'bun typecheck',
     ])
     expect(events).toEqual([
