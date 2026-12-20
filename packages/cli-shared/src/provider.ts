@@ -3,7 +3,7 @@ import { dirname, resolve } from 'node:path'
 import { vertex } from '@ai-sdk/google-vertex'
 import type { LanguageModelV4 } from '@ai-sdk/provider'
 import { input, select } from '@inquirer/prompts'
-import type { CommandResult, IMemoryStore, TodoItem, ToolProvider } from '@polka-codes/core'
+import type { CommandResult, IMemoryStore, MemoryProvider, TodoItem, ToolProvider } from '@polka-codes/core'
 import { generateText, stepCountIs } from 'ai'
 import ignore from 'ignore'
 import { lookup } from 'mime-types'
@@ -34,6 +34,9 @@ export class InMemoryStore<T> implements ProviderDataStore<T> {
     this.#data = data
   }
 }
+
+type MemoryStore = ProviderDataStore<Record<string, string>> | Pick<IMemoryStore, 'readMemory' | 'updateMemory' | 'selectMemory'>
+
 export type ProviderOptions = {
   cwd?: string
   command?: {
@@ -46,7 +49,7 @@ export type ProviderOptions = {
   excludeFiles?: string[]
   summarizeOutput?: (stdout: string, stderr: string) => Promise<string | undefined>
   summaryThreshold?: number
-  memoryStore?: ProviderDataStore<Record<string, string>> | IMemoryStore
+  memoryStore?: MemoryStore
   todoItemStore?: ProviderDataStore<TodoItem[]>
   getModel?: (command: string) => LanguageModelV4 | undefined
   yes?: boolean
@@ -60,11 +63,31 @@ function notifyCommandObserver<T>(callback: ((value: T) => void) | undefined, va
   }
 }
 
-/**
- * Helper function to detect if memoryStore is an IMemoryStore
- */
-function isIMemoryStore(store: ProviderDataStore<Record<string, string>> | IMemoryStore): store is IMemoryStore {
-  return 'readMemory' in store && 'updateMemory' in store
+function createMemoryProvider(store: MemoryStore = new InMemoryStore<Record<string, string>>()): MemoryProvider {
+  const defaultTopic = ':default:'
+  if ('readMemory' in store) {
+    return {
+      readMemory: (topic = defaultTopic) => store.readMemory(topic),
+      updateMemory: (operation, topic, content) => store.updateMemory(operation, topic ?? defaultTopic, content),
+      listMemoryTopics: async () => (await store.selectMemory()).map((entry) => entry.name),
+    }
+  }
+
+  return {
+    readMemory: async (topic = defaultTopic) => (await store.read())?.[topic],
+    listMemoryTopics: async () => Object.keys((await store.read()) ?? {}),
+    updateMemory: async (operation, topic, content) => {
+      const name = topic ?? defaultTopic
+      const data = (await store.read()) ?? {}
+      if (operation === 'remove') {
+        delete data[name]
+      } else {
+        if (content === undefined) throw new Error(`Content is required for ${operation} operation.`)
+        data[name] = operation === 'append' ? `${data[name] || ''}\n${content}` : content
+      }
+      await store.write(data)
+    },
+  }
 }
 
 function runCommand(command: string, args: string[] | undefined, options: ProviderOptions, signal?: AbortSignal): Promise<CommandResult> {
@@ -133,58 +156,8 @@ export const getProvider = (providerOptions: ProviderOptions = {}): ToolProvider
   const cwd = resolve(providerOptions.cwd ?? process.cwd())
   const options = { ...providerOptions, cwd }
   const ig = ignore().add(options.excludeFiles ?? [])
-  const memoryStore = options.memoryStore ?? new InMemoryStore()
-  const todoItemStore = options.todoItemStore ?? new InMemoryStore()
-
-  const defaultMemoryTopic = ':default:'
-
+  const todoItemStore = options.todoItemStore ?? new InMemoryStore<TodoItem[]>()
   const searchModel = options.getModel?.('search')
-
-  // Helper functions for memory operations that work with both store types
-  const readMemoryKV = async (topic: string): Promise<string | undefined> => {
-    if (!isIMemoryStore(memoryStore)) {
-      const data = (await memoryStore.read()) ?? {}
-      return data[topic]
-    }
-    // For IMemoryStore, topic is the "name" parameter
-    return memoryStore.readMemory(topic)
-  }
-
-  const updateMemoryKV = async (operation: 'append' | 'replace' | 'remove', topic: string, content: string | undefined): Promise<void> => {
-    if (!isIMemoryStore(memoryStore)) {
-      const data = (await memoryStore.read()) ?? {}
-      switch (operation) {
-        case 'append':
-          if (content === undefined) {
-            throw new Error('Content is required for append operation.')
-          }
-          data[topic] = `${data[topic] || ''}\n${content}`
-          break
-        case 'replace':
-          if (content === undefined) {
-            throw new Error('Content is required for replace operation.')
-          }
-          data[topic] = content
-          break
-        case 'remove':
-          delete data[topic]
-          break
-      }
-      await memoryStore.write(data)
-      return
-    }
-    // Use IMemoryStore API
-    await memoryStore.updateMemory(operation, topic, content)
-  }
-
-  const listMemoryTopicsKV = async (): Promise<string[]> => {
-    if (!isIMemoryStore(memoryStore)) {
-      const data = (await memoryStore.read()) ?? {}
-      return Object.keys(data)
-    }
-    const entries = await memoryStore.selectMemory()
-    return entries.map((entry) => entry.name)
-  }
 
   const provider: ToolProvider = {
     listTodoItems: async (id?: string | null, status?: string | null) => {
@@ -292,20 +265,7 @@ export const getProvider = (providerOptions: ProviderOptions = {}): ToolProvider
         return { id }
       }
     },
-    listMemoryTopics: async (): Promise<string[]> => {
-      return listMemoryTopicsKV()
-    },
-    readMemory: async (topic: string = defaultMemoryTopic): Promise<string | undefined> => {
-      return readMemoryKV(topic)
-    },
-    updateMemory: async (
-      operation: 'append' | 'replace' | 'remove',
-      topic: string | undefined,
-      content: string | undefined,
-    ): Promise<void> => {
-      const memoryTopic = topic ?? defaultMemoryTopic
-      await updateMemoryKV(operation, memoryTopic, content)
-    },
+    ...createMemoryProvider(options.memoryStore),
     readFile: async (path: string, includeIgnored: boolean): Promise<string | undefined> => {
       if (!includeIgnored && ig.ignores(path)) {
         throw new Error(`Not allow to access file ${path}`)

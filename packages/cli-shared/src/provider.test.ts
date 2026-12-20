@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { getProvider } from './provider'
+import { SQLiteMemoryStore } from './sqlite-memory-store'
 
 const stdinEofFixturePath = fileURLToPath(new URL('./test-fixtures/read-stdin-until-eof.mjs', import.meta.url))
 
@@ -157,6 +158,35 @@ describe('getProvider', () => {
       })
     })
   })
+
+  for (const backend of ['in-memory', 'sqlite'] as const) {
+    it(`handles default and named memory topics with ${backend} storage`, async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'polka-provider-'))
+      const store =
+        backend === 'sqlite'
+          ? new SQLiteMemoryStore({ enabled: true, type: 'sqlite', path: join(dir, 'memory.sqlite') }, 'global')
+          : undefined
+      try {
+        const { readMemory, updateMemory, listMemoryTopics } = getProvider({ memoryStore: store })
+        if (!readMemory || !updateMemory || !listMemoryTopics) throw new Error('Memory provider missing')
+        expect(await listMemoryTopics()).toEqual([])
+        await updateMemory('replace', undefined, 'original')
+        await updateMemory('append', undefined, 'extra')
+        await updateMemory('replace', 'test', 'other')
+        expect(await readMemory()).toBe('original\nextra')
+        expect(await readMemory('test')).toBe('other')
+        expect((await listMemoryTopics()).sort()).toEqual([':default:', 'test'])
+        await expect(updateMemory('replace', 'test', undefined)).rejects.toThrow('Content is required')
+        expect(await readMemory('test')).toBe('other')
+        await updateMemory('remove', 'test', undefined)
+        expect(await readMemory('test')).toBeUndefined()
+        expect(await listMemoryTopics()).toEqual([':default:'])
+      } finally {
+        await store?.close()
+        await rm(dir, { recursive: true, force: true })
+      }
+    })
+  }
 
   describe('readBinaryFile', () => {
     it('allows project files and rejects sibling files reached directly or via symlinks', async () => {
