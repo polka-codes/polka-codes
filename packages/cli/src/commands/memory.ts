@@ -8,11 +8,7 @@ import type { Command } from 'commander'
 import { z } from 'zod'
 import { getPersistentMemoryConfig, listMemoryEntries, MEMORY_PAGE_SIZE } from '../memory'
 
-/**
- * Get memory store instance
- * @internal Exported for testing purposes
- */
-export function getMemoryStore() {
+function getMemoryStore() {
   const memoryConfig = getPersistentMemoryConfig()
   if (!memoryConfig) {
     console.error('Memory store is not enabled. Enable it in config with memory.enabled: true')
