@@ -59,6 +59,32 @@ test('closing during the first read lets it finish without retaining its snapsho
   })
 })
 
+test('a rejected nested batch aborts the whole transaction and lets the next writer proceed', async () => {
+  await withDatabase(async (open) => {
+    const store = open()
+    await store.updateMemory('replace', 'topic', 'original')
+    const failed = store.transaction(async () => {
+      await store.updateMemory('replace', 'topic', 'uncommitted')
+      const partial = store.batchUpdateMemory([
+        { operation: 'replace', name: 'partial', content: 'uncommitted' },
+        { operation: 'replace', name: 'missing-content' },
+      ])
+      // Even if the callback handles the error, the partial batch must never commit.
+      await expect(partial).rejects.toThrow('Content is required')
+    })
+    const next = store.updateMemory('append', 'topic', 'next')
+    try {
+      await expect(failed).rejects.toThrow('Content is required')
+    } finally {
+      await next
+    }
+
+    const persisted = open()
+    expect(await persisted.readMemory('topic')).toBe('original\nnext')
+    expect(await persisted.readMemory('partial')).toBeUndefined()
+  })
+})
+
 test('separate processes serialize nested transactions against the persisted database', async () => {
   await withDatabase(async (open, path) => {
     await open().updateMemory('replace', 'shared', 'seed')

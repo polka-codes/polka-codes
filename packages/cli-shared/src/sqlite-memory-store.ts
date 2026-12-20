@@ -10,55 +10,6 @@ import { DEFAULT_MEMORY_CONFIG, resolveHomePath } from '@polka-codes/core'
 import initSqlJs, { type Database, type SqlJsStatic } from 'sql.js'
 import { FileLock } from './file-lock.js'
 
-/**
- * Reentrant Mutex for serializing async operations
- * Allows the same owner to acquire the lock multiple times (reentrant)
- */
-class ReentrantMutex {
-  private queue: Array<() => void> = []
-  private locked = false
-  private lockCount = 0
-  private owner: symbol | null = null
-
-  async acquire(owner: symbol): Promise<() => void> {
-    // If already locked by this owner, increment count and return immediately
-    if (this.locked && this.owner === owner) {
-      this.lockCount++
-      return () => this.release(owner)
-    }
-
-    // Wait for lock to be released
-    while (this.locked) {
-      await new Promise<void>((resolve) => this.queue.push(resolve))
-    }
-
-    // Acquire the lock
-    this.locked = true
-    this.owner = owner
-    this.lockCount = 1
-    return () => this.release(owner)
-  }
-
-  private release(owner: symbol): void {
-    // Only the owner can release
-    if (this.owner !== owner) {
-      return
-    }
-
-    this.lockCount--
-    if (this.lockCount === 0) {
-      // Release the lock
-      this.locked = false
-      this.owner = null
-      // Notify next waiter
-      const next = this.queue.shift()
-      if (next) {
-        next()
-      }
-    }
-  }
-}
-
 // Re-export types from core for convenience
 export type { MemoryEntry, MemoryOperation, MemoryQuery, QueryOptions }
 
@@ -87,32 +38,25 @@ async function getSqlJs(): Promise<SqlJsStatic> {
   }
 }
 
-const transactionOwnerStorage = new AsyncLocalStorage<symbol>()
+const transactionOwner = new AsyncLocalStorage<symbol>()
+
+type WriteTransaction = {
+  owner: symbol
+  failure?: { error: unknown }
+}
 
 export class SQLiteMemoryStore implements IMemoryStore {
   #snapshot?: Promise<Database>
   readonly configuredPath: string
-  private currentScope: string
-  private inTransaction = false // Track if we're in a transaction
-  private transactionMutex = new ReentrantMutex() // Serialize transactions
-  private fileLock!: FileLock // Cross-process file lock (initialized in getFileLock())
+  readonly #currentScope: string
+  #transaction?: WriteTransaction
+  #writerReady = Promise.resolve()
 
   /**
    * Reset the lock file cleanup throttle. For testing purposes only.
    */
   static resetCleanupThrottle(): void {
     FileLock.resetCleanupThrottle()
-  }
-
-  /**
-   * Get lockfile instance for database path
-   */
-  private getFileLock(): FileLock {
-    if (!this.fileLock) {
-      const dbPath = this.#resolvePath()
-      this.fileLock = new FileLock(dbPath)
-    }
-    return this.fileLock
   }
 
   // Whitelists for validation
@@ -128,12 +72,12 @@ export class SQLiteMemoryStore implements IMemoryStore {
 
   constructor(config: MemoryConfig, scope: string) {
     this.configuredPath = config.path || DEFAULT_MEMORY_CONFIG.path
-    this.currentScope = scope
+    this.#currentScope = scope
   }
 
-  #getDatabase(recoverCorruption = false): Promise<Database> {
+  #getDatabase(lockedPath?: string): Promise<Database> {
     if (!this.#snapshot) {
-      const snapshot = this.#loadDatabase(recoverCorruption).catch((error) => {
+      const snapshot = this.#loadDatabase(lockedPath).catch((error) => {
         if (this.#snapshot === snapshot) this.#snapshot = undefined
         throw error
       })
@@ -142,8 +86,8 @@ export class SQLiteMemoryStore implements IMemoryStore {
     return this.#snapshot
   }
 
-  async #loadDatabase(recoverCorruption: boolean): Promise<Database> {
-    const dbPath = this.#resolvePath()
+  async #loadDatabase(lockedPath?: string): Promise<Database> {
+    const dbPath = lockedPath ?? this.#resolvePath()
     const SqlJs = await getSqlJs()
     let dbData: Uint8Array | undefined
     try {
@@ -179,7 +123,7 @@ export class SQLiteMemoryStore implements IMemoryStore {
           'database disk image is malformed',
           'Database integrity check failed',
         ].includes(error.message)
-      if (!recoverCorruption || !dbData || !corruption) throw error
+      if (!lockedPath || !dbData || !corruption) throw error
       // Only the outer write transaction requests recovery; it owns the file lock.
       const backupPath = `${dbPath}.corrupted.${randomUUID()}`
       await rename(dbPath, backupPath)
@@ -188,12 +132,17 @@ export class SQLiteMemoryStore implements IMemoryStore {
     }
   }
 
-  async #saveDatabase(db: Database): Promise<void> {
-    const dbPath = this.#resolvePath()
-    const tempPath = `${dbPath}.tmp`
-    // The outer transaction holds the file lock until this atomic save completes.
-    await writeFile(tempPath, db.export(), { mode: 0o600 })
-    await rename(tempPath, dbPath)
+  async #saveDatabase(db: Database, lockedPath: string): Promise<void> {
+    const tempPath = `${lockedPath}.tmp`
+    try {
+      await writeFile(tempPath, db.export(), { mode: 0o600 })
+      await rename(tempPath, lockedPath)
+    } catch (error) {
+      // A failed save leaves the committed in-memory snapshot ahead of disk.
+      console.error('[SQLiteMemoryStore] Failed to save database after commit, closing:', error)
+      await this.close()
+      throw error
+    }
   }
 
   #configurePragmas(db: Database): void {
@@ -250,80 +199,63 @@ export class SQLiteMemoryStore implements IMemoryStore {
     return resolved
   }
 
-  /**
-   * Execute transaction
-   * Uses Mutex to serialize concurrent transaction calls for safety
-   * Supports reentrancy (nested transactions from the same call chain)
-   */
   async transaction<T>(callback: () => Promise<T>): Promise<T> {
-    // Get or create owner symbol for this transaction context
-    let owner = transactionOwnerStorage.getStore()
-    if (!owner) {
-      owner = Symbol('transaction')
+    const current = this.#transaction
+    if (current && current.owner === transactionOwner.getStore()) {
+      // A nested batch shares the outer commit, even if its caller handles the error.
+      if (current.failure) throw current.failure.error
+      try {
+        return await callback()
+      } catch (error) {
+        current.failure ??= { error }
+        throw error
+      }
     }
 
-    // Always acquire the mutex to serialize concurrent calls
-    const release = await this.transactionMutex.acquire(owner)
-
-    // Run callback in AsyncLocalStorage context to enable reentrancy
-    return transactionOwnerStorage.run(owner, async () => {
-      const shouldBegin = !this.inTransaction
-      let lock: FileLock | undefined
+    // Queue independent writers on this store. The file lock also protects other stores and processes.
+    const previous = this.#writerReady
+    const turn = Promise.withResolvers<void>()
+    this.#writerReady = turn.promise
+    await previous
+    try {
+      const path = this.#resolvePath()
+      await mkdir(dirname(path), { recursive: true, mode: 0o700 })
+      const lock = new FileLock(path)
+      await lock.acquire()
       try {
-        if (shouldBegin) {
-          await mkdir(dirname(this.#resolvePath()), { recursive: true, mode: 0o700 })
-          const fileLock = this.getFileLock()
-          await fileLock.acquire()
-          lock = fileLock
-          // Discard cached snapshots only after excluding other writers.
-          await this.close()
-        }
-        const db = await this.#getDatabase(shouldBegin)
-
-        // Nested transactions share the outer transaction and its file lock.
-        try {
-          if (shouldBegin) {
-            db.run('BEGIN TRANSACTION')
-            this.inTransaction = true
-          }
-          const result = await callback()
-          if (shouldBegin) {
-            db.run('COMMIT')
-            this.inTransaction = false
-            // Save after successful transaction
-            try {
-              await this.#saveDatabase(db)
-            } catch (saveError) {
-              // If save fails after commit, close the database to prevent state divergence
-              // The in-memory db has committed data but disk is stale
-              // Close forces re-initialization which will load from disk on next operation
-              console.error('[SQLiteMemoryStore] Failed to save database after commit, closing:', saveError)
-              await this.close()
-              throw saveError
-            }
-          }
-          return result
-        } catch (error) {
-          // Only rollback if we're still in a transaction (saveDatabase could have failed after COMMIT)
-          if (this.inTransaction) {
-            try {
-              db.run('ROLLBACK')
-            } catch (rollbackError) {
-              // Log but don't mask the original error
-              console.error('[SQLiteMemoryStore] ROLLBACK failed:', rollbackError)
-            }
-            this.inTransaction = false
-          }
-          throw error
-        }
+        // Reload the latest committed bytes only after acquiring the writer lock.
+        await this.close()
+        const db = await this.#getDatabase(path)
+        const result = await this.#runTransaction(db, callback)
+        await this.#saveDatabase(db, path)
+        return result
       } finally {
-        try {
-          await lock?.release()
-        } finally {
-          release()
-        }
+        await lock.release()
       }
-    })
+    } finally {
+      turn.resolve()
+    }
+  }
+
+  async #runTransaction<T>(db: Database, callback: () => Promise<T>): Promise<T> {
+    const transaction: WriteTransaction = { owner: transactionOwner.getStore() ?? Symbol('transaction') }
+    db.run('BEGIN TRANSACTION')
+    this.#transaction = transaction
+    try {
+      const result = await transactionOwner.run(transaction.owner, callback)
+      if (transaction.failure) throw transaction.failure.error
+      db.run('COMMIT')
+      return result
+    } catch (error) {
+      try {
+        db.run('ROLLBACK')
+      } catch (rollbackError) {
+        console.error('[SQLiteMemoryStore] ROLLBACK failed:', rollbackError)
+      }
+      throw error
+    } finally {
+      this.#transaction = undefined
+    }
   }
 
   /**
@@ -333,7 +265,7 @@ export class SQLiteMemoryStore implements IMemoryStore {
    */
   async readMemory(topic: string): Promise<string | undefined> {
     const db = await this.#getDatabase()
-    const scope = this.currentScope
+    const scope = this.#currentScope
 
     const stmt = db.prepare('SELECT content FROM memory_entries WHERE name = ? AND scope = ?', [topic, scope])
 
@@ -345,7 +277,7 @@ export class SQLiteMemoryStore implements IMemoryStore {
   }
 
   #applyMemoryUpdate(db: Database, { operation, name, content, metadata }: MemoryOperation): void {
-    const scope = this.currentScope
+    const scope = this.#currentScope
     if (operation === 'remove') {
       db.run('DELETE FROM memory_entries WHERE name = ? AND scope = ?', [name, scope])
       return
@@ -476,9 +408,9 @@ export class SQLiteMemoryStore implements IMemoryStore {
     let sql = 'SELECT * FROM memory_entries WHERE 1=1'
 
     // Scope handling
-    if (query.scope !== undefined || this.currentScope !== 'global') {
+    if (query.scope !== undefined || this.#currentScope !== 'global') {
       conditions.push(`scope = ?`)
-      params.push(query.scope === 'global' ? 'global' : this.currentScope)
+      params.push(query.scope === 'global' ? 'global' : this.#currentScope)
     }
 
     // Name filter (exact match)
