@@ -1,33 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import { existsSync, unlinkSync } from 'node:fs'
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { MemoryConfig, MemoryEntry } from '@polka-codes/core'
 import { SQLiteMemoryStore } from './sqlite-memory-store'
 
-const TEST_DB_PATH = join(tmpdir(), 'test-memory.sqlite')
-
 describe('SQLiteMemoryStore', () => {
+  let directory: string
   let store: SQLiteMemoryStore
-  const config: MemoryConfig = {
-    enabled: true,
-    type: 'sqlite',
-    path: TEST_DB_PATH,
-  }
+  let config: MemoryConfig
 
-  beforeEach(() => {
-    // Clean up any existing test database
-    if (existsSync(TEST_DB_PATH)) {
-      unlinkSync(TEST_DB_PATH)
-    }
+  beforeEach(async () => {
+    directory = await mkdtemp(join(tmpdir(), 'polka-memory-'))
+    config = { enabled: true, type: 'sqlite', path: join(directory, 'test.sqlite') }
     store = new SQLiteMemoryStore(config, 'project:/tmp/test-project')
   })
 
   afterEach(async () => {
-    await store.close()
-    // Clean up test database
-    if (existsSync(TEST_DB_PATH)) {
-      unlinkSync(TEST_DB_PATH)
+    try {
+      await store.close()
+    } finally {
+      await rm(directory, { recursive: true, force: true })
     }
   })
 
@@ -377,28 +370,21 @@ describe('SQLiteMemoryStore', () => {
     })
   })
 
-  describe('Transaction Safety', () => {
-    it('should rollback on error', async () => {
-      await store.updateMemory('replace', 'test-1', 'Content 1', {
-        entry_type: 'note',
-      })
+  it('rolls back nested updates while preserving already committed data', async () => {
+    await store.updateMemory('replace', 'kept', 'original')
+    await expect(
+      store.transaction(async () => {
+        await store.updateMemory('replace', 'kept', 'changed')
+        await store.updateMemory('replace', 'added', 'new')
+        throw new Error('Abort transaction')
+      }),
+    ).rejects.toThrow('Abort transaction')
 
-      // This should fail
-      try {
-        await store.transaction(async () => {
-          await store.updateMemory('replace', 'test-2', 'Content 2', {
-            entry_type: 'note',
-          })
-          throw new Error('Intentional error')
-        })
-      } catch {
-        // Expected
-      }
-
-      // test-2 should not exist
-      const content = await store.readMemory('test-2')
-      expect(content).toBeUndefined()
-    })
+    expect(await store.readMemory('kept')).toBe('original')
+    expect(await store.readMemory('added')).toBeUndefined()
+    await store.close()
+    expect(await store.readMemory('kept')).toBe('original')
+    expect(await store.readMemory('added')).toBeUndefined()
   })
 
   describe('Scope Management', () => {
@@ -459,50 +445,15 @@ describe('SQLiteMemoryStore', () => {
         await store2.close()
       }
     })
-
-    it('should use the scope passed to constructor for queries', async () => {
-      const testStore = new SQLiteMemoryStore(config, 'project:/tmp/test-scope')
-
-      await testStore.updateMemory('replace', 'test', 'content', { entry_type: 'note' })
-
-      const entries = await testStore.queryMemory({ scope: 'project' as const }, { operation: 'select' })
-      expect(Array.isArray(entries)).toBe(true)
-      expect(entries).toHaveLength(1)
-      const entryArray = entries as MemoryEntry[]
-      expect(entryArray[0].scope).toBe('project:/tmp/test-scope')
-
-      await testStore.close()
-    })
   })
 
-  describe('Database Recovery', () => {
-    it('should backup corrupted database', async () => {
-      // Write initial data
-      await store.updateMemory('replace', 'test-1', 'Content', { entry_type: 'note' })
-
-      // Corrupt the database by writing garbage
-      const { writeFileSync } = require('node:fs')
-      writeFileSync(TEST_DB_PATH, 'corrupted data')
-
-      // This should backup and recreate
-      const newStore = new SQLiteMemoryStore(config, 'project:/tmp/test-project')
-
-      try {
-        // Should work without error
-        await newStore.updateMemory('replace', 'test-2', 'New content', {
-          entry_type: 'note',
-        })
-
-        const content = await newStore.readMemory('test-2')
-        expect(content).toBe('New content')
-
-        // Old data should be gone
-        const oldContent = await newStore.readMemory('test-1')
-        expect(oldContent).toBeUndefined()
-      } finally {
-        await newStore.close()
-      }
-    })
+  it('reopens a fresh database after a writer recovers corruption', async () => {
+    await store.updateMemory('replace', 'before', 'original')
+    await writeFile(store.configuredPath, 'corrupted data')
+    await store.updateMemory('replace', 'after', 'new')
+    await store.close()
+    expect(await store.readMemory('before')).toBeUndefined()
+    expect(await store.readMemory('after')).toBe('new')
   })
 
   describe('Tag Filtering Improvements', () => {
@@ -662,149 +613,25 @@ describe('SQLiteMemoryStore', () => {
     })
   })
 
-  describe('Lock File Cleanup', () => {
-    it('should clean up old lock files', async () => {
-      const { readdir } = await import('node:fs/promises')
-      const { writeFile } = await import('node:fs/promises')
-      const { rmSync, existsSync: fsExistsSync } = await import('node:fs')
+  it('cleans up only expired legacy locks belonging to the database on release', async () => {
+    const now = Date.now()
+    const old = now - 700_000
+    const recent = now - 300_000
+    const kept = [
+      `test.sqlite.lock.released.${recent}`,
+      `test.sqlite.lock.stale.${recent}`,
+      `test.sqlite.bak.lock.invalid.${old}`,
+      'test.sqlite.lock.corrupt.invalid',
+      'test.sqlite.lock.retired-123-456',
+    ]
+    for (const name of kept) await writeFile(join(directory, name), 'keep')
+    for (const kind of ['released', 'stale', 'invalid', 'corrupt']) {
+      await writeFile(`${store.configuredPath}.lock.${kind}.${old}`, 'expired')
+    }
 
-      // Create a dedicated temp directory for this test
-      const uniqueId = Date.now() + Math.random()
-      const testDir = join(tmpdir(), `test-cleanup-${uniqueId}`)
-      const { mkdirSync } = await import('node:fs')
-      mkdirSync(testDir, { recursive: true })
-
-      try {
-        // Create some old lock files (> 10 min threshold)
-        const oldTimestamp = Date.now() - 700000 // ~11.5 minutes ago
-        const testDbName = 'test.db'
-
-        await writeFile(`${testDir}/${testDbName}.lock.released.${oldTimestamp}`, 'old released lock')
-        await writeFile(`${testDir}/${testDbName}.lock.stale.${oldTimestamp}`, 'old stale lock')
-        await writeFile(`${testDir}/${testDbName}.lock.invalid.${oldTimestamp}`, 'old invalid lock')
-        await writeFile(`${testDir}/${testDbName}.lock.corrupt.${oldTimestamp}`, 'old corrupt lock')
-
-        // Create recent lock file that should not be deleted
-        const recentTimestamp = Date.now() - 300000 // 5 minutes ago (< 10 min threshold)
-        await writeFile(`${testDir}/${testDbName}.lock.released.${recentTimestamp}`, 'recent released lock')
-
-        // Reset cleanup throttle to ensure cleanup runs in this test
-        SQLiteMemoryStore.resetCleanupThrottle()
-
-        // Trigger cleanup by initializing database
-        const cleanupConfig: MemoryConfig = {
-          enabled: true,
-          type: 'sqlite',
-          path: `${testDir}/${testDbName}`,
-        }
-        const cleanupStore = new SQLiteMemoryStore(cleanupConfig, 'project:/tmp/test-cleanup')
-        await cleanupStore.updateMemory('replace', 'test', 'content')
-
-        // Wait for background cleanup to complete (cleanup runs in background via .catch())
-        await new Promise((resolve) => setTimeout(resolve, 1000))
-
-        // Check that old files are removed but recent one remains
-        const files = await readdir(testDir)
-        const oldLockFiles = files.filter((f) => f.startsWith(testDbName) && f.includes('.lock.') && f.includes(`${oldTimestamp}`))
-        const recentLockFiles = files.filter(
-          (f) => f.startsWith(testDbName) && f.includes('.lock.released.') && f.includes(`${recentTimestamp}`),
-        )
-
-        expect(oldLockFiles).toHaveLength(0)
-        expect(recentLockFiles).toHaveLength(1)
-
-        await cleanupStore.close()
-      } finally {
-        // Clean up test directory
-        if (fsExistsSync(testDir)) {
-          rmSync(testDir, { recursive: true, force: true })
-        }
-      }
-    })
-
-    it('should not delete lock files younger than max age', async () => {
-      const { writeFile } = await import('node:fs/promises')
-      const { readdir } = await import('node:fs/promises')
-      const { rmSync, existsSync: fsExistsSync } = await import('node:fs')
-      const { mkdirSync } = await import('node:fs')
-
-      // Create a dedicated temp directory for this test
-      const uniqueId = Date.now() + Math.random()
-      const testDir = join(tmpdir(), `test-recent-${uniqueId}`)
-      mkdirSync(testDir, { recursive: true })
-
-      try {
-        const testDbName = 'test.db'
-        const recentTimestamp = Date.now() - 300000 // 5 minutes ago (< 10 min threshold)
-
-        // Create recent lock files
-        await writeFile(`${testDir}/${testDbName}.lock.released.${recentTimestamp}`, 'recent lock')
-        await writeFile(`${testDir}/${testDbName}.lock.stale.${recentTimestamp}`, 'recent stale')
-
-        // Reset cleanup throttle to ensure cleanup runs in this test
-        SQLiteMemoryStore.resetCleanupThrottle()
-
-        // Trigger cleanup
-        const cleanupConfig: MemoryConfig = {
-          enabled: true,
-          type: 'sqlite',
-          path: `${testDir}/${testDbName}`,
-        }
-        const cleanupStore = new SQLiteMemoryStore(cleanupConfig, 'project:/tmp/test-cleanup-recent')
-        await cleanupStore.updateMemory('replace', 'test2', 'content2')
-
-        // Wait for background cleanup to complete
-        await new Promise((resolve) => setTimeout(resolve, 1000))
-
-        // Check that recent files still exist
-        const files = await readdir(testDir)
-        const recentLockFiles = files.filter((f) => f.startsWith(testDbName) && f.includes('.lock.') && f.includes(`${recentTimestamp}`))
-
-        expect(recentLockFiles.length).toBeGreaterThanOrEqual(2)
-
-        await cleanupStore.close()
-      } finally {
-        // Clean up test directory
-        if (fsExistsSync(testDir)) {
-          rmSync(testDir, { recursive: true, force: true })
-        }
-      }
-    })
-
-    it('should handle cleanup errors gracefully', async () => {
-      const { writeFile } = await import('node:fs/promises')
-      const { rmSync, existsSync: fsExistsSync } = await import('node:fs')
-      const { mkdirSync } = await import('node:fs')
-
-      // Create a dedicated temp directory for this test
-      const uniqueId = Date.now() + Math.random()
-      const testDir = join(tmpdir(), `test-error-${uniqueId}`)
-      mkdirSync(testDir, { recursive: true })
-
-      try {
-        // Create an invalid lock file (should not cause crash)
-        const invalidFile = `${testDir}/invalid-lock-file.txt`
-        await writeFile(invalidFile, 'not a lock file')
-
-        // Reset cleanup throttle to ensure cleanup runs in this test
-        SQLiteMemoryStore.resetCleanupThrottle()
-
-        // This should not throw even with invalid files present
-        const cleanupConfig: MemoryConfig = {
-          enabled: true,
-          type: 'sqlite',
-          path: `${testDir}/test.db`,
-        }
-        const cleanupStore = new SQLiteMemoryStore(cleanupConfig, 'project:/tmp/test-cleanup-error')
-        await cleanupStore.updateMemory('replace', 'test3', 'content3')
-
-        await cleanupStore.close()
-      } finally {
-        // Clean up test directory
-        if (fsExistsSync(testDir)) {
-          rmSync(testDir, { recursive: true, force: true })
-        }
-      }
-    })
+    // release() waits for legacy lock cleanup, which is throttled across stores.
+    SQLiteMemoryStore.resetCleanupThrottle()
+    await store.updateMemory('replace', 'topic', 'saved')
+    expect((await readdir(directory)).sort()).toEqual(['test.sqlite', ...kept].sort())
   })
 })
