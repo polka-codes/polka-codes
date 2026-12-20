@@ -55,6 +55,8 @@ type WriteTransaction = {
   failure?: { error: unknown }
 }
 
+export class MemoryRenameError extends Error {}
+
 export class SQLiteMemoryStore implements IMemoryStore {
   #snapshot?: Promise<Database>
   readonly configuredPath: string
@@ -259,6 +261,18 @@ export class SQLiteMemoryStore implements IMemoryStore {
     } finally {
       stmt.free()
     }
+  }
+
+  async renameMemory(oldName: string, newName: string): Promise<void> {
+    await this.transaction(async () => {
+      const db = await this.#getDatabase()
+      const rows = db.exec('SELECT name FROM memory_entries WHERE scope = ? AND name IN (?, ?)', [this.#currentScope, oldName, newName])
+      const names = rows[0]?.values.map(([name]) => name) ?? []
+      if (!names.includes(oldName)) throw new MemoryRenameError(`Memory entry "${oldName}" not found.`)
+      if (!newName.trim()) throw new MemoryRenameError('Name cannot be empty')
+      if (names.includes(newName)) throw new MemoryRenameError(`Memory entry "${newName}" already exists.`)
+      db.run('UPDATE memory_entries SET name = ? WHERE scope = ? AND name = ?', [newName, this.#currentScope, oldName])
+    })
   }
 
   #applyMemoryUpdate(db: Database, { operation, name, content, metadata }: MemoryOperation): void {

@@ -2,7 +2,7 @@
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
-import { detectProjectScope, SQLiteMemoryStore } from '@polka-codes/cli-shared'
+import { detectProjectScope, MemoryRenameError, SQLiteMemoryStore } from '@polka-codes/cli-shared'
 import { type MemoryOperation, type MemoryQuery, resolveHomePath } from '@polka-codes/core'
 import type { Command } from 'commander'
 import { z } from 'zod'
@@ -76,56 +76,15 @@ async function memoryDelete(name: string, options: { force?: boolean }) {
   console.log(`Memory entry "${name}" deleted.`)
 }
 
-export async function memoryRename(oldName: string, newName: string) {
-  const store = getMemoryStore()
-
+async function memoryRename(oldName: string, newName: string) {
+  await using store = getMemoryStore()
   try {
-    // Use transaction to atomically check for newName, fetch oldEntry, and perform rename
-    // This prevents race conditions where concurrent processes could modify data
-    await store.transaction(async () => {
-      // Check if old entry exists (within transaction for consistency)
-      const [oldEntry] = await listMemoryEntries(store, { name: oldName })
-      if (!oldEntry) {
-        throw new Error(`Memory entry "${oldName}" not found.`)
-      }
-
-      const [existing] = await listMemoryEntries(store, { name: newName })
-      if (existing) {
-        throw new Error(`Memory entry "${newName}" already exists.`)
-      }
-
-      // Perform the rename
-      await store.batchUpdateMemory([
-        {
-          operation: 'replace',
-          name: newName,
-          content: oldEntry.content,
-          metadata: {
-            entry_type: oldEntry.entry_type,
-            status: oldEntry.status,
-            priority: oldEntry.priority,
-            tags: oldEntry.tags,
-            metadata: oldEntry.metadata,
-            created_at: oldEntry.created_at,
-            updated_at: oldEntry.updated_at,
-            last_accessed: oldEntry.last_accessed,
-          },
-        },
-        { operation: 'remove', name: oldName },
-      ])
-    })
-
+    await store.renameMemory(oldName, newName)
     console.log(`Memory entry renamed from "${oldName}" to "${newName}".`)
   } catch (error) {
-    if (error instanceof Error) {
-      if (error.message.includes('already exists') || error.message.includes('not found')) {
-        console.error(error.message)
-        process.exit(1)
-      }
-    }
-    throw error
-  } finally {
-    await store.close()
+    if (!(error instanceof MemoryRenameError)) throw error
+    console.error(error.message)
+    process.exitCode = 1
   }
 }
 

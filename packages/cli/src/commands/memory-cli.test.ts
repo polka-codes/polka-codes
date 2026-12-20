@@ -115,6 +115,42 @@ test('memory filters by all tags, preserves metadata on rename and requires forc
   })
 }, 20000)
 
+test('rename preserves identity and matches the exact stored name, including whitespace', async () => {
+  await withMemoryCli(async (dir, run) => {
+    const data = [
+      { name: 'topic', content: 'plain' },
+      { name: ' topic ', content: 'padded' },
+    ]
+    await writeFile(join(dir, 'data.json'), JSON.stringify(data))
+    await run('import', 'data.json')
+    const list = async (): Promise<MemoryEntry[]> => JSON.parse(await run('list', '--format', 'json'))
+    const before = (await list()).find((entry) => entry.name === ' topic ')
+    if (!before) throw new Error('Missing imported topic with surrounding spaces')
+    await run('rename', ' topic ', 'renamed')
+    expect(await list()).toContainEqual({ ...before, name: 'renamed' })
+    expect((await run('read', 'topic')).trim()).toBe('plain')
+    expect(await invoke(dir, 'rename', 'topic', '')).toMatchObject({ code: 1 })
+    expect((await run('read', 'topic')).trim()).toBe('plain')
+  })
+}, 20000)
+
+test('a global rename neither copies nor conflicts with a project topic of the same name', async () => {
+  await withMemoryCli(async (dir, run) => {
+    const project = join(dir, 'project')
+    await mkdir(project)
+    await writeFile(join(project, 'package.json'), '{}')
+    await writeFile(join(dir, 'project.json'), JSON.stringify([{ name: 'shared', content: 'project' }]))
+    await run('import', join(dir, 'project.json'), '--base-dir', project)
+
+    expect(await invoke(dir, 'rename', 'shared', 'copy')).toMatchObject({ code: 1, stderr: expect.stringContaining('"shared" not found') })
+    await writeFile(join(dir, 'global.json'), JSON.stringify([{ name: 'global', content: 'global' }]))
+    await run('import', 'global.json')
+    await run('rename', 'global', 'shared')
+    expect((await run('read', 'shared')).trim()).toBe('global')
+    expect((await run('read', 'shared', '--base-dir', project)).trim()).toBe('project')
+  })
+}, 20000)
+
 test('memory import reports malformed files and skips bad records without losing valid ones', async () => {
   await withMemoryCli(async (dir, run) => {
     const path = join(dir, 'input.json')
