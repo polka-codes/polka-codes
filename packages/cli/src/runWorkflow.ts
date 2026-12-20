@@ -292,6 +292,7 @@ export async function runWorkflow<TInput, TOutput, TTools extends ToolRegistry>(
         getProvider(sqliteMemoryStore ? { ...providerOptions, memoryStore: sqliteMemoryStore } : providerOptions))
     let toolProvider = providerFactory({
       cwd,
+      logger,
       excludeFiles,
       yes: context.yes,
       getModel: (tool) => {

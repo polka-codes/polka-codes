@@ -3,6 +3,8 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 
 assert.equal(process.argv[2], '--host-only')
 const entry = process.argv[3]
+// The host may not have optional tools such as ripgrep installed.
+process.env.PATH = ''
 writeFileSync('.env', 'POLKA_IMPORT_TEST=loaded\n')
 globalThis.AI_SDK_LOG_WARNINGS = true
 const state = () => ({

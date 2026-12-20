@@ -3,7 +3,7 @@ import { dirname, resolve } from 'node:path'
 import { vertex } from '@ai-sdk/google-vertex'
 import type { LanguageModelV4 } from '@ai-sdk/provider'
 import { input, select } from '@inquirer/prompts'
-import type { CommandResult, IMemoryStore, MemoryProvider, TodoItem, TodoProvider, ToolProvider } from '@polka-codes/core'
+import type { CommandResult, IMemoryStore, Logger, MemoryProvider, TodoItem, TodoProvider, ToolProvider } from '@polka-codes/core'
 import { generateText, stepCountIs } from 'ai'
 import ignore from 'ignore'
 import { lookup } from 'mime-types'
@@ -18,6 +18,7 @@ type MemoryStore = Pick<IMemoryStore, 'readMemory' | 'updateMemory' | 'selectMem
 
 export type ProviderOptions = {
   cwd?: string
+  logger?: Pick<Logger, 'error'>
   command?: {
     onStarted(command: string): void
     onStdout(data: string): void
@@ -155,8 +156,9 @@ function runCommand(command: string, args: string[] | undefined, options: Provid
             })
             return
           }
-        } catch (_e) {
-          console.error('Summarization failed:', _e)
+        } catch (error) {
+          const logger = options.logger ?? console
+          logger.error('Summarization failed:', error)
         }
       }
       resolve({
@@ -306,7 +308,8 @@ export const getProvider = (providerOptions: ProviderOptions = {}) => {
       return await searchFiles(path, regex, filePattern, cwd, options.excludeFiles)
     }
   } else {
-    console.error(
+    const logger = options.logger ?? console
+    logger.error(
       'Error: ripgrep (rg) is not installed. Search file tool is disabled. Please install it from https://github.com/BurntSushi/ripgrep#installation',
     )
   }
