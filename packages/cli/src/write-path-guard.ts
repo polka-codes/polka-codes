@@ -1,6 +1,6 @@
 import { realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
-import { isWithinDirectory } from '@polka-codes/cli-shared'
+import { hasErrorCode, isWithinDirectory } from '@polka-codes/cli-shared'
 import type { Logger, ToolProvider } from '@polka-codes/core'
 import { createWorkflowProgressEmitter, type WorkflowProgressCallback } from './workflow-events'
 
@@ -22,10 +22,6 @@ function hasTrailingPathSeparator(inputPath: string): boolean {
   return inputPath.endsWith('/') || inputPath.endsWith('\\')
 }
 
-function isMissingPathError(error: unknown): boolean {
-  return error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')
-}
-
 async function resolvePhysicalPath(inputPath: string, cwd: string): Promise<string> {
   let existingPath = path.resolve(cwd, inputPath)
   const missingSegments: string[] = []
@@ -35,7 +31,7 @@ async function resolvePhysicalPath(inputPath: string, cwd: string): Promise<stri
       const resolvedExistingPath = await realpath(existingPath)
       return path.join(resolvedExistingPath, ...missingSegments.reverse())
     } catch (error) {
-      if (!isMissingPathError(error)) {
+      if (!hasErrorCode(error, 'ENOENT', 'ENOTDIR')) {
         throw error
       }
 
@@ -58,7 +54,7 @@ async function buildConstraint(rawPath: string, cwd: string): Promise<WritePathC
     try {
       allowDirectory = (await stat(resolvedPath)).isDirectory()
     } catch (error) {
-      if (!isMissingPathError(error)) {
+      if (!hasErrorCode(error, 'ENOENT', 'ENOTDIR')) {
         throw error
       }
       allowDirectory = false

@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { hasErrorCode } from './errors.js'
 
 /** Undefined arguments select a shell; an array passes arguments literally. */
 export function spawnCommand(command: string, args?: string[], signal?: AbortSignal, cwd?: string) {
@@ -19,7 +20,7 @@ export function spawnCommand(command: string, args?: string[], signal?: AbortSig
         // Killing only the shell leaves commands such as build tools running.
         process.kill(-pid, 'SIGTERM')
       } catch (error) {
-        if (!(error instanceof Error && 'code' in error && error.code === 'ESRCH')) child.emit('error', error)
+        if (!hasErrorCode(error, 'ESRCH')) child.emit('error', error)
       }
     }
     signal.addEventListener('abort', abort, { once: true })

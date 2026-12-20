@@ -1,16 +1,13 @@
 import { lstat, mkdir, mkdtemp, open, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { z } from 'zod'
+import { hasErrorCode } from './utils/errors.js'
 
 const LOCK_TIMEOUT_MS = 30_000
 const CLEANUP_AGE_MS = 600_000
 const CLEANUP_INTERVAL_MS = 60_000
 
 const lockDataSchema = z.object({ pid: z.number().int().positive(), acquiredAt: z.number().positive() })
-
-function hasErrorCode(error: unknown, ...codes: string[]): boolean {
-  return error instanceof Error && 'code' in error && typeof error.code === 'string' && codes.includes(error.code)
-}
 
 /**
  * Publish a nonempty lock directory atomically. Renaming it to a retained,

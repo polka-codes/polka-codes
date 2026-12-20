@@ -1,4 +1,5 @@
 export * from './checkRipgrep.js'
+export { hasErrorCode } from './errors.js'
 export * from './eventHandler.js'
 export { type GitStatusEntry, parseGitPorcelain } from './git-status.js'
 export * from './listFiles.js'

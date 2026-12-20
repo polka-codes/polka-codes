@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
+import { hasErrorCode } from '@polka-codes/cli-shared'
 import { Command } from 'commander'
 import { plan } from '../api'
 import { readFileAttachments } from '../file-attachments'
@@ -18,7 +19,7 @@ export const planCommand = new Command('plan')
       try {
         fileContent = await readFile(resolve(workflowOpts.baseDir ?? process.cwd(), planFile), 'utf8')
       } catch (error) {
-        if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) {
+        if (!hasErrorCode(error, 'ENOENT')) {
           logger.error(`Could not read the plan file '${planFile}': ${error instanceof Error ? error.message : String(error)}`)
           process.exitCode = 1
           return

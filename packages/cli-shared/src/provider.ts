@@ -8,6 +8,7 @@ import { generateText, stepCountIs } from 'ai'
 import ignore from 'ignore'
 import { lookup } from 'mime-types'
 import { checkRipgrep } from './utils/checkRipgrep.js'
+import { hasErrorCode } from './utils/errors.js'
 import { listFiles } from './utils/listFiles.js'
 import { isWithinDirectory } from './utils/paths.js'
 import { searchFiles } from './utils/searchFiles.js'
@@ -188,7 +189,7 @@ export const getProvider = (providerOptions: ProviderOptions = {}) => {
       try {
         return await readFile(resolve(cwd, path), 'utf8')
       } catch (error) {
-        if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined
+        if (hasErrorCode(error, 'ENOENT')) return undefined
         throw error
       }
     },

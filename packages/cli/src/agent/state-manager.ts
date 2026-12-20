@@ -1,6 +1,6 @@
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
-import { FileLock } from '@polka-codes/cli-shared'
+import { FileLock, hasErrorCode } from '@polka-codes/cli-shared'
 import { z } from 'zod'
 import { taskTypeSchema } from './constants'
 import { createEmptyMetrics } from './metrics'
@@ -23,7 +23,7 @@ async function readHistory(file: string): Promise<ExecutionRecord[]> {
   try {
     return historySchema.parse(JSON.parse(await fs.readFile(file, 'utf8')))
   } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return []
+    if (hasErrorCode(error, 'ENOENT')) return []
     throw error
   }
 }

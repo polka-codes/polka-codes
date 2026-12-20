@@ -9,6 +9,7 @@ import type { DatabaseStats, IMemoryStore, MemoryConfig, MemoryEntry, MemoryOper
 import { DEFAULT_MEMORY_CONFIG, memoryPrioritySchema, resolveHomePath } from '@polka-codes/core'
 import initSqlJs, { type Database, type SqlJsStatic } from 'sql.js'
 import { FileLock } from './file-lock.js'
+import { hasErrorCode } from './utils/errors.js'
 import { isWithinDirectory } from './utils/paths.js'
 
 // Re-export types from core for convenience
@@ -95,7 +96,7 @@ export class SQLiteMemoryStore implements IMemoryStore {
     try {
       dbData = await readFile(dbPath)
     } catch (error) {
-      if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error
+      if (!hasErrorCode(error, 'ENOENT')) throw error
     }
 
     const openDatabase = (data?: Uint8Array): Database => {
@@ -500,7 +501,7 @@ export class SQLiteMemoryStore implements IMemoryStore {
     try {
       databaseSize = (await stat(this.#resolvePath())).size
     } catch (error) {
-      if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error
+      if (!hasErrorCode(error, 'ENOENT')) throw error
     }
     return { totalEntries, entriesByType, databaseSize }
   }

@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path'
 import { type Config, type ConfigRule, configSchema } from '@polka-codes/core'
 import { mergeWith } from 'lodash-es'
 import { parse } from 'yaml'
+import { hasErrorCode } from './utils/errors.js'
 
 export { type Config, configSchema }
 
@@ -18,7 +19,7 @@ export function loadConfigAtPath(path: string): Config | undefined {
   try {
     return readConfig(path)
   } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined
+    if (hasErrorCode(error, 'ENOENT')) return undefined
     throw error
   }
 }
@@ -101,7 +102,7 @@ export async function resolveRules(rules?: ConfigRule[] | string, cwd = process.
       try {
         return await readFile(path, 'utf8')
       } catch (error) {
-        if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error
+        if (!hasErrorCode(error, 'ENOENT')) throw error
         console.warn(`Rule file not found: ${path}`)
       }
     }),

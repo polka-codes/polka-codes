@@ -1,6 +1,7 @@
 import { promises as fs } from 'node:fs'
 import { join, relative, resolve, sep } from 'node:path'
 import ignore, { type Ignore } from 'ignore'
+import { hasErrorCode } from './errors.js'
 
 /** Default patterns commonly ignored in projects of various languages. */
 const DEFAULT_IGNORES = [
@@ -26,7 +27,7 @@ async function extendLayers(layers: IgnoreLayer[], directory: string): Promise<I
     const content = await fs.readFile(join(directory, '.gitignore'), 'utf8')
     return [...layers, { base: directory, matcher: ignore().add(content) }]
   } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return layers
+    if (hasErrorCode(error, 'ENOENT')) return layers
     throw error
   }
 }
