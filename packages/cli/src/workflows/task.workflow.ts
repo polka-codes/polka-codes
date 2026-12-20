@@ -19,6 +19,7 @@ import {
   writeToFile,
 } from '@polka-codes/core'
 import { z } from 'zod'
+import { getAdditionalTools } from './agent-tools'
 import { formatPromptSection, PROJECT_INSTRUCTIONS } from './prompts/shared'
 import { type BaseWorkflowInput, getProjectContext } from './workflow.utils'
 
@@ -44,21 +45,9 @@ export const taskWorkflow: WorkflowFn<TaskWorkflowInput & BaseWorkflowInput, Exi
 Running generic agent${readonly ? ' in READ-ONLY mode' : ''}...
 `)
 
-  // Base tools - conditionally include write/execute tools based on readonly mode
   const agentTools: FullToolInfo[] = [readFile, searchFiles, listFiles, fetchUrl, readBinaryFile]
-
-  // Only add write/execute tools if not in readonly mode
-  if (!readonly) {
-    agentTools.push(writeToFile, replaceInFile, executeCommand, removeFile, renameFile)
-  }
-
-  if (additionalTools?.search) {
-    agentTools.push(additionalTools.search)
-  }
-  // MCP tools have no trusted readonly policy, so exclude them from readonly tasks.
-  if (!readonly && additionalTools?.mcpTools) {
-    agentTools.push(...additionalTools.mcpTools)
-  }
+  if (!readonly) agentTools.push(writeToFile, replaceInFile, executeCommand, removeFile, renameFile)
+  agentTools.push(...getAdditionalTools(additionalTools, readonly))
 
   const result = await step('agent', async () => {
     const defaultContext = await getProjectContext(input.config, 'task', context.cwd)

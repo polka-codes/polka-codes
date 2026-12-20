@@ -5,22 +5,13 @@ import {
   askFollowupQuestion,
   type BaseWorkflowContext,
   buildStructuredOutput,
-  executeCommand,
   type FullToolInfo,
-  fetchUrl,
-  listFiles,
-  readBinaryFile,
-  readFile,
-  removeFile,
-  renameFile,
-  replaceInFile,
-  searchFiles,
   type WorkflowFn,
-  writeToFile,
 } from '@polka-codes/core'
 import { z } from 'zod'
 import { createUserMessageWithFiles, type JsonFilePart, type JsonImagePart } from '../file-attachments'
 import type { CliToolRegistry } from '../workflow-tools'
+import { codingTools, getAdditionalTools } from './agent-tools'
 import { fixWorkflow } from './fix.workflow'
 import { planWorkflow } from './plan.workflow'
 import { getCoderSystemPrompt, getImplementPrompt, getProjectInstructions } from './prompts'
@@ -108,31 +99,6 @@ export const codeWorkflow: WorkflowFn<
     logger.info('\nPhase 2: Implementing the plan...\n')
   }
 
-  const agentTools: FullToolInfo[] = [
-    readFile,
-    writeToFile,
-    replaceInFile,
-    searchFiles,
-    listFiles,
-    executeCommand,
-    fetchUrl,
-    readBinaryFile,
-    removeFile,
-    renameFile,
-  ]
-  if (canAskFollowupQuestions) {
-    agentTools.push(askFollowupQuestion)
-  }
-  if (customTools) {
-    agentTools.push(...customTools)
-  }
-  if (additionalTools?.search) {
-    agentTools.push(additionalTools.search)
-  }
-  if (additionalTools?.mcpTools) {
-    agentTools.push(...additionalTools.mcpTools)
-  }
-
   const res = await step('implement', async () => {
     const text = [
       getImplementPrompt(task, plan, planFiles),
@@ -147,7 +113,12 @@ export const codeWorkflow: WorkflowFn<
       {
         systemPrompt,
         userMessage: [createUserMessageWithFiles(text, files)],
-        tools: agentTools,
+        tools: [
+          ...codingTools,
+          ...(canAskFollowupQuestions ? [askFollowupQuestion] : []),
+          ...(customTools ?? []),
+          ...getAdditionalTools(additionalTools),
+        ],
         ...buildStructuredOutput(ImplementOutputSchema),
       },
       context,

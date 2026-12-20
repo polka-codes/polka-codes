@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { type AgentToolRegistry, createContext, type FullToolInfo } from '@polka-codes/core'
+import { type AgentToolRegistry, createContext, type FullToolInfo, search } from '@polka-codes/core'
 import { z } from 'zod'
 import { formatModelRequest } from '../test/workflow-fixtures'
 import { taskWorkflow } from './task.workflow'
@@ -43,7 +43,7 @@ describe('taskWorkflow tool permissions', () => {
         task: 'Inspect the project.',
         readonly,
         interactive: false,
-        additionalTools: { mcpTools },
+        additionalTools: { search, mcpTools },
         config: { loadRules: { 'AGENTS.md': false, 'CLAUDE.md': false }, rules: 'Use bun.' },
       },
       context,
@@ -54,6 +54,7 @@ describe('taskWorkflow tool permissions', () => {
     for (const names of advertised) {
       expect(names).toContain('readFile')
       expect(names).toContain('searchFiles')
+      expect(names).toContain('search')
       for (const name of [...externalNames, 'writeToFile', 'executeCommand']) {
         expect(names.includes(name)).toBe(!readonly)
       }
