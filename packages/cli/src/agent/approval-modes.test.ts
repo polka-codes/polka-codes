@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 
 const fixture = fileURLToPath(new URL('./test-fixtures/approval-modes.ts', import.meta.url))
 for (const mode of ['goal', 'continuous']) {
-  for (const decision of ['accept', 'reject', 'noninteractive', 'none']) {
+  for (const decision of ['accept', 'reject', 'closed', 'noninteractive', 'none']) {
     test(`${mode} mode enforces ${decision} approval and records the task outcome`, async () => {
       const dir = await mkdtemp(join(tmpdir(), 'approval-modes-'))
       try {
@@ -20,13 +20,7 @@ for (const mode of ['goal', 'continuous']) {
         execFileSync('git', ['add', 'package.json'], { cwd: dir })
         execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'initial'], { cwd: dir })
         const child = Bun.spawn(
-          [
-            process.execPath,
-            fixture,
-            mode,
-            decision === 'none' ? 'none' : 'all',
-            decision === 'accept' || decision === 'reject' ? 'tty' : 'pipe',
-          ],
+          [process.execPath, fixture, mode, decision === 'none' ? 'none' : 'all', decision === 'noninteractive' ? 'pipe' : 'tty'],
           {
             cwd: dir,
             stdin: 'pipe',
@@ -37,20 +31,23 @@ for (const mode of ['goal', 'continuous']) {
         let output = ''
         let answeredPlan = false
         let answeredTask = false
+        function answer(value: string) {
+          if (decision === 'closed') return child.stdin.end()
+          child.stdin.write(`${value}\n`)
+          child.stdin.flush()
+        }
         const read = (async () => {
           for await (const chunk of child.stdout) {
             output += new TextDecoder().decode(chunk)
             if (!answeredPlan && output.includes('proceed with this plan?')) {
               expect(output).not.toContain('TASK_WORKFLOW_STARTED')
               answeredPlan = true
-              child.stdin.write('yes\n')
-              child.stdin.flush()
+              answer(' Y ')
             }
             if (!answeredTask && output.includes('Approve this task?')) {
               expect(output).not.toContain('TASK_WORKFLOW_STARTED')
               answeredTask = true
-              child.stdin.write(decision === 'accept' ? 'yes\n' : 'no\n')
-              child.stdin.flush()
+              answer(decision === 'accept' ? 'yes' : 'no')
             }
           }
         })()
@@ -65,7 +62,8 @@ for (const mode of ['goal', 'continuous']) {
           completed: executed ? ['completed'] : [],
           blocked: !executed && (mode === 'continuous' || decision === 'reject') ? ['blocked'] : [],
         })
-        expect(answeredTask).toBe(decision === 'accept' || decision === 'reject')
+        expect(answeredTask).toBe(decision === 'accept' || decision === 'reject' || (mode === 'continuous' && decision === 'closed'))
+        expect(answeredPlan).toBe(mode === 'goal' && !['none', 'noninteractive'].includes(decision))
       } finally {
         await rm(dir, { recursive: true, force: true })
       }

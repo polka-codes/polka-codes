@@ -2,33 +2,14 @@ import { describe, expect, it } from 'bun:test'
 import { createContext } from '@polka-codes/core'
 import { Priority } from './constants'
 import { createPlan } from './planner'
-import type { Task } from './types'
+import { createTask } from './test-fixtures'
 
 describe('Planner', () => {
   const { logger } = createContext({})
-  let taskIdCounter = 0
-
-  const createMockTask = (overrides?: Partial<Task>): Task => ({
-    id: `task-${taskIdCounter++}`,
-    title: 'Test task',
-    description: 'Test description',
-    type: 'bugfix',
-    priority: Priority.MEDIUM,
-    complexity: 'medium',
-    estimatedTime: 30,
-    status: 'pending',
-    workflow: 'code',
-    workflowInput: {},
-    dependencies: [],
-    files: [],
-    createdAt: Date.now(),
-    retryCount: 0,
-    ...overrides,
-  })
 
   describe('createPlan', () => {
     it('should create a plan from tasks', () => {
-      const tasks = [createMockTask({ title: 'Task 1', estimatedTime: 30 }), createMockTask({ title: 'Task 2', estimatedTime: 45 })]
+      const tasks = [createTask({ title: 'Task 1', estimatedTime: 30 }), createTask({ title: 'Task 2', estimatedTime: 45 })]
 
       const plan = createPlan('Test goal', tasks, logger)
 
@@ -39,7 +20,7 @@ describe('Planner', () => {
     })
 
     it('should calculate total estimated time', () => {
-      const tasks = [createMockTask({ estimatedTime: 30 }), createMockTask({ estimatedTime: 45 }), createMockTask({ estimatedTime: 60 })]
+      const tasks = [createTask({ estimatedTime: 30 }), createTask({ estimatedTime: 45 }), createTask({ estimatedTime: 60 })]
 
       const plan = createPlan('Test', tasks, logger)
 
@@ -48,15 +29,15 @@ describe('Planner', () => {
 
     it('should identify risks', () => {
       // Create tasks that will have IDs task-0 through task-5
-      const depTasks = Array.from({ length: 6 }, () => createMockTask())
+      const depTasks = Array.from({ length: 6 }, () => createTask())
 
       const tasks = [
         ...depTasks, // Include the dependency tasks in the plan
-        createMockTask({
+        createTask({
           dependencies: depTasks.map((t) => t.id),
         }),
-        createMockTask({ estimatedTime: 150 }),
-        createMockTask({
+        createTask({ estimatedTime: 150 }),
+        createTask({
           priority: Priority.CRITICAL,
           complexity: 'high',
         }),
@@ -71,7 +52,7 @@ describe('Planner', () => {
     })
 
     it('should generate high-level plan description', () => {
-      const tasks = [createMockTask({ type: 'bugfix', title: 'Fix bug' }), createMockTask({ type: 'feature', title: 'Add feature' })]
+      const tasks = [createTask({ type: 'bugfix', title: 'Fix bug' }), createTask({ type: 'feature', title: 'Add feature' })]
 
       const plan = createPlan('Test goal', tasks, logger)
 
@@ -83,8 +64,8 @@ describe('Planner', () => {
 
     it('should resolve dependency titles to IDs', () => {
       const tasks = [
-        createMockTask({ id: 'task-1', title: 'First task', dependencies: [] }),
-        createMockTask({
+        createTask({ id: 'task-1', title: 'First task', dependencies: [] }),
+        createTask({
           id: 'task-2',
           title: 'Second task',
           dependencies: ['First task'],
@@ -98,7 +79,7 @@ describe('Planner', () => {
 
     it('rejects a plan with a missing prerequisite', () => {
       const tasks = [
-        createMockTask({
+        createTask({
           title: 'Task',
           dependencies: ['Non-existent task'],
         }),
@@ -108,9 +89,9 @@ describe('Planner', () => {
     })
 
     it('requires IDs when a prerequisite title is ambiguous', () => {
-      const first = createMockTask({ title: 'Update fixture' })
-      const second = createMockTask({ title: first.title })
-      const verify = createMockTask({ title: 'Verify result', dependencies: [first.title] })
+      const first = createTask({ title: 'Update fixture' })
+      const second = createTask({ title: first.title })
+      const verify = createTask({ title: 'Verify result', dependencies: [first.title] })
 
       expect(() => createPlan('Test', [first, second, verify], logger)).toThrow('Ambiguous prerequisite "Update fixture"')
       const plan = createPlan('Test', [first, second, { ...verify, dependencies: [second.id] }], logger)
@@ -118,7 +99,7 @@ describe('Planner', () => {
     })
 
     it('should create phases for tasks with no dependencies', () => {
-      const tasks = [createMockTask({ id: 'task-1', dependencies: [] }), createMockTask({ id: 'task-2', dependencies: [] })]
+      const tasks = [createTask({ id: 'task-1', dependencies: [] }), createTask({ id: 'task-2', dependencies: [] })]
 
       const plan = createPlan('Test', tasks, logger)
 
@@ -128,10 +109,10 @@ describe('Planner', () => {
 
     it('should handle task dependencies correctly', () => {
       const tasks = [
-        createMockTask({ id: 'task-1', title: 'Prepare the fixture' }),
-        createMockTask({ id: 'task-2', title: 'Update the command', dependencies: ['task-1'] }),
-        createMockTask({ id: 'task-3', title: 'Update the docs', dependencies: ['task-1'] }),
-        createMockTask({ id: 'task-4', title: 'Verify the command', dependencies: ['task-2', 'task-3'] }),
+        createTask({ id: 'task-1', title: 'Prepare the fixture' }),
+        createTask({ id: 'task-2', title: 'Update the command', dependencies: ['task-1'] }),
+        createTask({ id: 'task-3', title: 'Update the docs', dependencies: ['task-1'] }),
+        createTask({ id: 'task-4', title: 'Verify the command', dependencies: ['task-2', 'task-3'] }),
       ]
 
       const plan = createPlan('Test', tasks, logger)
@@ -145,7 +126,7 @@ describe('Planner', () => {
     })
 
     it('should detect circular dependencies', () => {
-      const tasks = [createMockTask({ id: 'task-1', dependencies: ['task-2'] }), createMockTask({ id: 'task-2', dependencies: ['task-1'] })]
+      const tasks = [createTask({ id: 'task-1', dependencies: ['task-2'] }), createTask({ id: 'task-2', dependencies: ['task-1'] })]
 
       // Should throw error for circular dependencies
       expect(() => createPlan('Test', tasks, logger)).toThrow('Circular dependency')

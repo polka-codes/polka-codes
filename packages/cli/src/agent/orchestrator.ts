@@ -1,7 +1,6 @@
 import * as path from 'node:path'
 import type { FileLock } from '@polka-codes/cli-shared'
 import type { Logger } from '@polka-codes/core'
-import { ulid } from 'ulid'
 import { TaskExecutor } from './executor'
 import { GoalDecomposer } from './goal-decomposer'
 import { createContinuousImprovementLoop } from './improvement-loop'
@@ -59,13 +58,7 @@ export class AutonomousAgent {
     // Initialize all components with correct constructor arguments
     this.#stateManager = new AgentStateManager(stateDir, context.sessionId)
     this.#logger = context.logger
-    this.#approvalManager = new ApprovalManager(
-      this.#logger,
-      config.approval.level,
-      config.approval.autoApproveSafeTasks,
-      config.approval.maxAutoApprovalCost,
-      config.destructiveOperations,
-    )
+    this.#approvalManager = new ApprovalManager(this.#logger, config)
     this.#safetyChecker = new SafetyChecker(this.#logger, context.tools)
     this.#goalDecomposer = new GoalDecomposer(context)
     this.#taskExecutor = new TaskExecutor(context)
@@ -219,21 +212,7 @@ export class AutonomousAgent {
       // 4. Request approval
       this.#logger.info('[Run] Phase 4: Requesting approval...')
 
-      // Generate a unique plan ID using ULID
-      const planId = `plan-${ulid()}`
-
-      // Create plan approval request
-      const approvalRequest = {
-        planId,
-        goal: state.currentGoal,
-        tasks: plan.tasks,
-        estimatedTime: plan.estimatedTime,
-        risks: plan.risks,
-        executionOrder: plan.executionOrder,
-      }
-
-      // Request approval from user
-      const decision = await this.#approvalManager.requestPlanApproval(approvalRequest)
+      const decision = await this.#approvalManager.requestPlanApproval(plan)
 
       if (!decision.approved) {
         this.#logger.info(`[Run] ❌ Plan not approved: ${decision.reason || 'No reason provided'}`)
@@ -387,22 +366,11 @@ export class AutonomousAgent {
     this.#logger.info(`[Run] → ${task.title}`)
 
     try {
-      if (!this.#stateManager.getState()) {
-        this.#logger.error('[Run]', new Error('State is null'))
+      const decision = await this.#approvalManager.requestApproval(task)
+      if (!decision.approved) {
+        this.#logger.info(`[Run] ⏭️  Task skipped (not approved): ${decision.reason || 'No reason provided'}`)
+        await this.#stateManager.setTaskStatus(task.id, 'blocked')
         return false
-      }
-
-      // Request approval if needed
-      const needsApproval = this.#approvalManager.requiresApproval(task)
-
-      if (needsApproval) {
-        const decision = await this.#approvalManager.requestApproval(task)
-
-        if (!decision.approved) {
-          this.#logger.info(`[Run] ⏭️  Task skipped (not approved): ${decision.reason || 'No reason provided'}`)
-          await this.#stateManager.setTaskStatus(task.id, 'blocked')
-          return false
-        }
       }
 
       await this.#stateManager.setTaskStatus(task.id, 'in-progress')

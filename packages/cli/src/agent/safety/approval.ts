@@ -1,71 +1,42 @@
-import * as readline from 'node:readline'
+import { createInterface } from 'node:readline'
 import type { Logger } from '@polka-codes/core'
-import type { ApprovalDecision, ApprovalLevel, PlanApprovalRequest, Task } from '../types'
-import { Priority } from '../types'
+import { type AgentConfig, type ApprovalDecision, type Plan, Priority, type Task } from '../types'
 
-/**
- * Manages task approval requirements
- */
+type ApprovalConfig = Pick<AgentConfig, 'approval' | 'destructiveOperations'>
+
+async function confirm(query: string): Promise<boolean | undefined> {
+  using rl = createInterface({ input: process.stdin, output: process.stdout })
+  const answer = await new Promise<string>((resolve) => {
+    rl.once('close', () => resolve(''))
+    rl.question(query, resolve)
+  })
+  const normalized = answer.trim().toLowerCase()
+  if (!normalized) return undefined
+  return normalized === 'yes' || normalized === 'y'
+}
+
 export class ApprovalManager {
-  #logger: Logger
-  #approvalLevel: ApprovalLevel
-  #autoApproveSafeTasks: boolean
-  #maxAutoApprovalCost: number
-  #destructiveOperations: string[]
+  readonly #logger: Logger
+  readonly #config: ApprovalConfig
 
-  constructor(
-    logger: Logger,
-    approvalLevel: ApprovalLevel,
-    autoApproveSafeTasks: boolean,
-    maxAutoApprovalCost: number,
-    destructiveOperations: string[],
-  ) {
+  constructor(logger: Logger, config: ApprovalConfig) {
     this.#logger = logger
-    this.#approvalLevel = approvalLevel
-    this.#autoApproveSafeTasks = autoApproveSafeTasks
-    this.#maxAutoApprovalCost = maxAutoApprovalCost
-    this.#destructiveOperations = destructiveOperations
+    this.#config = config
   }
 
-  /**
-   * Check if task requires approval
-   */
   requiresApproval(task: Task): boolean {
-    // Always approve if level is 'none'
-    if (this.#approvalLevel === 'none') {
-      return false
-    }
-
-    // Always require approval for all tasks if level is 'all'
-    if (this.#approvalLevel === 'all') {
-      return true
-    }
-
-    // Check if task is destructive
-    if (this.isDestructive(task)) {
-      return true
-    }
-
-    // Require approval for commits if level is 'commits'
-    if (this.#approvalLevel === 'commits' && task.type === 'commit') {
-      return true
-    }
-
-    // Auto-approve safe tasks if within time threshold and low priority
-    if (this.#autoApproveSafeTasks && task.estimatedTime <= this.#maxAutoApprovalCost && task.priority === Priority.TRIVIAL) {
-      return false
-    }
-
-    return true
+    const { level, autoApproveSafeTasks, maxAutoApprovalCost } = this.#config.approval
+    if (level === 'none') return false
+    if (level === 'all' || (level === 'commits' && task.type === 'commit')) return true
+    if (this.#config.destructiveOperations.includes(task.type) || task.files.length > 10) return true
+    if (/delete|remove|force|reset|drop/i.test(task.description)) return true
+    const safe = autoApproveSafeTasks && task.estimatedTime <= maxAutoApprovalCost && task.priority === Priority.TRIVIAL
+    return !safe
   }
 
-  /**
-   * Request user approval for a task
-   */
   async requestApproval(task: Task): Promise<ApprovalDecision> {
     if (!this.requiresApproval(task)) return { approved: true }
 
-    // Check if running in an interactive terminal
     if (!process.stdin.isTTY) {
       this.#logger.warn(`⚠️  Not running in an interactive terminal - auto-rejecting task: ${task.title}`)
       return { approved: false, reason: 'Non-interactive environment (no TTY)' }
@@ -84,135 +55,53 @@ export class ApprovalManager {
     }
     this.#logger.info('═'.repeat(60))
 
-    const answer = await this.askQuestion('Approve this task? (yes/no): ')
-
-    if (!answer) {
-      return { approved: false, reason: 'No response' }
-    }
-
-    const normalized = answer.toLowerCase()
-
-    if (normalized === 'yes' || normalized === 'y') {
-      return { approved: true }
-    }
-
-    return { approved: false, reason: 'Rejected by user' }
+    const approved = await confirm('Approve this task? (yes/no): ')
+    if (approved) return { approved: true }
+    return { approved: false, reason: approved === undefined ? 'No response' : 'Rejected by user' }
   }
 
-  /**
-   * Check if task is destructive
-   */
-  private isDestructive(task: Task): boolean {
-    // Check if task type is in destructive list
-    if (this.#destructiveOperations.includes(task.type)) {
-      return true
-    }
-
-    // Check if task affects many files
-    if (task.files.length > 10) {
-      return true
-    }
-
-    // Check description for destructive keywords
-    const destructiveKeywords = ['delete', 'remove', 'force', 'reset', 'drop']
-    const description = task.description.toLowerCase()
-    if (destructiveKeywords.some((kw) => description.includes(kw))) {
-      return true
-    }
-
-    return false
-  }
-
-  /**
-   * Request user approval for a plan
-   *
-   * Displays the plan details and asks the user to approve or reject it.
-   * This is used before executing a multi-task plan.
-   *
-   * @param request - Plan approval request with all plan details
-   * @returns Approval decision with approved flag and optional reason
-   */
-  async requestPlanApproval(request: PlanApprovalRequest): Promise<ApprovalDecision> {
-    if (!request.tasks.some((task) => this.requiresApproval(task))) return { approved: true }
-    // Check if running in an interactive terminal
+  async requestPlanApproval(plan: Plan): Promise<ApprovalDecision> {
+    if (!plan.tasks.some((task) => this.requiresApproval(task))) return { approved: true }
     if (!process.stdin.isTTY) {
-      this.#logger.warn(`⚠️  Not running in an interactive terminal - auto-rejecting plan: ${request.goal}`)
+      this.#logger.warn(`⚠️  Not running in an interactive terminal - auto-rejecting plan: ${plan.goal}`)
       return { approved: false, reason: 'Non-interactive environment (no TTY)' }
     }
 
-    // Display plan header
     this.#logger.info(`\n${'═'.repeat(60)}`)
     this.#logger.info(`📋 Plan Approval Required`)
     this.#logger.info('═'.repeat(60))
 
-    // Display goal
-    this.#logger.info(`\n🎯 Goal: ${request.goal}`)
+    this.#logger.info(`\n🎯 Goal: ${plan.goal}`)
 
-    // Display task summary
-    this.#logger.info(`\n📝 Tasks: ${request.tasks.length} tasks in ${request.executionOrder.length} phase(s)`)
-    for (let i = 0; i < request.executionOrder.length; i++) {
-      const phase = request.executionOrder[i]
+    this.#logger.info(`\n📝 Tasks: ${plan.tasks.length} tasks in ${plan.executionOrder.length} phase(s)`)
+    for (const [i, phase] of plan.executionOrder.entries()) {
       this.#logger.info(`   Phase ${i + 1}: ${phase.length} task(s)`)
     }
 
-    // Display task details
     this.#logger.info(`\n📋 Task List:`)
-    for (let i = 0; i < request.tasks.length; i++) {
-      const task = request.tasks[i]
+    for (const [i, task] of plan.tasks.entries()) {
       const priorityLabel = Priority[task.priority] || task.priority
       this.#logger.info(`   ${i + 1}. [${priorityLabel}] ${task.title}`)
       this.#logger.info(`      ${task.description}`)
     }
 
-    // Display estimated time
-    const timeInMinutes = Math.round(request.estimatedTime)
+    const timeInMinutes = Math.round(plan.estimatedTime)
     this.#logger.info(`\n⏱️  Estimated Time: ${timeInMinutes} minutes`)
 
-    // Display risks if any
-    if (request.risks.length > 0) {
+    if (plan.risks.length > 0) {
       this.#logger.info(`\n⚠️  Risks:`)
-      for (const risk of request.risks) {
+      for (const risk of plan.risks) {
         this.#logger.info(`   - ${risk}`)
       }
     }
 
-    // Ask for approval
     this.#logger.info(`\n${'═'.repeat(60)}`)
 
-    const answer = await this.askQuestion('Do you want to proceed with this plan? (yes/no): ')
-
-    if (answer.toLowerCase() === 'yes' || answer.toLowerCase() === 'y') {
+    if (await confirm('Do you want to proceed with this plan? (yes/no): ')) {
       this.#logger.info('✅ Plan approved - proceeding with execution\n')
       return { approved: true }
-    } else {
-      this.#logger.info('❌ Plan rejected - stopping execution\n')
-      return { approved: false, reason: 'User rejected the plan' }
     }
-  }
-
-  /**
-   * Ask a question via stdin/stdout
-   *
-   * Creates a new readline interface for each question.
-   * Note: This is intentional and safe for approval workflow which:
-   * - Is low-frequency (once per plan approval)
-   * - Properly closes the interface after each question
-   * - Avoids listener leaks by creating fresh interface each time
-   *
-   * @param query - Question to display
-   * @returns User's answer
-   */
-  private async askQuestion(query: string): Promise<string> {
-    const rl = readline.createInterface({
-      input: process.stdin,
-      output: process.stdout,
-    })
-
-    return new Promise((resolve) => {
-      rl.question(query, (answer) => {
-        rl.close()
-        resolve(answer.trim())
-      })
-    })
+    this.#logger.info('❌ Plan rejected - stopping execution\n')
+    return { approved: false, reason: 'User rejected the plan' }
   }
 }
