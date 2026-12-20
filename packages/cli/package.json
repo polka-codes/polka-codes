@@ -1,6 +1,6 @@
 {
   "name": "@polka-codes/cli",
-  "version": "0.13.11",
+  "version": "0.13.12",
   "license": "AGPL-3.0",
   "author": "github@polka.codes",
   "repository": {
@@ -39,8 +39,8 @@
     "@inquirer/prompts": "^10.0.1",
     "@modelcontextprotocol/sdk": "^1.32.3",
     "@openrouter/ai-sdk-provider": "^3.1.0",
-    "@polka-codes/cli-shared": "^0.13.11",
-    "@polka-codes/core": "^0.13.11",
+    "@polka-codes/cli-shared": "^0.13.12",
+    "@polka-codes/core": "^0.13.12",
     "ai": "^7.1.15",
     "chalk": "^6.0.1",
     "commander": "^15.1.0",

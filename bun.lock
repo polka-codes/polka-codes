@@ -19,7 +19,7 @@
     },
     "packages/cli": {
       "name": "@polka-codes/cli",
-      "version": "0.13.11",
+      "version": "0.13.12",
       "bin": {
         "polka": "dist/bin.cjs",
       },
@@ -34,8 +34,8 @@
         "@inquirer/prompts": "^10.0.1",
         "@modelcontextprotocol/sdk": "^1.32.3",
         "@openrouter/ai-sdk-provider": "^3.1.0",
-        "@polka-codes/cli-shared": "^0.13.11",
-        "@polka-codes/core": "^0.13.11",
+        "@polka-codes/cli-shared": "^0.13.12",
+        "@polka-codes/core": "^0.13.12",
         "ai": "^7.1.15",
         "chalk": "^6.0.1",
         "commander": "^15.1.0",
@@ -53,12 +53,12 @@
     },
     "packages/cli-shared": {
       "name": "@polka-codes/cli-shared",
-      "version": "0.13.11",
+      "version": "0.13.12",
       "dependencies": {
         "@ai-sdk/google-vertex": "^5.0.169",
         "@ai-sdk/provider": "^4.0.43",
         "@inquirer/prompts": "^10.0.1",
-        "@polka-codes/core": "^0.13.11",
+        "@polka-codes/core": "^0.13.12",
         "ai": "^7.1.15",
         "chalk": "^6.0.1",
         "ignore": "^7.0.18",
@@ -76,7 +76,7 @@
     },
     "packages/core": {
       "name": "@polka-codes/core",
-      "version": "0.13.11",
+      "version": "0.13.12",
       "dependencies": {
         "@ai-sdk/provider": "^4.0.43",
         "@ai-sdk/provider-utils": "^5.0.96",
@@ -87,7 +87,7 @@
     },
     "packages/github": {
       "name": "@polka-codes/github",
-      "version": "0.13.11",
+      "version": "0.13.12",
       "dependencies": {
         "@octokit/core": "^7.0.8",
         "remark-gfm": "^4.0.1",
@@ -102,13 +102,13 @@
     },
     "packages/runner": {
       "name": "@polka-codes/runner",
-      "version": "0.13.11",
+      "version": "0.13.12",
       "bin": {
         "polka-runner": "cli.mjs",
       },
       "dependencies": {
-        "@polka-codes/cli-shared": "^0.13.11",
-        "@polka-codes/core": "^0.13.11",
+        "@polka-codes/cli-shared": "^0.13.12",
+        "@polka-codes/core": "^0.13.12",
         "commander": "^15.1.0",
         "dotenv": "^18.0.10",
         "ws": "^8.23.4",
