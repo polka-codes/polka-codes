@@ -1,19 +1,50 @@
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
+import { FileLock } from '@polka-codes/cli-shared'
+import { z } from 'zod'
+import { WORKFLOW_MAPPING } from './constants'
 import { createEmptyMetrics } from './metrics'
-import type { AgentConfig, AgentState } from './types'
+import type { AgentConfig, AgentState, ExecutionRecord, TaskType } from './types'
+
+const historySchema = z.array(
+  z.looseObject({
+    taskId: z.string(),
+    taskType: z.custom<TaskType>((value) => typeof value === 'string' && Object.hasOwn(WORKFLOW_MAPPING, value)),
+    success: z.boolean(),
+    duration: z.number(),
+    estimatedTime: z.number(),
+    actualTime: z.number(),
+    timestamp: z.number(),
+    error: z.string().optional(),
+  }),
+)
+
+async function readHistory(file: string): Promise<ExecutionRecord[]> {
+  try {
+    return historySchema.parse(JSON.parse(await fs.readFile(file, 'utf8')))
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return []
+    throw error
+  }
+}
+
+async function writeJson(file: string, data: unknown): Promise<void> {
+  const temporary = `${file}.tmp`
+  await fs.writeFile(temporary, JSON.stringify(data, null, 2))
+  await fs.rename(temporary, file)
+}
 
 /**
  * Manages agent state persistence with immutable updates
  */
 export class AgentStateManager {
   #state: AgentState | null = null
-  #stateFilePath: string
+  readonly #stateDir: string
   readonly #sessionId: string
 
   constructor(stateDir: string, sessionId: string) {
     this.#sessionId = sessionId
-    this.#stateFilePath = path.join(stateDir, 'agent-state.json')
+    this.#stateDir = stateDir
   }
 
   /**
@@ -116,12 +147,17 @@ export class AgentStateManager {
 
     this.#state.timestamps.lastSaveTime = Date.now()
 
-    // Ensure directory exists
-    await fs.mkdir(path.dirname(this.#stateFilePath), { recursive: true })
+    await fs.mkdir(this.#stateDir, { recursive: true })
+    await writeJson(path.join(this.#stateDir, 'agent-state.json'), this.#state)
+  }
 
-    // Write state atomically
-    const tempPath = `${this.#stateFilePath}.tmp`
-    await fs.writeFile(tempPath, JSON.stringify(this.#state, null, 2))
-    await fs.rename(tempPath, this.#stateFilePath)
+  async appendHistory(record: ExecutionRecord): Promise<void> {
+    const file = path.join(this.#stateDir, 'task-history.json')
+    await fs.mkdir(this.#stateDir, { recursive: true })
+    await using lock = new FileLock(file)
+    await lock.acquire()
+    const history = await readHistory(file)
+    history.push(record)
+    await writeJson(file, history)
   }
 }

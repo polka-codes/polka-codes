@@ -12,7 +12,6 @@ import { SafetyChecker } from './safety/checks'
 import { InterruptHandler } from './safety/interrupt'
 import { acquireSession } from './session'
 import { AgentStateManager } from './state-manager'
-import { TaskHistory } from './task-history'
 import type { AgentConfig, AgentState, CliWorkflowContext, Plan, Task } from './types'
 import { WorkingSpace } from './working-space'
 
@@ -37,7 +36,6 @@ import { WorkingSpace } from './working-space'
  */
 export class AutonomousAgent {
   #stateManager: AgentStateManager
-  #taskHistory: TaskHistory
   #logger: Logger
   #metrics: MetricsCollector
   #approvalManager: ApprovalManager
@@ -60,7 +58,6 @@ export class AutonomousAgent {
 
     // Initialize all components with correct constructor arguments
     this.#stateManager = new AgentStateManager(stateDir, context.sessionId)
-    this.#taskHistory = new TaskHistory(stateDir)
     this.#logger = context.logger
     this.#metrics = new MetricsCollector()
     this.#approvalManager = new ApprovalManager(
@@ -459,8 +456,8 @@ export class AutonomousAgent {
         await this.#stateManager.setTaskStatus(task.id, 'completed')
 
         // Add to history
-        await this.#taskHistory
-          .add({
+        await this.#stateManager
+          .appendHistory({
             taskId: task.id,
             taskType: task.type,
             success: true,
