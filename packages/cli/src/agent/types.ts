@@ -5,6 +5,10 @@
 import type { BaseWorkflowContext, ToolRegistry as CoreToolRegistry } from '@polka-codes/core'
 import type { CliToolRegistry } from '../workflow-tools'
 import type { BaseWorkflowInput } from '../workflows/workflow.utils'
+import type { AgentConfig } from './config'
+import type { WORKFLOW_MAPPING } from './constants'
+
+export type { AgentConfig }
 
 // Re-export ToolRegistry for use in other agent modules
 export type ToolRegistry = CoreToolRegistry
@@ -20,16 +24,6 @@ export type AgentMode =
   | 'committing' // Committing changes
   | 'error-recovery' // Recovering from errors
   | 'stopped' // Gracefully stopped
-
-/**
- * Agent execution strategy
- */
-export type AgentStrategy = 'goal-directed' | 'continuous-improvement'
-
-/**
- * Approval requirement levels
- */
-export type ApprovalLevel = 'none' | 'destructive' | 'commits' | 'all'
 
 /**
  * Priority levels (enum-based for clarity)
@@ -50,26 +44,7 @@ export type TaskComplexity = 'low' | 'medium' | 'high'
 /**
  * Task types supported by the agent
  */
-export type TaskType =
-  | 'feature'
-  | 'bugfix'
-  | 'refactor'
-  | 'refactoring'
-  | 'test'
-  | 'testing'
-  | 'docs'
-  | 'documentation'
-  | 'review'
-  | 'commit'
-  | 'analysis'
-  | 'security'
-  | 'optimization'
-  | 'other'
-  | 'plan'
-  | 'task'
-  | 'delete'
-  | 'force-push'
-  | 'reset'
+export type TaskType = keyof typeof WORKFLOW_MAPPING
 
 /**
  * Task execution status
@@ -104,104 +79,6 @@ export interface PriorityResult {
   reason: string
 }
 
-/**
- * Agent configuration
- */
-export interface AgentConfig {
-  /** Execution strategy */
-  strategy: AgentStrategy
-
-  /** Continue running after goal completion */
-  continueOnCompletion: boolean
-
-  /** Maximum iterations in continuous mode (0 = infinite) */
-  maxIterations: number
-
-  /** Session timeout in minutes (0 = no timeout) */
-  timeout: number
-
-  /** Pause on error and wait for user input */
-  pauseOnError: boolean
-
-  /** Working branch for commits */
-  workingBranch: string
-
-  /** Maximum concurrent tasks (1 = sequential) */
-  maxConcurrency: number
-
-  /** Auto-save state interval (ms) */
-  autoSaveInterval: number
-
-  /** Enable progress reporting */
-  enableProgress: boolean
-
-  /** Destructive operations that require approval */
-  destructiveOperations: TaskType[]
-
-  /** Working directory for plans and task documentation */
-  workingDir?: string
-
-  /** Continuous improvement settings */
-  continuousImprovement: ContinuousImprovementConfig
-
-  /** Discovery settings */
-  discovery: DiscoveryConfig
-
-  /** Configuration preset name (if loaded from preset) */
-  preset?: string
-
-  /** State directory path */
-  stateDir?: string
-
-  /** Approval configuration */
-  approval: {
-    level: ApprovalLevel
-    autoApproveSafeTasks: boolean
-    maxAutoApprovalCost: number
-  }
-
-  /** Safety configuration */
-  safety: {
-    enabledChecks: string[]
-    blockDestructive: boolean
-    maxFileSize: number
-  }
-
-  /** Health check configuration */
-  healthCheck?: {
-    enabled: boolean
-    interval: number
-  }
-}
-
-/**
- * Continuous improvement configuration
- */
-export interface ContinuousImprovementConfig {
-  /** Sleep time between cycles when no tasks found (ms) */
-  sleepTimeOnNoTasks: number
-
-  /** Sleep time between tasks (ms) */
-  sleepTimeBetweenTasks: number
-
-  /** Maximum cycles before forced shutdown (0 = infinite) */
-  maxCycles: number
-}
-
-/**
- * Discovery configuration
- */
-export interface DiscoveryConfig {
-  /** Enable/disable specific strategies */
-  enabledStrategies: string[]
-
-  /** Only run discovery if git status shows changes */
-  checkChanges: boolean
-}
-
-/**
- * Agent state (persisted across sessions)
- */
 export interface AgentState {
   /** Session identifier */
   sessionId: string
@@ -578,52 +455,6 @@ export interface ApprovalDecision {
 
   /** Conditions for approval */
   conditions?: string[]
-}
-
-/**
- * Error handling result
- */
-export interface ErrorHandlingResult {
-  /** Action to take */
-  action: 'success' | 'retry' | 'skip' | 'fail' | 'approve'
-
-  /** Reason for action */
-  reason?: string
-
-  /** Retry delay (ms) if retrying */
-  retryDelay?: number
-
-  /** Error recovery state */
-  recoveryState?: ErrorRecoveryState
-}
-
-/**
- * Progress report
- */
-export interface ProgressReport {
-  /** Current mode */
-  mode: AgentMode
-
-  /** Current phase */
-  phase: string
-
-  /** Current task */
-  currentTask?: string
-
-  /** Progress percentage (0-100) */
-  progress: number
-
-  /** Completed tasks */
-  completedTasks: number
-
-  /** Total tasks */
-  totalTasks: number
-
-  /** Estimated time remaining (minutes) */
-  estimatedTimeRemaining: number
-
-  /** Metrics snapshot */
-  metrics: AgentMetrics
 }
 
 export interface CliWorkflowContext<TTools extends ToolRegistry = CliToolRegistry> extends BaseWorkflowContext<TTools> {

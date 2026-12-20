@@ -3,7 +3,7 @@ import * as path from 'node:path'
 import type { WorkflowFn } from '@polka-codes/core'
 import { Command } from 'commander'
 import { z } from 'zod'
-import { resolveAgentConfig } from '../agent/config'
+import { approvalLevelSchema, resolveAgentConfig } from '../agent/config'
 import { AutonomousAgent } from '../agent/orchestrator'
 import type { AgentConfig, CliWorkflowContext } from '../agent/types'
 import { runWorkflow } from '../runWorkflow'
@@ -58,7 +58,7 @@ export async function runAgent(goal: string | undefined, options: Record<string,
   const parsed = z
     .object({
       continuous: z.boolean().optional(),
-      approvalLevel: z.enum(['none', 'destructive', 'commits', 'all']).optional(),
+      approvalLevel: approvalLevelSchema.optional(),
       preset: z.string().optional(),
     })
     .parse(options)

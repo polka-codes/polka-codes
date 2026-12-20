@@ -1,11 +1,11 @@
 import { setTimeout } from 'node:timers/promises'
 import type { CliToolRegistry } from '../workflow-tools'
-import { DEFAULT_AGENT_CONFIG } from './constants'
+import { type AgentConfig, DEFAULT_AGENT_CONFIG } from './config'
 import { createPlan } from './planner'
 import type { AgentStateManager } from './state-manager'
 import { createTaskDiscoveryEngine } from './task-discovery'
 import { TaskPrioritizer } from './task-prioritizer'
-import type { CliWorkflowContext, ContinuousImprovementConfig, Plan, Task, ToolRegistry } from './types'
+import type { CliWorkflowContext, Plan, Task, ToolRegistry } from './types'
 
 export interface ContinuousImprovementLoop {
   start(): Promise<void>
@@ -26,7 +26,7 @@ export function createContinuousImprovementLoop<TTools extends ToolRegistry = Cl
   context: CliWorkflowContext<TTools>,
   stateManager: AgentStateManager,
   executeTask: (task: Task) => Promise<boolean>,
-  config: ContinuousImprovementConfig = DEFAULT_AGENT_CONFIG.continuousImprovement,
+  config: AgentConfig['continuousImprovement'] = DEFAULT_AGENT_CONFIG.continuousImprovement,
 ): ContinuousImprovementLoop {
   const discovery = createTaskDiscoveryEngine(context)
   const prioritizer = new TaskPrioritizer()

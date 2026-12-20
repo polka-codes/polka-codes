@@ -2,14 +2,14 @@ import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import { FileLock } from '@polka-codes/cli-shared'
 import { z } from 'zod'
-import { WORKFLOW_MAPPING } from './constants'
+import { taskTypeSchema } from './constants'
 import { createEmptyMetrics } from './metrics'
-import type { AgentConfig, AgentState, ExecutionRecord, TaskType } from './types'
+import type { AgentConfig, AgentState, ExecutionRecord } from './types'
 
 const historySchema = z.array(
   z.looseObject({
     taskId: z.string(),
-    taskType: z.custom<TaskType>((value) => typeof value === 'string' && Object.hasOwn(WORKFLOW_MAPPING, value)),
+    taskType: taskTypeSchema,
     success: z.boolean(),
     duration: z.number(),
     estimatedTime: z.number(),

@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { resolveAgentConfig } from './config'
-import { DEFAULT_AGENT_CONFIG } from './constants'
+import { DEFAULT_AGENT_CONFIG, resolveAgentConfig } from './config'
 
 describe('agent configuration', () => {
   it('uses the default configuration without overrides', () => {
@@ -30,6 +29,7 @@ describe('agent configuration', () => {
 
   it.each([
     { strategy: 'invalid' },
+    { destructiveOperations: ['toString'] },
     { requireApprovalFor: 'invalid' },
     { approval: { maxAutoApprovalCost: -1 } },
     { continuousImprovement: { maxCycles: -1 } },

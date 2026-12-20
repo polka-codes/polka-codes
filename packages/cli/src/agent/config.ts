@@ -1,8 +1,14 @@
 import { deepMerge } from '@polka-codes/core'
 import { z } from 'zod'
 import { ConfigurationError } from '../errors'
-import { CONFIG_PRESETS, DEFAULT_AGENT_CONFIG, WORKFLOW_MAPPING } from './constants'
-import type { AgentConfig, TaskType } from './types'
+import { CONFIG_PRESETS, DEFAULT_DISCOVERY_STRATEGIES, taskTypeSchema } from './constants'
+
+export const approvalLevelSchema = z.enum(['none', 'destructive', 'commits', 'all'])
+const approvalSchema = z.object({
+  level: approvalLevelSchema,
+  autoApproveSafeTasks: z.boolean(),
+  maxAutoApprovalCost: z.number().int().nonnegative(),
+})
 
 const ContinuousImprovementConfigSchema = z.object({
   sleepTimeOnNoTasks: z.number().int().positive().default(60000),
@@ -11,7 +17,10 @@ const ContinuousImprovementConfigSchema = z.object({
 })
 
 const DiscoveryConfigSchema = z.object({
-  enabledStrategies: z.array(z.string()).min(1),
+  enabledStrategies: z
+    .array(z.string())
+    .min(1)
+    .default([...DEFAULT_DISCOVERY_STRATEGIES]),
   checkChanges: z.boolean().default(true),
 })
 
@@ -25,24 +34,20 @@ const AgentConfigSchema = z.object({
   maxConcurrency: z.number().int().min(1).default(1),
   autoSaveInterval: z.number().int().min(1000).default(30000),
   enableProgress: z.boolean().default(true),
-  destructiveOperations: z
-    .array(z.custom<TaskType>((value) => typeof value === 'string' && Object.hasOwn(WORKFLOW_MAPPING, value)))
-    .default([]),
+  destructiveOperations: z.array(taskTypeSchema).default(['delete', 'force-push', 'reset']),
   workingDir: z.string().optional(),
-  continuousImprovement: ContinuousImprovementConfigSchema.default(DEFAULT_AGENT_CONFIG.continuousImprovement),
-  discovery: DiscoveryConfigSchema.default(DEFAULT_AGENT_CONFIG.discovery),
+  continuousImprovement: ContinuousImprovementConfigSchema.prefault({}),
+  discovery: DiscoveryConfigSchema.prefault({}),
   preset: z.string().optional(),
   stateDir: z.string().optional(),
-  approval: z.object({
-    level: z.enum(['none', 'destructive', 'commits', 'all']).default('destructive'),
-    autoApproveSafeTasks: z.boolean().default(true),
-    maxAutoApprovalCost: z.number().int().nonnegative().default(5),
-  }),
-  safety: z.object({
-    enabledChecks: z.array(z.string()).default([]),
-    blockDestructive: z.boolean().default(true),
-    maxFileSize: z.number().int().positive().default(10485760),
-  }),
+  approval: approvalSchema.default({ level: 'destructive', autoApproveSafeTasks: true, maxAutoApprovalCost: 5 }),
+  safety: z
+    .object({
+      enabledChecks: z.array(z.string()).default([]),
+      blockDestructive: z.boolean().default(true),
+      maxFileSize: z.number().int().positive().default(10485760),
+    })
+    .prefault({}),
   healthCheck: z
     .object({
       enabled: z.boolean().default(false),
@@ -50,6 +55,9 @@ const AgentConfigSchema = z.object({
     })
     .optional(),
 })
+
+export type AgentConfig = z.infer<typeof AgentConfigSchema>
+export const DEFAULT_AGENT_CONFIG = AgentConfigSchema.parse({})
 
 function parseConfig<Schema extends z.ZodType>(schema: Schema, value: unknown): z.output<Schema> {
   const result = schema.safeParse(value)
@@ -60,11 +68,7 @@ function parseConfig<Schema extends z.ZodType>(schema: Schema, value: unknown): 
   return result.data
 }
 
-const approvalOverridesSchema = z.object({
-  level: z.enum(['none', 'destructive', 'commits', 'all']).optional(),
-  autoApproveSafeTasks: z.boolean().optional(),
-  maxAutoApprovalCost: z.number().int().nonnegative().optional(),
-})
+const approvalOverridesSchema = approvalSchema.partial()
 
 function normalizeOverrides(input: unknown): Record<string, unknown> {
   const { requireApprovalFor, autoApproveSafeTasks, maxAutoApprovalCost, approval, ...config } = parseConfig(
