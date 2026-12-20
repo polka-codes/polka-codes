@@ -2,17 +2,11 @@
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
-import {
-  type Config,
-  detectProjectScope,
-  getGlobalConfigPath,
-  loadConfigAtPath,
-  MemoryManager,
-  SQLiteMemoryStore,
-} from '@polka-codes/cli-shared'
+import { type Config, detectProjectScope, getGlobalConfigPath, loadConfigAtPath, SQLiteMemoryStore } from '@polka-codes/cli-shared'
 import { DEFAULT_MEMORY_CONFIG, type MemoryEntry, type MemoryOperation, type MemoryQuery, resolveHomePath } from '@polka-codes/core'
 import type { Command } from 'commander'
 import { z } from 'zod'
+import { listMemoryEntries, MEMORY_PAGE_SIZE } from '../memory'
 
 /**
  * Get memory store instance
@@ -28,16 +22,7 @@ export async function getMemoryStore() {
     process.exit(1)
   }
 
-  const cwd = process.cwd()
-
-  // Detect scope once and pass to SQLite store using shared utility
-  const scope = detectProjectScope(cwd)
-
-  // Create SQLite store implementation with scope
-  const sqliteStore = new SQLiteMemoryStore(memoryConfig, scope)
-
-  // Wrap with MemoryManager for core logic
-  return new MemoryManager(sqliteStore)
+  return new SQLiteMemoryStore(memoryConfig, detectProjectScope(process.cwd()))
 }
 
 /**
@@ -72,13 +57,13 @@ export async function memoryList(options: {
     if (options.sortBy) query.sortBy = options.sortBy as 'created' | 'updated' | 'accessed' | 'name'
     if (options.sortOrder) query.sortOrder = options.sortOrder as 'asc' | 'desc'
 
-    const entries = await store.queryMemory(query, { operation: 'select' })
+    const entries = await listMemoryEntries(store, query)
 
     if (options.format === 'json') {
       console.log(JSON.stringify(entries, null, 2))
     } else {
       // Table format
-      if (!Array.isArray(entries) || entries.length === 0) {
+      if (entries.length === 0) {
         console.log('No entries found.')
         return
       }
@@ -158,16 +143,13 @@ export async function memoryRename(oldName: string, newName: string) {
     // This prevents race conditions where concurrent processes could modify data
     await store.transaction(async () => {
       // Check if old entry exists (within transaction for consistency)
-      const oldEntries = await store.queryMemory({ name: oldName }, { operation: 'select' })
-      if (!Array.isArray(oldEntries) || oldEntries.length === 0) {
+      const [oldEntry] = await listMemoryEntries(store, { name: oldName })
+      if (!oldEntry) {
         throw new Error(`Memory entry "${oldName}" not found.`)
       }
 
-      const oldEntry = oldEntries[0]
-
-      // Check if new name already exists (within transaction for consistency)
-      const newEntries = await store.queryMemory({ name: newName }, { operation: 'select' })
-      if (Array.isArray(newEntries) && newEntries.length > 0) {
+      const [existing] = await listMemoryEntries(store, { name: newName })
+      if (existing) {
         throw new Error(`Memory entry "${newName}" already exists.`)
       }
 
@@ -217,12 +199,10 @@ export async function memoryExport(options: { output?: string; type?: string; sc
 
     // This store retains one SQLite snapshot for the duration of the export.
     const entries: MemoryEntry[] = []
-    const limit = 1000
     for (;;) {
-      const page = await store.queryMemory({ ...query, limit, offset: entries.length })
-      if (!Array.isArray(page)) throw new Error('Expected memory entries for export.')
+      const page = await listMemoryEntries(store, { ...query, offset: entries.length })
       entries.push(...page)
-      if (page.length < limit) break
+      if (page.length < MEMORY_PAGE_SIZE) break
     }
 
     const outputPath = resolve(options.output || `memory-export-${Date.now()}.json`)

@@ -38,6 +38,8 @@ test('memory exports every entry and resolves duplicate and competing imports in
     }))
     await writeFile(join(dir, 'first.json'), JSON.stringify([...entries, { ...entries[0], content: 'duplicate' }]))
     expect(await run('import', 'first.json')).toContain('Imported 1001 entries, skipped 1')
+    expect(JSON.parse(await run('list', '--format', 'json'))).toHaveLength(1000)
+    expect(JSON.parse(await run('list', '--format', 'json', '--limit', '1001'))).toHaveLength(1001)
     await run('export', '--output', 'export.json')
     const exported: MemoryEntry[] = JSON.parse(await readFile(join(dir, 'export.json'), 'utf8'))
     expect(exported.map(({ name }) => name)).toEqual(entries.map(({ name }) => name))

@@ -61,7 +61,12 @@ describe('Memory Commands - Real Behavior Tests', () => {
 
       await memory.memoryList({ tags: 'bug,urgent,high', format: 'table' })
 
-      expect(mockStore.queryMemory).toHaveBeenCalledWith({ tags: ['bug', 'urgent', 'high'], scope: 'auto' }, { operation: 'select' })
+      expect(mockStore.queryMemory).toHaveBeenCalledWith(
+        { tags: ['bug', 'urgent', 'high'], scope: 'auto', limit: 1000 },
+        {
+          operation: 'select',
+        },
+      )
       expect(mockStore.close).toHaveBeenCalled()
     })
 
@@ -94,12 +99,7 @@ describe('Memory Commands - Real Behavior Tests', () => {
     it('should close store even on error', async () => {
       mockStore.queryMemory.mockRejectedValue(new Error('DB error'))
 
-      try {
-        await memory.memoryList({ format: 'table' })
-      } catch (_e) {
-        // Expected error
-      }
-
+      await expect(memory.memoryList({ format: 'table' })).rejects.toThrow('DB error')
       expect(mockStore.close).toHaveBeenCalled()
     })
   })
