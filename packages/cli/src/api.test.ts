@@ -1,6 +1,6 @@
-import { beforeEach, describe, expect, test } from 'bun:test'
+import { beforeEach, describe, expect, mock, test } from 'bun:test'
 import type { ExitReason } from '@polka-codes/core'
-import { createScriptingApi, type ScriptingApi, type ScriptingApiDependencies } from './api'
+import { createScriptingApi, type ScriptingApiDependencies } from './api'
 import type { WorkflowProgressEvent } from './workflow-events'
 
 const structuredFailure: { success: false; reason: string; summaries: string[]; errorType: 'provider' } = {
@@ -12,51 +12,19 @@ const structuredFailure: { success: false; reason: string; summaries: string[]; 
 
 type WorkflowRunner = NonNullable<ScriptingApiDependencies['runWorkflow']>
 
-type WorkflowRunnerCall = {
-  workflowInput: unknown
-  options: Parameters<WorkflowRunner>[2]
-}
-
-type WorkflowRunnerImplementation = (...args: Parameters<WorkflowRunner>) => Promise<unknown>
-
-function createRecordingWorkflowRunner() {
-  let implementation: WorkflowRunnerImplementation = async () => structuredFailure
-  const calls: WorkflowRunnerCall[] = []
-
-  const runWorkflow = (async (...args: Parameters<WorkflowRunner>) => {
-    const [, workflowInput, options] = args
-    calls.push({ workflowInput, options })
-
-    return implementation(...args)
-  }) as WorkflowRunner
-
-  return {
-    calls,
-    runWorkflow,
-    reset() {
-      calls.length = 0
-      implementation = async () => structuredFailure
-    },
-    respondWith(nextImplementation: WorkflowRunnerImplementation) {
-      implementation = nextImplementation
-    },
-  }
-}
-
-let api: ScriptingApi
-let workflowRunner: ReturnType<typeof createRecordingWorkflowRunner>
+const runWorkflow = mock<WorkflowRunner>()
+const api = createScriptingApi({ runWorkflow })
 
 describe('scripting API', () => {
   beforeEach(() => {
-    workflowRunner = createRecordingWorkflowRunner()
-    api = createScriptingApi({ runWorkflow: workflowRunner.runWorkflow })
+    runWorkflow.mockReset().mockResolvedValue(structuredFailure)
   })
 
   test('keeps execution options separate from plan input and defaults to interactive mode', async () => {
     const onUsage = () => {}
     await api.plan({ planFile: 'plan.md', task: 'Update the plan', baseDir: '/project', onUsage })
 
-    const { workflowInput, options } = workflowRunner.calls[0]
+    const [, workflowInput, options] = runWorkflow.mock.calls[0]
     expect(workflowInput).toMatchObject({ filePath: 'plan.md', task: 'Update the plan' })
     expect(options.context).toEqual({ baseDir: '/project' })
     expect(options.interactive).toBe(true)
@@ -83,13 +51,9 @@ describe('scripting API', () => {
         changedFiles: [],
       },
     })
-    expect(workflowRunner.calls).toHaveLength(1)
-
-    const call = workflowRunner.calls[0]
-    if (!call) {
-      throw new Error('runWorkflow was not called')
-    }
-    expect(call.workflowInput).toMatchObject({
+    expect(runWorkflow).toHaveBeenCalledTimes(1)
+    const [, workflowInput, options] = runWorkflow.mock.calls[0]
+    expect(workflowInput).toMatchObject({
       task: 'Generate the requested file.',
       mode: 'direct',
       skipFix: true,
@@ -97,28 +61,27 @@ describe('scripting API', () => {
       allowedWritePaths: ['tests/generated.rs'],
       stateless: true,
     })
-    expect(call.options).toMatchObject({
+    expect(options).toMatchObject({
       commandName: 'code',
       errorResult: 'structured',
       interactive: false,
     })
-    expect(call.options.onEvent).not.toBe(onEvent)
+    expect(options.onEvent).not.toBe(onEvent)
   })
 
   test('returns direct non-interactive execution details collected from progress events', async () => {
     const forwardedEvents: WorkflowProgressEvent[] = []
-    workflowRunner.respondWith(async (...args) => {
-      const options = args[2]
-      await options.onEvent?.({ kind: 'write-attempted', path: 'tests/generated.rs' })
-      await options.onEvent?.({ kind: 'write-finished', path: 'tests/generated.rs' })
-      await options.onEvent?.({ kind: 'write-attempted', path: 'tests/blocked.rs' })
-      await options.onEvent?.({
+    runWorkflow.mockImplementation(async (_workflow, _input, { onEvent }) => {
+      await onEvent?.({ kind: 'write-attempted', path: 'tests/generated.rs' })
+      await onEvent?.({ kind: 'write-finished', path: 'tests/generated.rs' })
+      await onEvent?.({ kind: 'write-attempted', path: 'tests/blocked.rs' })
+      await onEvent?.({
         kind: 'write-rejected',
         path: 'tests/blocked.rs',
         reason: 'outside allowedWritePaths',
       })
-      await options.onEvent?.({ kind: 'fix-started', command: 'cargo test --no-run' })
-      await options.onEvent?.({
+      await onEvent?.({ kind: 'fix-started', command: 'cargo test --no-run' })
+      await onEvent?.({
         kind: 'fix-failed',
         command: 'cargo test --no-run',
         exitCode: 101,
@@ -178,6 +141,29 @@ describe('scripting API', () => {
     })
   })
 
+  test('matches writes to the latest pending attempt and reports each changed path once', async () => {
+    const path = 'src/output.ts'
+    runWorkflow.mockImplementation(async (_workflow, _input, { onEvent }) => {
+      await onEvent?.({ kind: 'write-attempted', path })
+      await onEvent?.({ kind: 'write-attempted', path })
+      await onEvent?.({ kind: 'write-rejected', path, reason: 'blocked' })
+      await onEvent?.({ kind: 'write-finished', path })
+      await onEvent?.({ kind: 'write-finished', path })
+      await onEvent?.({ kind: 'write-rejected', path: 'other.ts', reason: 'outside project' })
+      return { success: true, summaries: [] }
+    })
+    const result = await api.code({ task: 'Update output.', mode: 'direct', interactive: false })
+    expect(result.details).toEqual({
+      writeAttempts: [
+        { path, outcome: 'completed' },
+        { path, outcome: 'rejected', reason: 'blocked' },
+        { path, outcome: 'completed' },
+        { path: 'other.ts', outcome: 'rejected', reason: 'outside project' },
+      ],
+      changedFiles: [path],
+    })
+  })
+
   test('task returns terminal errors without requiring an event callback', async () => {
     const terminalError: ExitReason = {
       type: 'Error',
@@ -187,7 +173,7 @@ describe('scripting API', () => {
       },
       messages: [],
     }
-    workflowRunner.respondWith(async () => terminalError)
+    runWorkflow.mockImplementation(async () => terminalError)
 
     const result: ExitReason = await api.task({
       task: 'Do the task.',
@@ -195,13 +181,13 @@ describe('scripting API', () => {
     })
 
     expect(result).toEqual(terminalError)
-    expect(workflowRunner.calls).toHaveLength(1)
-    expect(workflowRunner.calls[0]?.options).toMatchObject({
+    expect(runWorkflow).toHaveBeenCalledTimes(1)
+    expect(runWorkflow.mock.calls[0][2]).toMatchObject({
       commandName: 'task',
       errorResult: 'exitReason',
       interactive: false,
     })
-    expect(workflowRunner.calls[0]?.options.onEvent).toBeUndefined()
+    expect(runWorkflow.mock.calls[0][2].onEvent).toBeUndefined()
   })
 
   test('forwards progress callback for all public workflow APIs', async () => {
@@ -215,16 +201,12 @@ describe('scripting API', () => {
     ]
 
     for (const [commandName, callApi] of apiCalls) {
-      workflowRunner.reset()
+      runWorkflow.mockClear()
       const onEvent = () => {}
-
       await callApi(onEvent)
-
-      const call = workflowRunner.calls[0]
-      if (!call) {
-        throw new Error(`${commandName} did not call runWorkflow`)
-      }
-      expect(call.options).toMatchObject({
+      expect(runWorkflow).toHaveBeenCalledTimes(1)
+      const [, , options] = runWorkflow.mock.calls[0]
+      expect(options).toMatchObject({
         commandName,
         interactive: false,
         onEvent,

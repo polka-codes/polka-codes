@@ -175,45 +175,21 @@ export type CodeResult =
       details?: CodeExecutionDetails
     }
 
-function findPendingWriteAttempt(details: CodeExecutionDetails, path: string): CodeWriteAttempt | undefined {
-  for (let i = details.writeAttempts.length - 1; i >= 0; i--) {
-    const attempt = details.writeAttempts[i]
-    if (attempt.path === path && attempt.outcome === 'attempted') {
-      return attempt
-    }
-  }
-  return undefined
-}
-
-function addChangedFile(details: CodeExecutionDetails, path: string): void {
-  if (!details.changedFiles.includes(path)) {
-    details.changedFiles.push(path)
-  }
-}
-
 function recordCodeExecutionEvent(details: CodeExecutionDetails, event: WorkflowProgressEvent): void {
   switch (event.kind) {
     case 'write-attempted':
       details.writeAttempts.push({ path: event.path, outcome: 'attempted' })
       break
-    case 'write-finished': {
-      const attempt = findPendingWriteAttempt(details, event.path)
-      if (attempt) {
-        attempt.outcome = 'completed'
-      } else {
-        details.writeAttempts.push({ path: event.path, outcome: 'completed' })
-      }
-      addChangedFile(details, event.path)
-      break
-    }
+    case 'write-finished':
     case 'write-rejected': {
-      const attempt = findPendingWriteAttempt(details, event.path)
-      if (attempt) {
-        attempt.outcome = 'rejected'
-        attempt.reason = event.reason
-      } else {
-        details.writeAttempts.push({ path: event.path, outcome: 'rejected', reason: event.reason })
-      }
+      const { path } = event
+      const index = details.writeAttempts.findLastIndex((attempt) => attempt.path === path && attempt.outcome === 'attempted')
+      const attempt: CodeWriteAttempt =
+        event.kind === 'write-finished' ? { path, outcome: 'completed' } : { path, outcome: 'rejected', reason: event.reason }
+      if (index < 0) details.writeAttempts.push(attempt)
+      else details.writeAttempts[index] = attempt
+
+      if (attempt.outcome === 'completed' && !details.changedFiles.includes(path)) details.changedFiles.push(path)
       break
     }
     case 'fix-started':
