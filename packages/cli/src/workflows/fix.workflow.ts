@@ -7,6 +7,7 @@ import { codingTools, getAdditionalTools } from './agent-tools'
 import { getFixSystemPrompt, getFixUserPrompt } from './prompts'
 import { type BaseWorkflowInput, buildProjectPrompt } from './workflow.utils'
 
+const MAX_FIX_ATTEMPTS = 10
 const FIX_OUTPUT_EXCERPT_MAX_LENGTH = 4000
 
 export type FixWorkflowInput = {
@@ -25,27 +26,14 @@ const FixIterationSummarySchema = z
     message: 'Either summary or bailReason must be provided, but not both',
   })
 
-function buildCommandOutputExcerpt(stdout: string, stderr: string): string | undefined {
-  const outputParts: string[] = []
-  const trimmedStdout = stdout.trimEnd()
-  const trimmedStderr = stderr.trimEnd()
+function buildCommandOutputExcerpt(stdout: string, stderr: string): string {
+  const out = stdout.trimEnd()
+  const err = stderr.trimEnd()
+  const output = [out && `stdout:\n${out}`, err && `stderr:\n${err}`].filter(Boolean).join('\n\n')
+  if (output.length <= FIX_OUTPUT_EXCERPT_MAX_LENGTH) return output
 
-  if (trimmedStdout.length > 0) {
-    outputParts.push(`stdout:\n${trimmedStdout}`)
-  }
-  if (trimmedStderr.length > 0) {
-    outputParts.push(`stderr:\n${trimmedStderr}`)
-  }
-
-  const output = outputParts.join('\n\n')
-  if (output.length === 0) {
-    return undefined
-  }
-  if (output.length <= FIX_OUTPUT_EXCERPT_MAX_LENGTH) {
-    return output
-  }
   const prefix = '...'
-  return `${prefix}${output.slice(output.length - (FIX_OUTPUT_EXCERPT_MAX_LENGTH - prefix.length))}`
+  return prefix + output.slice(prefix.length - FIX_OUTPUT_EXCERPT_MAX_LENGTH)
 }
 
 export const fixWorkflow: WorkflowFn<
@@ -58,8 +46,6 @@ export const fixWorkflow: WorkflowFn<
   let { command } = input
   const summaries: string[] = []
   let formatCommand: string | undefined
-  let lastExitCode = -1
-  let lastOutputExcerpt: string | undefined
   const emitProgress = createWorkflowProgressEmitter(input.onWorkflowProgress, logger)
 
   if (!command) {
@@ -95,27 +81,13 @@ export const fixWorkflow: WorkflowFn<
 
   await emitProgress({ kind: 'fix-started', command })
 
-  const reportFixFailure = async (exitCode: number) => {
-    await emitProgress(
-      lastOutputExcerpt
-        ? { kind: 'fix-failed', command, exitCode, outputExcerpt: lastOutputExcerpt }
-        : { kind: 'fix-failed', command, exitCode },
-    )
-  }
-
-  for (let i = 0; i < 10; i++) {
-    logger.info(`Running command (attempt ${i + 1}/10): ${command}`)
+  for (let i = 0; ; i++) {
+    const attempt = i + 1
+    logger.info(`Running command (attempt ${attempt}/${MAX_FIX_ATTEMPTS}): ${command}`)
     if (formatCommand) {
       await tools.executeCommand({ command: formatCommand, shell: true, pipe: true })
     }
-    const { exitCode, stdout, stderr } = await tools.executeCommand({
-      command,
-      shell: true,
-      pipe: true,
-    })
-    lastExitCode = exitCode
-    lastOutputExcerpt = buildCommandOutputExcerpt(stdout, stderr)
-
+    const { exitCode, stdout, stderr } = await tools.executeCommand({ command, shell: true, pipe: true })
     if (exitCode === 0) {
       logger.info('Command succeeded!')
       await emitProgress({ kind: 'fix-succeeded', command })
@@ -142,31 +114,37 @@ export const fixWorkflow: WorkflowFn<
       )
     })
 
+    const fail = async (reason: string) => {
+      const outputExcerpt = buildCommandOutputExcerpt(stdout, stderr)
+      await emitProgress({ kind: 'fix-failed', command, exitCode, ...(outputExcerpt ? { outputExcerpt } : {}) })
+      return { success: false as const, summaries, reason }
+    }
+
     if (result.type !== 'Exit') {
       const reason = `Fix agent failed: ${result.error.message}`
       logger.error(reason)
-      await reportFixFailure(exitCode)
-      return { success: false, summaries, reason }
+      return fail(reason)
     }
 
     const { summary, bailReason } = result.object
     if (bailReason) {
       logger.warn(`Agent bailed: ${bailReason}`)
-      await reportFixFailure(exitCode)
-      return { success: false, summaries, reason: bailReason }
+      return fail(bailReason)
     }
     if (summary) {
       summaries.push(summary)
       if (!stateless) {
         await step(`fix-summary-${i}`, () =>
-          tools.updateMemory({ operation: 'append', content: `Summary of changes for fix attempt ${i + 1}: ${summary}` }),
+          tools.updateMemory({ operation: 'append', content: `Summary of changes for fix attempt ${attempt}: ${summary}` }),
         )
       }
       logger.info(`Summary of changes: ${summary}`)
     }
-  }
 
-  logger.error('Failed to fix the issue after maximum attempts.')
-  await reportFixFailure(lastExitCode)
-  return { success: false, summaries, reason: 'Failed to fix the issue after maximum attempts.' }
+    if (attempt === MAX_FIX_ATTEMPTS) {
+      const reason = 'Failed to fix the issue after maximum attempts.'
+      logger.error(reason)
+      return fail(reason)
+    }
+  }
 }
