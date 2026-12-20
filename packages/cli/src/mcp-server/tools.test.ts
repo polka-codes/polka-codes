@@ -1,12 +1,14 @@
 import { describe, expect, mock, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { z } from 'zod'
 import { createPolkaCodesMcpServer } from './sdk-server'
-import { createPolkaCodesServerTools } from './tools'
+import { polkaCodesTools as tools } from './tools'
 
 const logger = {
   debug: () => {},
@@ -14,8 +16,6 @@ const logger = {
   warn: () => {},
   error: () => {},
 }
-
-const tools = createPolkaCodesServerTools(logger)
 
 function getTool(name: string) {
   const tool = tools.find((candidate) => candidate.name === name)
@@ -48,8 +48,7 @@ describe('MCP server', () => {
           handler: async (args, context) => ({ ...args, model: context.defaultProvider?.model }),
         },
       ],
-      undefined,
-      { provider: 'fixture', model: 'test-model' },
+      { logger, defaultProvider: { provider: 'fixture', model: 'test-model' } },
     )
 
     await withClient(server, async (client) => {
@@ -79,7 +78,7 @@ describe('MCP server', () => {
         },
         { name: 'ping', description: 'Check the server.', inputSchema: z.object({}), handler: async () => 'ready' },
       ],
-      { ...logger, debug },
+      { logger: { ...logger, debug } },
     )
 
     await withClient(server, async (client) => {
@@ -97,7 +96,7 @@ describe('MCP server', () => {
 describe('MCP tool contracts', () => {
   test('uses server config paths and reports an explicit config error over MCP', async () => {
     const missing = join(tmpdir(), randomUUID(), 'required.yml')
-    const server = createPolkaCodesMcpServer(tools, logger, undefined, [missing])
+    const server = createPolkaCodesMcpServer(tools, { logger, configPaths: [missing] })
     await withClient(server, async (client) => {
       const result = await client.callTool({ name: 'plan', arguments: { task: 'Plan a small documentation fix' } })
       expect(result.isError).toBe(true)
@@ -106,7 +105,7 @@ describe('MCP tool contracts', () => {
   })
 
   test('exposes tool descriptions and input schemas over MCP', async () => {
-    await withClient(createPolkaCodesMcpServer(tools, logger), async (client) => {
+    await withClient(createPolkaCodesMcpServer(tools, { logger }), async (client) => {
       const result = await client.listTools()
       expect(result.tools).toHaveLength(tools.length)
       expect(JSON.stringify(result.tools, null, 2)).toMatchSnapshot()
@@ -135,6 +134,43 @@ describe('MCP tool contracts', () => {
     expect(review.inputSchema.safeParse({ pr: 0 }).success).toBe(false)
     expect(review.inputSchema.safeParse({ files: [] }).success).toBe(false)
     expect(review.inputSchema.safeParse({ range: 'main...HEAD', files: ['src/file.ts'] }).success).toBe(true)
+  })
+
+  test('lists and removes wildcard topics only in the requested project, with literal batch names', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'polka-mcp-'))
+    const client = new Client({ name: 'test-client', version: '1' })
+    const project = join(home, 'first')
+    const other = join(home, 'second')
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const result = await client.callTool({ name, arguments: { project, ...args } })
+      expect(result.isError).not.toBe(true)
+      return result.content
+    }
+
+    try {
+      await client.connect(
+        new StdioClientTransport({
+          command: process.execPath,
+          args: [join(import.meta.dirname, '../index.ts'), '--silent', 'mcp-server'],
+          cwd: home,
+          env: { HOME: home },
+        }),
+      )
+      const topic = 'plan.[v1]:ab'
+      const pattern = 'plan.[v1]:?*'
+      await call('memory_update', { operation: 'replace', topics: [topic, 'planXv:ab', 'plan*'], content: ['first', 'keep', 'literal'] })
+      await call('memory_update', { project: other, operation: 'replace', topic, content: 'second' })
+      expect(await call('memory_list', { pattern })).toEqual([{ type: 'text', text: `Memory topics (1):\n${topic}` }])
+      expect(await call('memory_update', { operation: 'remove', topic: pattern })).toEqual([
+        { type: 'text', text: `Removed 1 topic(s) matching pattern "${pattern}":\n${topic}` },
+      ])
+      await call('memory_update', { operation: 'remove', topics: ['plan*'] })
+      expect(await call('memory_list', {})).toEqual([{ type: 'text', text: 'Memory topics (1):\nplanXv:ab' }])
+      expect(await call('memory_read', { project: other, topic })).toEqual([{ type: 'text', text: 'second' }])
+    } finally {
+      await client.close()
+      await rm(home, { recursive: true, force: true })
+    }
   })
 
   test('applies memory defaults and validates update modes', () => {

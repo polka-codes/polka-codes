@@ -28,15 +28,12 @@ Files to modify:
   })
 
   test('formats plan results with no files', () => {
-    expect(formatPlanResult({ plan: 'Simple plan with no files' })).toBe('Simple plan with no files')
+    expect(formatPlanResult({ plan: 'Simple plan with no files', files: [] })).toBe('Simple plan with no files')
   })
 
   test('formats no-op plan results', () => {
-    expect(formatPlanResult({ reason: 'This is already implemented' })).toBe('No plan needed: This is already implemented')
-  })
-
-  test('preserves structured workflow failures', () => {
-    expect(formatPlanResult({ success: false, reason: 'Provider unavailable' })).toBe('Error: Provider unavailable')
-    expect(formatPlanResult(undefined)).toBe('Error: Plan workflow returned no result')
+    expect(formatPlanResult({ plan: '', files: [], reason: 'This is already implemented' })).toBe(
+      'No plan needed: This is already implemented',
+    )
   })
 })

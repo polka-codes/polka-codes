@@ -2,7 +2,7 @@
 
 import * as path from 'node:path'
 import { SQLiteMemoryStore } from '@polka-codes/cli-shared'
-import type { Logger, WorkflowFn } from '@polka-codes/core'
+import type { WorkflowFn } from '@polka-codes/core'
 import { z } from 'zod'
 import type { ModelOverride } from '../ApiProviderConfig'
 import { getPersistentMemoryConfig, listMemoryEntries } from '../memory'
@@ -11,10 +11,10 @@ import type { CliToolRegistry } from '../workflow-tools'
 import { codeWorkflow } from '../workflows/code.workflow'
 import { commitWorkflow } from '../workflows/commit.workflow'
 import { fixWorkflow } from '../workflows/fix.workflow'
-import { planWorkflow } from '../workflows/plan.workflow'
+import { type PlanWorkflowOutput, planWorkflow } from '../workflows/plan.workflow'
 import { reviewWorkflow } from '../workflows/review.workflow'
 import type { BaseWorkflowInput } from '../workflows/workflow.utils'
-import type { McpServerTool, McpServerToolContext } from './types'
+import { defineTool, type McpServerToolContext } from './sdk-server'
 
 function getMemoryStore(projectPath: string): SQLiteMemoryStore {
   const memoryConfig = getPersistentMemoryConfig()
@@ -25,9 +25,16 @@ function getMemoryStore(projectPath: string): SQLiteMemoryStore {
   return new SQLiteMemoryStore(memoryConfig, `project:${normalizedPath}`)
 }
 
-// Infer handler arguments from each schema before collecting the tools into one list.
-function defineTool<Input extends Record<string, unknown>>(tool: McpServerTool<Input>): McpServerTool {
-  return tool
+const projectSchema = z.string().trim().min(1).describe('Absolute project directory path.')
+
+async function listTopicNames(store: SQLiteMemoryStore) {
+  return (await listMemoryEntries(store)).map((entry) => entry.name)
+}
+
+function matchingTopics(names: string[], pattern: string): string[] {
+  const source = RegExp.escape(pattern).replaceAll('\\*', '.*').replaceAll('\\?', '.')
+  const regex = new RegExp(`^${source}$`)
+  return names.filter((name) => regex.test(name))
 }
 
 const providerOverrideFields = {
@@ -36,35 +43,21 @@ const providerOverrideFields = {
   parameters: z.record(z.string(), z.unknown()).optional().describe('Override model parameters for this call'),
 }
 
-export function formatPlanResult(result: unknown): string {
-  if (!result || typeof result !== 'object') {
-    return 'Error: Plan workflow returned no result'
-  }
+export function formatPlanResult({ plan, files, reason }: PlanWorkflowOutput): string {
+  if (reason) return `No plan needed: ${reason}`
+  const paths = files.length ? `Files to modify:\n${files.map(({ path }) => `  - ${path}`).join('\n')}` : ''
+  return [plan, paths].filter(Boolean).join('\n\n') || 'Plan created successfully'
+}
 
-  if ('success' in result && result.success === false) {
-    const reason = 'reason' in result && typeof result.reason === 'string' ? result.reason : 'Plan workflow failed'
-    return `Error: ${reason}`
-  }
-
-  const planResult = result as {
-    plan?: string
-    reason?: string
-    files?: Array<{ path: string }>
-  }
-
-  if (planResult.reason) {
-    return `No plan needed: ${planResult.reason}`
-  }
-
-  const sections: string[] = []
-  if (planResult.plan) {
-    sections.push(planResult.plan)
-  }
-  if (planResult.files?.length) {
-    sections.push(`Files to modify:\n${planResult.files.map(({ path }) => `  - ${path}`).join('\n')}`)
-  }
-
-  return sections.join('\n\n') || 'Plan created successfully'
+function isWorkflowFailure(result: unknown): result is { success: false; reason: string } {
+  return (
+    typeof result === 'object' &&
+    result !== null &&
+    'success' in result &&
+    result.success === false &&
+    'reason' in result &&
+    typeof result.reason === 'string'
+  )
 }
 
 async function runMcpWorkflow<TInput, TOutput>(
@@ -73,7 +66,10 @@ async function runMcpWorkflow<TInput, TOutput>(
   commandName: string,
   { logger, defaultProvider, configPaths }: McpServerToolContext,
   override: ModelOverride,
+  details: string,
 ) {
+  const providerInfo = override.provider ? ` with provider: ${override.provider}` : ''
+  logger.info(`MCP: Executing ${commandName} workflow${details}${providerInfo}`)
   const provider = override.provider ?? defaultProvider?.provider
   const useServerDefaults = provider === defaultProvider?.provider
   const result = await runWorkflow(workflow, input, {
@@ -88,341 +84,237 @@ async function runMcpWorkflow<TInput, TOutput>(
     },
     errorResult: 'structured',
   })
-  if (result && typeof result === 'object' && 'success' in result && result.success === false) {
-    const reason = 'reason' in result && typeof result.reason === 'string' ? result.reason : 'Workflow failed'
-    throw new Error(reason)
-  }
+  if (isWorkflowFailure(result)) throw new Error(result.reason)
   return result
 }
 
-function formatWorkflowResult(result: unknown): string {
-  if (result === undefined) throw new Error('Workflow returned no result')
-  if (typeof result === 'string') return result
-  if (result && typeof result === 'object' && 'success' in result && result.success === true) {
-    const { summary, summaries, output } = result as { summary?: string; summaries?: string[]; output?: string }
-    return summary || summaries?.join('\n') || output || 'Workflow completed successfully'
-  }
-  return JSON.stringify(result, null, 2)
+function formatSummaries({ summaries }: { summaries: string[] }): string {
+  return summaries.join('\n') || 'Workflow completed successfully'
 }
 
-export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
-  /**
-   * Escape special regex characters in a pattern for safe regex construction
-   */
-  function escapeRegexPattern(pattern: string): string {
-    return pattern.replace(/[.+*?^${}()|[\]\\]/g, '\\$&')
-  }
-
-  /**
-   * Create a regex from a wildcard pattern, supporting * and ? wildcards
-   * All special regex characters except * and ? are escaped
-   */
-  function createWildcardRegex(pattern: string): RegExp {
-    // First replace wildcards with placeholders, escape everything else, then restore wildcards
-    const withWildcardsPlaceholders = pattern.replace(/\*/g, '\0STAR\0').replace(/\?/g, '\0QUEST\0')
-    const escaped = escapeRegexPattern(withWildcardsPlaceholders)
-    const withWildcards = escaped.replace(/\0STAR\0/g, '.*').replace(/\0QUEST\0/g, '.')
-    return new RegExp(`^${withWildcards}$`)
-  }
-
-  return [
-    defineTool({
-      name: 'code',
-      description: 'Implement a requested repository change. Use fix to diagnose and repair a failing project check.',
-      inputSchema: z.object({
-        task: z.string().trim().min(1).describe('Requested change and acceptance criteria.'),
+export const polkaCodesTools = [
+  defineTool({
+    name: 'code',
+    description: 'Implement a requested repository change. Use fix to diagnose and repair a failing project check.',
+    inputSchema: z.object({
+      task: z.string().trim().min(1).describe('Requested change and acceptance criteria.'),
+      ...providerOverrideFields,
+    }),
+    handler: async ({ task, ...providerOverride }, toolContext) => {
+      const result = await runMcpWorkflow(codeWorkflow, { task }, 'code', toolContext, providerOverride, ` - task: "${task}"`)
+      return formatSummaries(result)
+    },
+  }),
+  defineTool({
+    name: 'review',
+    description:
+      'Review existing changes for actionable defects. Defaults to local changes, then branch changes. A pull request review checks out its branch.',
+    inputSchema: z
+      .object({
+        pr: z.number().int().positive().optional().describe('Pull request number. Omit when supplying range.'),
+        range: z.string().trim().min(1).optional().describe('Git commit or range, such as "origin/main...HEAD". Omit when supplying pr.'),
+        files: z.array(z.string().trim().min(1)).min(1).optional().describe('Repository-relative files to review.'),
+        context: z.string().trim().min(1).optional().describe('Purpose, constraints, or requested review focus.'),
         ...providerOverrideFields,
+      })
+      .refine((input) => input.pr === undefined || input.range === undefined, {
+        message: 'Specify either pr or range, not both.',
+        path: ['range'],
       }),
-      handler: async ({ task, ...providerOverride }, toolContext) => {
-        logger.info(
-          `MCP: Executing code workflow - task: "${task}"${providerOverride.provider ? ` with provider: ${providerOverride.provider}` : ''}`,
-        )
-        return formatWorkflowResult(await runMcpWorkflow(codeWorkflow, { task }, 'code', toolContext, providerOverride))
-      },
+    handler: async ({ pr, range, files, context, ...providerOverride }, toolContext) => {
+      const target = pr ? ` - PR: ${pr}` : range ? ` - range: ${range}` : ''
+      return runMcpWorkflow(reviewWorkflow, { pr, range, files, context }, 'review', toolContext, providerOverride, target)
+    },
+  }),
+  defineTool({
+    name: 'plan',
+    description: 'Inspect the repository and produce an implementation-ready plan without modifying files.',
+    inputSchema: z.object({
+      task: z.string().trim().min(1).describe('Goal, requirements, and constraints to plan.'),
+      ...providerOverrideFields,
     }),
-    defineTool({
-      name: 'review',
-      description:
-        'Review existing changes for actionable defects. Defaults to local changes, then branch changes. A pull request review checks out its branch.',
-      inputSchema: z
-        .object({
-          pr: z.number().int().positive().optional().describe('Pull request number. Omit when supplying range.'),
-          range: z.string().trim().min(1).optional().describe('Git commit or range, such as "origin/main...HEAD". Omit when supplying pr.'),
-          files: z.array(z.string().trim().min(1)).min(1).optional().describe('Repository-relative files to review.'),
-          context: z.string().trim().min(1).optional().describe('Purpose, constraints, or requested review focus.'),
-          ...providerOverrideFields,
-        })
-        .refine((input) => input.pr === undefined || input.range === undefined, {
-          message: 'Specify either pr or range, not both.',
-          path: ['range'],
-        }),
-      handler: async ({ pr, range, files, context, ...providerOverride }, toolContext) => {
-        logger.info(
-          `MCP: Executing review workflow${pr ? ` - PR: ${pr}` : ''}${range ? ` - range: ${range}` : ''}${providerOverride.provider ? ` with provider: ${providerOverride.provider}` : ''}`,
-        )
-        return formatWorkflowResult(
-          await runMcpWorkflow(reviewWorkflow, { pr, range, files, context }, 'review', toolContext, providerOverride),
-        )
-      },
+    handler: async ({ task, ...providerOverride }, toolContext) => {
+      const result = await runMcpWorkflow(planWorkflow, { task }, 'plan', toolContext, providerOverride, ` - task: "${task}"`)
+      return formatPlanResult(result)
+    },
+  }),
+  defineTool({
+    name: 'fix',
+    description: 'Run the configured project checks and make targeted fixes when they fail.',
+    inputSchema: z.object({
+      task: z.string().trim().min(1).describe('Failure, expected behavior, and relevant error details.'),
+      ...providerOverrideFields,
     }),
-    defineTool({
-      name: 'plan',
-      description: 'Inspect the repository and produce an implementation-ready plan without modifying files.',
-      inputSchema: z.object({
-        task: z.string().trim().min(1).describe('Goal, requirements, and constraints to plan.'),
-        ...providerOverrideFields,
-      }),
-      handler: async ({ task, ...providerOverride }, toolContext) => {
-        logger.info(
-          `MCP: Executing plan workflow - task: "${task}"${providerOverride.provider ? ` with provider: ${providerOverride.provider}` : ''}`,
-        )
+    handler: async ({ task, ...providerOverride }, toolContext) => {
+      const result = await runMcpWorkflow(fixWorkflow, { task }, 'fix', toolContext, providerOverride, ` - task: "${task}"`)
+      return formatSummaries(result)
+    },
+  }),
+  defineTool({
+    name: 'commit',
+    description: 'Create a Git commit from staged changes, optionally staging all or selected files first.',
+    inputSchema: z.object({
+      message: z.string().trim().min(1).optional().describe('Intent or wording to guide the generated commit message.'),
+      stageFiles: z
+        .union([z.literal('all'), z.array(z.string().trim().min(1)).min(1)])
+        .optional()
+        .describe('Use "all" to stage all changes, or provide repository-relative files to stage.'),
+      ...providerOverrideFields,
+    }),
+    handler: async ({ message, stageFiles, ...providerOverride }, toolContext) => {
+      const messageInfo = message ? ` - message: "${message}"` : ''
+      const filesInfo = stageFiles ? ` - stageFiles: "${JSON.stringify(stageFiles)}"` : ''
+      const commitMessage = await runMcpWorkflow(
+        commitWorkflow,
+        { context: message, all: stageFiles === 'all', files: Array.isArray(stageFiles) ? stageFiles : undefined },
+        'commit',
+        toolContext,
+        providerOverride,
+        messageInfo + filesInfo,
+      )
+      return commitMessage ?? 'No commit created.'
+    },
+  }),
+  defineTool({
+    name: 'memory_read',
+    description: 'Read one project-scoped memory topic.',
+    inputSchema: z.object({
+      project: projectSchema,
+      topic: z.string().trim().min(1).default(':default:').describe('Exact memory topic name.'),
+    }),
+    handler: async ({ project, topic }, { logger }) => {
+      logger.info(`MCP: Reading from memory topic "${topic}" for project "${project}"`)
 
-        const result = await runMcpWorkflow(planWorkflow, { task }, 'plan', toolContext, providerOverride)
-        return formatPlanResult(result)
-      },
-    }),
-    defineTool({
-      name: 'fix',
-      description: 'Run the configured project checks and make targeted fixes when they fail.',
-      inputSchema: z.object({
-        task: z.string().trim().min(1).describe('Failure, expected behavior, and relevant error details.'),
-        ...providerOverrideFields,
-      }),
-      handler: async ({ task, ...providerOverride }, toolContext) => {
-        logger.info(
-          `MCP: Executing fix workflow - task: "${task}"${providerOverride.provider ? ` with provider: ${providerOverride.provider}` : ''}`,
-        )
-        return formatWorkflowResult(await runMcpWorkflow(fixWorkflow, { task }, 'fix', toolContext, providerOverride))
-      },
-    }),
-    defineTool({
-      name: 'commit',
-      description: 'Create a Git commit from staged changes, optionally staging all or selected files first.',
-      inputSchema: z.object({
-        message: z.string().trim().min(1).optional().describe('Intent or wording to guide the generated commit message.'),
-        stageFiles: z
-          .union([z.literal('all'), z.array(z.string().trim().min(1)).min(1)])
+      await using store = getMemoryStore(project)
+      return (await store.readMemory(topic)) ?? `Memory topic "${topic}" is empty.`
+    },
+  }),
+  defineTool({
+    name: 'memory_update',
+    description: 'Append, replace, or remove project-scoped memory. Single-topic removal supports * and ? wildcard patterns.',
+    inputSchema: z
+      .object({
+        project: projectSchema,
+        operation: z.enum(['append', 'replace', 'remove']).describe('Memory operation.'),
+        topic: z
+          .string()
+          .trim()
+          .min(1)
           .optional()
-          .describe('Use "all" to stage all changes, or provide repository-relative files to stage.'),
-        ...providerOverrideFields,
-      }),
-      handler: async ({ message, stageFiles, ...providerOverride }, toolContext) => {
-        logger.info(
-          `MCP: Executing commit workflow${message ? ` - message: "${message}"` : ''}${stageFiles ? ` - stageFiles: "${JSON.stringify(stageFiles)}"` : ''}${providerOverride.provider ? ` with provider: ${providerOverride.provider}` : ''}`,
-        )
-        const commitMessage = await runMcpWorkflow(
-          commitWorkflow,
-          { context: message, all: stageFiles === 'all', files: Array.isArray(stageFiles) ? stageFiles : undefined },
-          'commit',
-          toolContext,
-          providerOverride,
-        )
-        return commitMessage ?? 'No commit created.'
-      },
-    }),
-    defineTool({
-      name: 'memory_read',
-      description: 'Read one project-scoped memory topic.',
-      inputSchema: z.object({
-        project: z.string().trim().min(1).describe('Absolute project directory path.'),
-        topic: z.string().trim().min(1).default(':default:').describe('Exact memory topic name.'),
-      }),
-      handler: async ({ project, topic }, toolContext) => {
-        toolContext.logger.info(`MCP: Reading from memory topic "${topic}" for project "${project}"`)
-
-        const memoryStore = getMemoryStore(project)
-
-        try {
-          const content = await memoryStore.readMemory(topic)
-          if (content) {
-            return content
-          }
-          return `Memory topic "${topic}" is empty.`
-        } finally {
-          await memoryStore.close()
+          .describe('Single topic or removal pattern. Omit when using topics. Defaults to ":default:".'),
+        topics: z
+          .array(z.string().trim().min(1))
+          .min(1)
+          .optional()
+          .describe('Exact topic names for a batch operation. Omit when using topic.'),
+        content: z
+          .union([z.string(), z.array(z.string())])
+          .optional()
+          .describe(
+            'Required for append and replace. Supply a string for every topic or one string per entry in topics, in the same order. Omit for remove.',
+          ),
+      })
+      .superRefine((data, context) => {
+        if (data.topic !== undefined && data.topics !== undefined) {
+          context.addIssue({ code: 'custom', message: 'Specify either topic or topics, not both.', path: ['topics'] })
         }
-      },
-    }),
-    defineTool({
-      name: 'memory_update',
-      description: 'Append, replace, or remove project-scoped memory. Single-topic removal supports * and ? wildcard patterns.',
-      inputSchema: z
-        .object({
-          project: z.string().trim().min(1).describe('Absolute project directory path.'),
-          operation: z.enum(['append', 'replace', 'remove']).describe('Memory operation.'),
-          topic: z
-            .string()
-            .trim()
-            .min(1)
-            .optional()
-            .describe('Single topic or removal pattern. Omit when using topics. Defaults to ":default:".'),
-          topics: z
-            .array(z.string().trim().min(1))
-            .min(1)
-            .optional()
-            .describe('Exact topic names for a batch operation. Omit when using topic.'),
-          content: z
-            .union([z.string(), z.array(z.string())])
-            .optional()
-            .describe(
-              'Required for append and replace. Supply a string for every topic or one string per entry in topics, in the same order. Omit for remove.',
-            ),
-        })
-        .superRefine((data, context) => {
-          if (data.topic !== undefined && data.topics !== undefined) {
-            context.addIssue({ code: 'custom', message: 'Specify either topic or topics, not both.', path: ['topics'] })
-          }
-          if (data.operation === 'remove' && data.content !== undefined) {
-            context.addIssue({ code: 'custom', message: 'Remove does not accept content.', path: ['content'] })
-          }
-          if (data.operation !== 'remove' && data.content === undefined) {
-            context.addIssue({ code: 'custom', message: `${data.operation} requires content.`, path: ['content'] })
-          }
-          if (Array.isArray(data.content)) {
-            if (!data.topics) {
-              context.addIssue({ code: 'custom', message: 'Array content requires topics.', path: ['content'] })
-            } else if (data.content.length !== data.topics.length) {
-              context.addIssue({ code: 'custom', message: 'Array content must match the number of topics.', path: ['content'] })
-            }
-          }
-        }),
-      handler: async ({ project, operation, topic: singleTopic, topics, content: contentInput }, toolContext) => {
-        toolContext.logger.info(
-          `MCP: Memory operation "${operation}" on ${topics ? `${topics.length} topics` : `topic "${singleTopic}"`} for project "${project}"`,
-        )
-
-        const memoryStore = getMemoryStore(project)
-
-        try {
-          if (topics) {
-            const operations = topics.map((topic, index) => ({
-              operation,
-              name: topic,
-              ...(operation === 'remove' ? {} : { content: Array.isArray(contentInput) ? contentInput[index] : contentInput }),
-            }))
-
-            await memoryStore.batchUpdateMemory(operations)
-            return `Batch operation "${operation}" completed on ${topics.length} topics:\n${topics.join('\n')}`
-          }
-
-          // Handle wildcard removal
-          const topic = singleTopic || ':default:'
-          if (operation === 'remove' && (topic.includes('*') || topic.includes('?'))) {
-            const allEntries = await listMemoryEntries(memoryStore, { scope: 'auto' })
-
-            const regex = createWildcardRegex(topic)
-
-            const matchingTopics = allEntries.filter((e) => regex.test(e.name)).map((e) => e.name)
-
-            if (matchingTopics.length === 0) {
-              return `No topics found matching pattern "${topic}"`
-            }
-
-            // Batch remove all matching topics
-            const operations = matchingTopics.map((matchingTopic) => ({
-              operation: 'remove' as const,
-              name: matchingTopic,
-            }))
-
-            await memoryStore.batchUpdateMemory(operations)
-            return `Removed ${matchingTopics.length} topic(s) matching pattern "${topic}":\n${matchingTopics.join('\n')}`
-          }
-
-          const content = typeof contentInput === 'string' ? contentInput : undefined
-          await memoryStore.updateMemory(operation, topic, content)
-
-          const messages = {
-            append: `Content appended to memory topic "${topic}"`,
-            replace: `Memory topic "${topic}" replaced`,
-            remove: `Memory topic "${topic}" removed`,
-          }
-
-          return messages[operation]
-        } finally {
-          await memoryStore.close()
+        if (data.operation === 'remove' && data.content !== undefined) {
+          context.addIssue({ code: 'custom', message: 'Remove does not accept content.', path: ['content'] })
         }
-      },
-    }),
-    defineTool({
-      name: 'memory_list',
-      description: 'List project-scoped memory topics, optionally filtered by a wildcard pattern.',
-      inputSchema: z.object({
-        project: z.string().trim().min(1).describe('Absolute project directory path.'),
-        pattern: z.string().trim().min(1).optional().describe('Wildcard topic pattern, such as ":plan:*".'),
+        if (data.operation !== 'remove' && data.content === undefined) {
+          context.addIssue({ code: 'custom', message: `${data.operation} requires content.`, path: ['content'] })
+        }
+        if (Array.isArray(data.content)) {
+          if (!data.topics) {
+            context.addIssue({ code: 'custom', message: 'Array content requires topics.', path: ['content'] })
+          } else if (data.content.length !== data.topics.length) {
+            context.addIssue({ code: 'custom', message: 'Array content must match the number of topics.', path: ['content'] })
+          }
+        }
       }),
-      handler: async ({ project, pattern }, toolContext) => {
-        toolContext.logger.info(`MCP: Listing memory topics for project "${project}"${pattern ? ` with pattern "${pattern}"` : ''}`)
+    handler: async ({ project, operation, topic = ':default:', topics, content }, { logger }) => {
+      const target = topics ? `${topics.length} topics` : `topic "${topic}"`
+      logger.info(`MCP: Memory operation "${operation}" on ${target} for project "${project}"`)
+      await using store = getMemoryStore(project)
 
-        const memoryStore = getMemoryStore(project)
+      if (!topics && operation === 'remove' && /[*?]/.test(topic)) {
+        const names = await listTopicNames(store)
+        const matches = matchingTopics(names, topic)
+        if (!matches.length) return `No topics found matching pattern "${topic}"`
 
-        try {
-          const entries = await listMemoryEntries(memoryStore)
-          if (entries.length === 0) {
-            return 'No memory topics found.'
-          }
+        await store.batchUpdateMemory(matches.map((name) => ({ operation, name })))
+        return `Removed ${matches.length} topic(s) matching pattern "${topic}":\n${matches.join('\n')}`
+      }
 
-          // Extract topic names and filter by pattern if provided
-          let topics = [...new Set(entries.map((e) => e.name))]
-          if (pattern) {
-            const regex = createWildcardRegex(pattern)
-            topics = topics.filter((t) => regex.test(t))
-          }
-
-          if (topics.length === 0) {
-            return pattern ? `No memory topics found matching pattern "${pattern}"` : 'No memory topics found.'
-          }
-
-          return `Memory topics (${topics.length}):\n${topics.join('\n')}`
-        } finally {
-          await memoryStore.close()
-        }
-      },
+      await store.batchUpdateMemory(
+        (topics ?? [topic]).map((name, index) => ({
+          operation,
+          name,
+          content: Array.isArray(content) ? content[index] : content,
+        })),
+      )
+      if (topics) return `Batch operation "${operation}" completed on ${topics.length} topics:\n${topics.join('\n')}`
+      if (operation === 'append') return `Content appended to memory topic "${topic}"`
+      return `Memory topic "${topic}" ${operation === 'replace' ? 'replaced' : 'removed'}`
+    },
+  }),
+  defineTool({
+    name: 'memory_list',
+    description: 'List project-scoped memory topics, optionally filtered by a wildcard pattern.',
+    inputSchema: z.object({
+      project: projectSchema,
+      pattern: z.string().trim().min(1).optional().describe('Wildcard topic pattern, such as ":plan:*".'),
     }),
-    defineTool({
-      name: 'memory_query',
-      description: 'Select or count project-scoped memory entries using content or metadata filters.',
-      inputSchema: z.object({
-        project: z.string().trim().min(1).describe('Absolute project directory path.'),
-        search: z.string().trim().min(1).optional().describe('Text to find in memory content.'),
-        type: z.string().trim().min(1).optional().describe('Entry type filter.'),
-        status: z.string().trim().min(1).optional().describe('Entry status filter.'),
-        priority: z.string().trim().min(1).optional().describe('Entry priority filter.'),
-        tags: z.string().trim().min(1).optional().describe('Tag filter.'),
-        operation: z.enum(['select', 'count']).default('select').describe('Return matching entries or only their count.'),
-      }),
-      handler: async ({ project, operation, ...query }, toolContext) => {
-        toolContext.logger.info(`MCP: Querying memory for project "${project}" - operation: "${operation}"`)
+    handler: async ({ project, pattern }, { logger }) => {
+      logger.info(`MCP: Listing memory topics for project "${project}"${pattern ? ` with pattern "${pattern}"` : ''}`)
 
-        const memoryStore = getMemoryStore(project)
+      await using store = getMemoryStore(project)
+      const names = await listTopicNames(store)
+      if (!names.length) return 'No memory topics found.'
+      const topics = pattern ? matchingTopics(names, pattern) : names
+      if (!topics.length) return `No memory topics found matching pattern "${pattern}"`
 
-        try {
-          if (operation === 'count') {
-            const count = await memoryStore.countMemory(query)
-            return `Found ${count} matching entries`
-          }
-
-          const result = await listMemoryEntries(memoryStore, query)
-          if (result.length === 0) {
-            return 'No matching entries found.'
-          }
-
-          const formatted = result.map((entry) => {
-            const lines: string[] = []
-            lines.push(`Topic: ${entry.name}`)
-            if (entry.entry_type) lines.push(`  Type: ${entry.entry_type}`)
-            if (entry.status) lines.push(`  Status: ${entry.status}`)
-            if (entry.priority) lines.push(`  Priority: ${entry.priority}`)
-            if (entry.tags) lines.push(`  Tags: ${entry.tags}`)
-            if (entry.created_at) lines.push(`  Created: ${new Date(entry.created_at).toISOString()}`)
-            lines.push(`  Content: ${entry.content?.substring(0, 100)}${entry.content && entry.content.length > 100 ? '...' : ''}`)
-            return lines.join('\n')
-          })
-
-          return `Found ${result.length} entries:\n\n${formatted.join('\n\n')}`
-        } finally {
-          await memoryStore.close()
-        }
-      },
+      return `Memory topics (${topics.length}):\n${topics.join('\n')}`
+    },
+  }),
+  defineTool({
+    name: 'memory_query',
+    description: 'Select or count project-scoped memory entries using content or metadata filters.',
+    inputSchema: z.object({
+      project: projectSchema,
+      search: z.string().trim().min(1).optional().describe('Text to find in memory content.'),
+      type: z.string().trim().min(1).optional().describe('Entry type filter.'),
+      status: z.string().trim().min(1).optional().describe('Entry status filter.'),
+      priority: z.string().trim().min(1).optional().describe('Entry priority filter.'),
+      tags: z.string().trim().min(1).optional().describe('Tag filter.'),
+      operation: z.enum(['select', 'count']).default('select').describe('Return matching entries or only their count.'),
     }),
-  ]
-}
+    handler: async ({ project, operation, ...query }, { logger }) => {
+      logger.info(`MCP: Querying memory for project "${project}" - operation: "${operation}"`)
+
+      await using store = getMemoryStore(project)
+      if (operation === 'count') {
+        const count = await store.countMemory(query)
+        return `Found ${count} matching entries`
+      }
+
+      const result = await listMemoryEntries(store, query)
+      if (result.length === 0) {
+        return 'No matching entries found.'
+      }
+
+      const formatted = result.map((entry) => {
+        const lines = [`Topic: ${entry.name}`]
+        if (entry.entry_type) lines.push(`  Type: ${entry.entry_type}`)
+        if (entry.status) lines.push(`  Status: ${entry.status}`)
+        if (entry.priority) lines.push(`  Priority: ${entry.priority}`)
+        if (entry.tags) lines.push(`  Tags: ${entry.tags}`)
+        if (entry.created_at) lines.push(`  Created: ${new Date(entry.created_at).toISOString()}`)
+        lines.push(`  Content: ${entry.content.slice(0, 100)}${entry.content.length > 100 ? '...' : ''}`)
+        return lines.join('\n')
+      })
+
+      return `Found ${result.length} entries:\n\n${formatted.join('\n\n')}`
+    },
+  }),
+] as const

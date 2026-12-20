@@ -1,7 +1,8 @@
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { Command } from 'commander'
 import { createLogger } from '../logger'
-import { createPolkaCodesMcpServer, startStdioServer } from '../mcp-server/sdk-server'
-import { createPolkaCodesServerTools } from '../mcp-server/tools'
+import { createPolkaCodesMcpServer } from '../mcp-server/sdk-server'
+import { polkaCodesTools } from '../mcp-server/tools'
 import type { CliOptions } from '../options'
 
 export const mcpServerCommand = new Command('mcp-server')
@@ -10,11 +11,14 @@ export const mcpServerCommand = new Command('mcp-server')
   .action(async (_options: unknown, command: Command) => {
     const { config, apiProvider, model, apiKey, verbose, silent } = command.optsWithGlobals<CliOptions>()
     const logger = createLogger({ verbose: silent ? -1 : verbose, stream: process.stderr })
-    const tools = createPolkaCodesServerTools(logger)
-    const configPaths = typeof config === 'string' ? [config] : config
-    const server = createPolkaCodesMcpServer(tools, logger, { provider: apiProvider, model, apiKey }, configPaths)
+    const server = createPolkaCodesMcpServer(polkaCodesTools, {
+      logger,
+      defaultProvider: { provider: apiProvider, model, apiKey },
+      configPaths: typeof config === 'string' ? [config] : config,
+    })
 
-    await startStdioServer(server, logger)
+    await server.connect(new StdioServerTransport())
+    logger.info('MCP server running on stdio using official SDK')
 
     const shutdown = async () => {
       process.off('SIGINT', shutdown)
