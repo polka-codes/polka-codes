@@ -74,6 +74,13 @@ test('agent command initializes real model and raw workflow tools for goal decom
     const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()])
     expect({ code, failed: stderr.includes('Agent failed') }).toEqual({ code: 0, failed: false })
     expect(stdout + stderr).toContain('Generated 1 task(s)')
+    const state: unknown = await Bun.file(join(dir, '.polka/agent-state/agent-state.json')).json()
+    expect(state).toMatchObject({
+      metrics: {
+        git: { totalCommits: 0 },
+        resources: { peakMemoryMB: 0, averageCpuPercent: 0, totalApiCalls: 0, totalTokensUsed: 0 },
+      },
+    })
     expect(requests).toHaveLength(2)
     expect(stdout + stderr).toContain('PLAN_WORKFLOW_OK')
     expect(requests[0]).toContain('raw-context-package')
