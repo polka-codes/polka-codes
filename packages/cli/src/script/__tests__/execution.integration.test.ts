@@ -80,6 +80,23 @@ test('only resolves script names declared in the config', () => {
   expect(run('toString')).toMatchObject({ code: 1, stderr: expect.stringContaining("Unknown command 'toString'") })
 })
 
+test('rejects invalid script settings before running the module', async () => {
+  await writeFile(
+    join(project, 'invalid.yml'),
+    `scripts:
+  invalid: {script: "record #1.ts", permissions: {fs: invalid, network: maybe, subprocess: 1}}
+  extra: {script: broken.ts, unknown: true}
+  empty: {}
+`,
+  )
+  const result = runCli('--config', 'invalid.yml', 'run', 'invalid')
+  expect(result.code).toBe(1)
+  for (const field of ['fs', 'network', 'subprocess', 'unknown', 'empty']) {
+    expect(result.stderr).toContain(`"${field}"`)
+  }
+  expect(result.stderr).not.toContain('Recording arguments')
+})
+
 test('runs scripts in the configured project with the original arguments and logger', async () => {
   const args = ['--label', 'two words', "editor's", '--quoted="value"', '🚀']
   const result = run('run', 'record', '--', ...args)
