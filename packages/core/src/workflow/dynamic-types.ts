@@ -41,12 +41,7 @@ export interface TryCatchStep {
 }
 
 export type WorkflowControlFlowStep =
-  | z.infer<typeof WorkflowStepDefinitionSchema>
-  | WhileLoopStep
-  | IfElseStep
-  | BreakStep
-  | ContinueStep
-  | TryCatchStep
+  z.infer<typeof WorkflowStepDefinitionSchema> | WhileLoopStep | IfElseStep | BreakStep | ContinueStep | TryCatchStep
 
 export const WorkflowInputDefinitionSchema = z.object({
   id: z.string(),

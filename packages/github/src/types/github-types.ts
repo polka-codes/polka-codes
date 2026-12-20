@@ -1,7 +1,3 @@
-/** Internal type. DO NOT USE DIRECTLY. */
-type Exact<T extends { [key: string]: unknown }> = { [K in keyof T]: T[K] };
-/** Internal type. DO NOT USE DIRECTLY. */
-export type Incremental<T> = T | { [P in keyof T]?: P extends ' $fragmentName' | '__typename' ? T[P] : never };
 export type Maybe<T> = T | null;
 export type InputMaybe<T> = Maybe<T>;
 /** All built-in and custom scalars, mapped to their actual values */
@@ -32413,6 +32409,10 @@ export type WorkflowsParametersInput = {
   workflows: Array<WorkflowFileReferenceInput>;
 };
 
+/** Internal type. DO NOT USE DIRECTLY. */
+type Exact<T extends { [key: string]: unknown }> = { [K in keyof T]: T[K] };
+/** Internal type. DO NOT USE DIRECTLY. */
+export type Incremental<T> = T | { [P in keyof T]?: P extends ' $fragmentName' | '__typename' ? T[P] : never };
 export type FetchIssueQueryVariables = Exact<{
   owner: string;
   repo: string;
@@ -32420,13 +32420,7 @@ export type FetchIssueQueryVariables = Exact<{
 }>;
 
 
-export type FetchIssueQuery = { repository: { issue: { number: number, title: string, body: string, comments: { totalCount: number, nodes: Array<{ body: string, createdAt: string, minimizedReason: string | null, author:
-            | { login: string }
-            | { login: string }
-            | { login: string }
-            | { login: string }
-            | { login: string }
-           | null } | null> | null } } | null } | null };
+export type FetchIssueQuery = { repository: { issue: { number: number, title: string, body: string, comments: { totalCount: number, nodes: Array<{ body: string, createdAt: string, minimizedReason: string | null, author: { login: string } | null } | null> | null } } | null } | null };
 
 export type FetchPrQueryVariables = Exact<{
   owner: string;
@@ -32435,30 +32429,6 @@ export type FetchPrQueryVariables = Exact<{
 }>;
 
 
-export type FetchPrQuery = { repository: { pullRequest: { number: number, title: string, body: string, comments: { totalCount: number, nodes: Array<{ body: string, createdAt: string, minimizedReason: string | null, author:
-            | { login: string }
-            | { login: string }
-            | { login: string }
-            | { login: string }
-            | { login: string }
-           | null } | null> | null }, reviews: { totalCount: number, nodes: Array<{ body: string, createdAt: string, author:
-            | { login: string }
-            | { login: string }
-            | { login: string }
-            | { login: string }
-            | { login: string }
-           | null, comments: { totalCount: number, nodes: Array<{ body: string, createdAt: string, diffHunk: string, path: string, minimizedReason: string | null, outdated: boolean, author:
-                | { login: string }
-                | { login: string }
-                | { login: string }
-                | { login: string }
-                | { login: string }
-               | null } | null> | null } } | null> | null } | null } | null } | null };
+export type FetchPrQuery = { repository: { pullRequest: { number: number, title: string, body: string, comments: { totalCount: number, nodes: Array<{ body: string, createdAt: string, minimizedReason: string | null, author: { login: string } | null } | null> | null }, reviews: { totalCount: number, nodes: Array<{ body: string, createdAt: string, author: { login: string } | null, comments: { totalCount: number, nodes: Array<{ body: string, createdAt: string, diffHunk: string, path: string, minimizedReason: string | null, outdated: boolean, author: { login: string } | null } | null> | null } } | null> | null } | null } | null } | null };
 
-export type ReviewCommentFieldsFragment = { body: string, createdAt: string, diffHunk: string, path: string, minimizedReason: string | null, outdated: boolean, author:
-    | { login: string }
-    | { login: string }
-    | { login: string }
-    | { login: string }
-    | { login: string }
-   | null };
+export type ReviewCommentFieldsFragment = { body: string, createdAt: string, diffHunk: string, path: string, minimizedReason: string | null, outdated: boolean, author: { login: string } | null };

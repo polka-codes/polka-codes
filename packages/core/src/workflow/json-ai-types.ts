@@ -24,9 +24,7 @@ import {
 } from '@ai-sdk/provider-utils'
 
 type JsonBinaryContent =
-  | { type: 'base64'; value: string }
-  | { type: 'url'; value: string }
-  | { type: 'reference'; value: ProviderReference }
+  { type: 'base64'; value: string } | { type: 'url'; value: string } | { type: 'reference'; value: ProviderReference }
 
 type JsonFileDataContent = JsonBinaryContent | { type: 'text'; value: string }
 

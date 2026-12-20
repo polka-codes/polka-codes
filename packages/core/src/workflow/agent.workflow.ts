@@ -114,8 +114,7 @@ function createStructuredOutputRepairMessage(diagnostic: StructuredOutputDiagnos
 }
 
 type StructuredExitReason<Output> =
-  | (Omit<Extract<ExitReason, { type: 'Exit' }>, 'object'> & { object: Output })
-  | Extract<ExitReason, { type: 'Error' }>
+  (Omit<Extract<ExitReason, { type: 'Exit' }>, 'object'> & { object: Output }) | Extract<ExitReason, { type: 'Error' }>
 
 export function agentWorkflow<Schema extends z.ZodType>(
   input: AgentWorkflowInput & { outputSchema: Schema },

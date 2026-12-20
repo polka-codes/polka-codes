@@ -82,16 +82,7 @@ type RunWorkflowOptions = {
 }
 
 export type WorkflowFailureType =
-  | 'user_cancelled'
-  | 'configuration'
-  | 'quota'
-  | 'authentication'
-  | 'model_access'
-  | 'provider'
-  | 'usage'
-  | 'mcp'
-  | 'tool'
-  | 'workflow'
+  'user_cancelled' | 'configuration' | 'quota' | 'authentication' | 'model_access' | 'provider' | 'usage' | 'mcp' | 'tool' | 'workflow'
 
 export type StructuredWorkflowFailure = {
   success: false
