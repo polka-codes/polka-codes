@@ -1,4 +1,3 @@
-import type { Logger } from '@polka-codes/core'
 import type { AgentMetrics } from './types'
 
 export function createEmptyMetrics(): AgentMetrics {
@@ -33,119 +32,37 @@ export function createEmptyMetrics(): AgentMetrics {
   }
 }
 
-/**
- * Collects and tracks agent metrics
- */
 export class MetricsCollector {
-  #metrics: AgentMetrics
-  #startTime: number
-  #taskStartTimes: Map<string, number> = new Map()
+  readonly #startTime = Date.now()
+  #totalTasks = 0
+  #completed = 0
+  #failed = 0
   #totalTaskTime = 0
-  readonly #logger?: Logger
 
-  constructor(logger?: Logger) {
-    this.#startTime = Date.now()
-    this.#metrics = createEmptyMetrics()
-    this.#logger = logger
-  }
-
-  /**
-   * Record task start
-   */
-  recordTaskStart(taskId: string): void {
-    this.#taskStartTimes.set(taskId, Date.now())
-    this.#metrics.totalTasks++
-  }
-
-  /**
-   * Record task completion
-   */
-  recordTaskComplete(taskId: string): void {
-    const startTime = this.#taskStartTimes.get(taskId)
-    if (startTime === undefined) {
-      this.#logger?.warn(`[Metrics] No start time for task ${taskId}`)
-      return
-    }
-
-    const duration = Date.now() - startTime
-    this.#metrics.tasksCompleted++
-    this.#totalTaskTime += duration
-    this.#taskStartTimes.delete(taskId)
-  }
-
-  /**
-   * Record task failure
-   */
-  recordTaskFailure(taskId: string): void {
-    const startTime = this.#taskStartTimes.get(taskId)
-    if (startTime !== undefined) {
-      this.#totalTaskTime += Date.now() - startTime
-    }
-    this.#taskStartTimes.delete(taskId)
-    this.#metrics.tasksFailed++
-  }
-
-  /**
-   * Record git operation
-   */
-  recordGitOperation(operation: { filesChanged?: number; insertions?: number; deletions?: number }): void {
-    if (operation.filesChanged) {
-      this.#metrics.git.totalFilesChanged += operation.filesChanged
-    }
-    if (operation.insertions) {
-      this.#metrics.git.totalInsertions += operation.insertions
-    }
-    if (operation.deletions) {
-      this.#metrics.git.totalDeletions += operation.deletions
+  async measureTask(run: () => Promise<boolean>): Promise<boolean> {
+    const start = Date.now()
+    this.#totalTasks++
+    let success = false
+    try {
+      success = await run()
+      return success
+    } finally {
+      this.#totalTaskTime += Date.now() - start
+      if (success) this.#completed++
+      else this.#failed++
     }
   }
 
-  /**
-   * Record commit
-   */
-  recordCommit(): void {
-    this.#metrics.git.totalCommits++
-  }
-
-  /**
-   * Record test results
-   */
-  recordTestResults(results: { passed: number; failed: number }): void {
-    this.#metrics.tests.testsPassed += results.passed
-    this.#metrics.tests.testsFailed += results.failed
-    this.#metrics.tests.totalTestsRun += results.passed + results.failed
-  }
-
-  /**
-   * Update coverage percentage
-   */
-  updateCoverage(percentage: number): void {
-    this.#metrics.tests.currentCoverage = percentage
-  }
-
-  /**
-   * Get current metrics
-   */
   getMetrics(): AgentMetrics {
-    const finished = this.#metrics.tasksCompleted + this.#metrics.tasksFailed
+    const finished = this.#completed + this.#failed
     return {
-      ...this.#metrics,
-      successRate: finished ? (this.#metrics.tasksCompleted / finished) * 100 : 0,
-      averageTaskTime: finished ? this.#totalTaskTime / 60000 / finished : 0,
+      ...createEmptyMetrics(),
+      totalTasks: this.#totalTasks,
+      tasksCompleted: this.#completed,
+      tasksFailed: this.#failed,
+      successRate: finished ? (this.#completed / finished) * 100 : 0,
+      averageTaskTime: finished ? this.#totalTaskTime / 60_000 / finished : 0,
       totalExecutionTime: Date.now() - this.#startTime,
-      git: { ...this.#metrics.git },
-      tests: { ...this.#metrics.tests },
-      improvements: { ...this.#metrics.improvements },
     }
-  }
-
-  /**
-   * Reset metrics
-   */
-  reset(): void {
-    this.#metrics = createEmptyMetrics()
-    this.#taskStartTimes.clear()
-    this.#totalTaskTime = 0
-    this.#startTime = Date.now()
   }
 }

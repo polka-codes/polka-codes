@@ -37,7 +37,7 @@ import { WorkingSpace } from './working-space'
 export class AutonomousAgent {
   #stateManager: AgentStateManager
   #logger: Logger
-  #metrics: MetricsCollector
+  readonly #metrics = new MetricsCollector()
   #approvalManager: ApprovalManager
   #safetyChecker: SafetyChecker
   #session?: { lock: FileLock; interrupts: InterruptHandler }
@@ -59,7 +59,6 @@ export class AutonomousAgent {
     // Initialize all components with correct constructor arguments
     this.#stateManager = new AgentStateManager(stateDir, context.sessionId)
     this.#logger = context.logger
-    this.#metrics = new MetricsCollector()
     this.#approvalManager = new ApprovalManager(
       this.#logger,
       config.approval.level,
@@ -254,7 +253,7 @@ export class AutonomousAgent {
       this.#logger.info('[Run] Phase 6: Executing plan...')
       this.#logger.info('')
 
-      await this.executePlan(plan)
+      await this.#executePlan(plan)
 
       // 6. Complete
       this.#logger.info('')
@@ -346,24 +345,15 @@ export class AutonomousAgent {
   /**
    * Execute a plan phase by phase
    */
-  private async executePlan(plan: Plan): Promise<void> {
+  async #executePlan(plan: Plan): Promise<void> {
+    await this.#stateManager.updateState({ taskQueue: plan.tasks })
+    const tasks = new Map(plan.tasks.map((task) => [task.id, task]))
     let completedTasks = 0
-    let failedTasks = 0
-
-    // Add all tasks to the queue first
-    await this.#stateManager.updateState({
-      taskQueue: plan.tasks,
-    })
-
-    // Execute each phase
-    for (let i = 0; i < plan.executionOrder.length; i++) {
-      const phase = plan.executionOrder[i]
-
+    for (const [i, phase] of plan.executionOrder.entries()) {
       this.#logger.info(`[Run] Phase ${i + 1}/${plan.executionOrder.length} (${phase.length} task(s))`)
 
-      // Execute tasks in phase (could be parallel in future)
       for (const taskId of phase) {
-        const task = plan.tasks.find((t) => t.id === taskId)
+        const task = tasks.get(taskId)
         if (!task) {
           this.#logger.warn(`[Run] Task not found: ${taskId}`)
           continue
@@ -377,25 +367,17 @@ export class AutonomousAgent {
           return
         }
 
-        // Execute task
-        this.#metrics.recordTaskStart(task.id)
-        const success = await this.#executeTask(task)
-
-        if (success) {
-          this.#metrics.recordTaskComplete(task.id)
-          completedTasks++
-        } else {
-          this.#metrics.recordTaskFailure(task.id)
-          failedTasks++
-          // Stop execution on task failure to prevent cascading errors
+        const success = await this.#metrics.measureTask(() => this.#executeTask(task))
+        if (!success) {
           const error = new Error(`Task "${task.title}" failed, stopping execution to prevent cascading errors`)
           this.#logger.error('[Run]', error)
           throw error
         }
+        completedTasks++
       }
     }
 
-    this.#logger.info(`[Run] Execution summary: ${completedTasks} succeeded, ${failedTasks} failed`)
+    this.#logger.info(`[Run] Execution summary: ${completedTasks} succeeded, 0 failed`)
   }
 
   /**
@@ -495,12 +477,5 @@ export class AutonomousAgent {
    */
   getState(): AgentState | null {
     return this.#stateManager.getState()
-  }
-
-  /**
-   * Get metrics
-   */
-  getMetrics() {
-    return this.#metrics.getMetrics()
   }
 }
