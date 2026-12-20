@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
-import { isAbsolute, relative, resolve, sep } from 'node:path'
+import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { isWithinDirectory } from '@polka-codes/cli-shared'
 import { createErrorClass, type Logger } from '@polka-codes/core'
 
 export interface ScriptContext {
@@ -26,8 +27,7 @@ const ScriptExecutionError = createErrorClass(
 
 function resolveScriptPath(scriptPath: string, projectRoot: string): string {
   const absolutePath = resolve(projectRoot, scriptPath)
-  const relativePath = relative(projectRoot, absolutePath)
-  if (relativePath === '..' || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath)) {
+  if (!isWithinDirectory(absolutePath, projectRoot)) {
     throw new ScriptValidationError(`Script path '${scriptPath}' is outside project directory`)
   }
   if (!existsSync(absolutePath)) {

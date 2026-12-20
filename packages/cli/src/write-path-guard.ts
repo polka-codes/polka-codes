@@ -1,5 +1,6 @@
 import { realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
+import { isWithinDirectory } from '@polka-codes/cli-shared'
 import type { Logger, ToolProvider } from '@polka-codes/core'
 import { createWorkflowProgressEmitter, type WorkflowProgressCallback } from './workflow-events'
 
@@ -21,16 +22,12 @@ function hasTrailingPathSeparator(inputPath: string): boolean {
   return inputPath.endsWith('/') || inputPath.endsWith('\\')
 }
 
-function resolveWritePath(inputPath: string, cwd: string): string {
-  return path.normalize(path.resolve(cwd, inputPath))
-}
-
 function isMissingPathError(error: unknown): boolean {
   return error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')
 }
 
 async function resolvePhysicalPath(inputPath: string, cwd: string): Promise<string> {
-  let existingPath = resolveWritePath(inputPath, cwd)
+  let existingPath = path.resolve(cwd, inputPath)
   const missingSegments: string[] = []
 
   while (true) {
@@ -69,11 +66,6 @@ async function buildConstraint(rawPath: string, cwd: string): Promise<WritePathC
   }
 
   return { rawPath, resolvedPath, allowDirectory }
-}
-
-function isWithinDirectory(candidatePath: string, directoryPath: string): boolean {
-  const relativePath = path.relative(directoryPath, candidatePath)
-  return relativePath === '' || (!path.isAbsolute(relativePath) && relativePath !== '..' && !relativePath.startsWith(`..${path.sep}`))
 }
 
 async function isPathAllowedForWrite(candidatePath: string, constraints: WritePathConstraint[], cwd = process.cwd()): Promise<boolean> {

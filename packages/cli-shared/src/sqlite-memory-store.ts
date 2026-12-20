@@ -3,12 +3,13 @@ import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { DatabaseStats, IMemoryStore, MemoryConfig, MemoryEntry, MemoryOperation, MemoryQuery } from '@polka-codes/core'
 import { DEFAULT_MEMORY_CONFIG, resolveHomePath } from '@polka-codes/core'
 import initSqlJs, { type Database, type SqlJsStatic } from 'sql.js'
 import { FileLock } from './file-lock.js'
+import { isWithinDirectory } from './utils/paths.js'
 
 // Re-export types from core for convenience
 export type { MemoryEntry, MemoryOperation, MemoryQuery }
@@ -190,11 +191,8 @@ export class SQLiteMemoryStore implements IMemoryStore {
   #resolvePath(): string {
     const path = this.configuredPath
     const resolved = resolve(resolveHomePath(path))
-    if (path.startsWith('~')) {
-      const fromHome = relative(resolveHomePath('~'), resolved)
-      if (fromHome === '..' || fromHome.startsWith(`..${sep}`) || isAbsolute(fromHome)) {
-        throw new Error('Memory path must not escape the home directory')
-      }
+    if (path.startsWith('~') && !isWithinDirectory(resolved, resolveHomePath('~'))) {
+      throw new Error('Memory path must not escape the home directory')
     }
     return resolved
   }

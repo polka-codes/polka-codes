@@ -1,5 +1,5 @@
 import { mkdir, readFile, realpath, rename, unlink, writeFile } from 'node:fs/promises'
-import { dirname, isAbsolute, normalize, sep as pathSeparator, relative, resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import { vertex } from '@ai-sdk/google-vertex'
 import type { LanguageModelV4 } from '@ai-sdk/provider'
 import { input, select } from '@inquirer/prompts'
@@ -9,6 +9,7 @@ import ignore from 'ignore'
 import { lookup } from 'mime-types'
 import { checkRipgrep } from './utils/checkRipgrep.js'
 import { listFiles } from './utils/listFiles.js'
+import { isWithinDirectory } from './utils/paths.js'
 import { searchFiles } from './utils/searchFiles.js'
 import { spawnCommand } from './utils/spawnCommand.js'
 
@@ -344,11 +345,8 @@ export const getProvider = (providerOptions: ProviderOptions = {}): ToolProvider
     readBinaryFile: async (url: string) => {
       if (url.startsWith('file://')) {
         const filePath = decodeURIComponent(url.substring('file://'.length))
-        const resolvedPath = normalize(resolve(cwd, filePath))
-        const [projectPath, realFilePath] = await Promise.all([realpath(cwd), realpath(resolvedPath)])
-        const projectRelativePath = relative(projectPath, realFilePath)
-
-        if (projectRelativePath === '..' || projectRelativePath.startsWith(`..${pathSeparator}`) || isAbsolute(projectRelativePath)) {
+        const [projectPath, realFilePath] = await Promise.all([realpath(cwd), realpath(resolve(cwd, filePath))])
+        if (!isWithinDirectory(realFilePath, projectPath)) {
           throw new Error(`Access to file path "${filePath}" is restricted.`)
         }
 

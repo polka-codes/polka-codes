@@ -1,5 +1,7 @@
 import { describe, expect, it, mock } from 'bun:test'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { getProvider } from './provider'
 
@@ -157,18 +159,30 @@ describe('getProvider', () => {
   })
 
   describe('readBinaryFile', () => {
-    it('rejects sibling paths that share the project path prefix', async () => {
-      const outsideDirectory = await mkdtemp(`${process.cwd()}-outside-`)
-      const outsideFile = `${outsideDirectory}/image.bin`
-      await writeFile(outsideFile, 'outside')
-
+    it('allows project files and rejects sibling files reached directly or via symlinks', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'polka-binary-'))
       try {
-        const provider = getProvider()
-        if (!provider.readBinaryFile) throw new Error('readBinaryFile not defined')
+        const cwd = join(root, 'project')
+        const sibling = join(root, 'project-other')
+        await mkdir(cwd)
+        await mkdir(sibling)
+        const inside = join(cwd, '..sample file.bin')
+        const outside = join(sibling, 'sample.bin')
+        await writeFile(inside, 'inside')
+        await writeFile(outside, 'outside')
 
-        await expect(provider.readBinaryFile(pathToFileURL(outsideFile).href)).rejects.toThrow('is restricted')
+        const { readBinaryFile } = getProvider({ cwd })
+        if (!readBinaryFile) throw new Error('readBinaryFile not defined')
+        expect(await readBinaryFile(pathToFileURL(inside).href)).toEqual({
+          base64Data: Buffer.from('inside').toString('base64'),
+          mediaType: 'application/octet-stream',
+        })
+        await expect(readBinaryFile(pathToFileURL(outside).href)).rejects.toThrow('is restricted')
+        const link = join(cwd, 'link.bin')
+        await symlink(outside, link)
+        await expect(readBinaryFile(pathToFileURL(link).href)).rejects.toThrow('is restricted')
       } finally {
-        await rm(outsideDirectory, { recursive: true, force: true })
+        await rm(root, { recursive: true, force: true })
       }
     })
   })
