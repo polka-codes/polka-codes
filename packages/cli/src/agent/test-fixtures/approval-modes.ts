@@ -95,7 +95,7 @@ const tools = createContext<CliToolRegistry>(
 )
 const context: CliWorkflowContext = {
   ...tools,
-  sessionId: 'approval-test',
+  sessionId: crypto.randomUUID(),
   workingDir: process.cwd(),
   stateDir: join(process.cwd(), '.polka/state'),
   workflowInput: {
@@ -117,7 +117,7 @@ try {
   await stop
   await agent.cleanup()
 }
-const state = await agent.getState()
+const state = agent.getState()
 console.log(
   `RESULT:${JSON.stringify({ taskCalls, queued: state?.taskQueue.length, completed: state?.completedTasks.map((t) => t.status), blocked: state?.blockedTasks.map((t) => t.status) })}`,
 )

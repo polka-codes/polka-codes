@@ -1,4 +1,5 @@
 import * as path from 'node:path'
+import type { FileLock } from '@polka-codes/cli-shared'
 import type { Logger } from '@polka-codes/core'
 import { ulid } from 'ulid'
 import { TaskExecutor } from './executor'
@@ -9,7 +10,7 @@ import { createPlan } from './planner'
 import { ApprovalManager } from './safety/approval'
 import { SafetyChecker } from './safety/checks'
 import { InterruptHandler } from './safety/interrupt'
-import { acquire, release } from './session'
+import { acquireSession } from './session'
 import { AgentStateManager } from './state-manager'
 import { TaskHistory } from './task-history'
 import type { AgentConfig, AgentState, CliWorkflowContext, Plan, Task } from './types'
@@ -41,27 +42,24 @@ export class AutonomousAgent {
   #metrics: MetricsCollector
   #approvalManager: ApprovalManager
   #safetyChecker: SafetyChecker
-  #interruptHandler: InterruptHandler
+  #session?: { lock: FileLock; interrupts: InterruptHandler }
   #goalDecomposer: GoalDecomposer
   #taskExecutor: TaskExecutor
   #improvementLoop?: ReturnType<typeof createContinuousImprovementLoop>
   #workingSpace?: WorkingSpace
 
-  #initialized: boolean = false
-  #sessionId: string
   #config: AgentConfig
   #context: CliWorkflowContext
 
   constructor(config: AgentConfig, context: CliWorkflowContext) {
     this.#config = config
     this.#context = context
-    this.#sessionId = context.sessionId
 
     // Determine state directory
     const stateDir = path.resolve(context.workingDir, config.stateDir || '.polka/agent-state')
 
     // Initialize all components with correct constructor arguments
-    this.#stateManager = new AgentStateManager(stateDir, this.#sessionId)
+    this.#stateManager = new AgentStateManager(stateDir, context.sessionId)
     this.#taskHistory = new TaskHistory(stateDir)
     this.#logger = context.logger
     this.#metrics = new MetricsCollector()
@@ -73,7 +71,6 @@ export class AutonomousAgent {
       config.destructiveOperations,
     )
     this.#safetyChecker = new SafetyChecker(this.#logger, context.tools)
-    this.#interruptHandler = new InterruptHandler(this.#logger, this)
     this.#goalDecomposer = new GoalDecomposer(context)
     this.#taskExecutor = new TaskExecutor(context)
 
@@ -87,7 +84,7 @@ export class AutonomousAgent {
    * Initialize agent state and acquire its session
    */
   async initialize(): Promise<void> {
-    if (this.#initialized) {
+    if (this.#session) {
       throw new Error('Agent already initialized')
     }
 
@@ -96,16 +93,10 @@ export class AutonomousAgent {
     this.#logger.info('='.repeat(60))
     this.#logger.info('')
 
+    this.#logger.info(`[Init] Acquiring session: ${this.#context.sessionId}`)
+    const lock = await acquireSession(this.#context.sessionId)
+    this.#session = { lock, interrupts: new InterruptHandler(this.#logger, this) }
     try {
-      // 1. Acquire session
-      this.#logger.info(`[Init] Acquiring session: ${this.#sessionId}`)
-
-      const acquireResult = await acquire(this.#sessionId)
-
-      if (!acquireResult.acquired) {
-        throw new Error(`Session conflict: ${this.#sessionId} - ${acquireResult.reason}`)
-      }
-
       this.#logger.info('[Init] ✅ Session acquired')
 
       // 2. Initialize state
@@ -136,12 +127,10 @@ export class AutonomousAgent {
       }
       this.#logger.info('')
 
-      this.#initialized = true
-
       this.#logger.info('✅ Agent initialized successfully')
       this.#logger.info('')
     } catch (error) {
-      this.#logger.error('[Init] Initialization failed', error as Error)
+      this.#logger.error('[Init] Initialization failed', error)
 
       // Cleanup on failure
       await this.cleanup()
@@ -150,19 +139,17 @@ export class AutonomousAgent {
     }
   }
 
+  #activeState(): AgentState {
+    const state = this.#stateManager.getState()
+    if (!this.#session || !state) throw new Error('Agent not initialized')
+    return state
+  }
+
   /**
    * Set goal for goal-directed mode
    */
   async setGoal(goal: string): Promise<void> {
-    if (!this.#initialized) {
-      throw new Error('Agent not initialized')
-    }
-
-    const state = await this.#stateManager.getState()
-
-    if (!state) {
-      throw new Error('State is null')
-    }
+    const state = this.#activeState()
 
     if (state.currentMode !== 'idle') {
       throw new Error(`Cannot set goal while agent is ${state.currentMode}`)
@@ -182,15 +169,7 @@ export class AutonomousAgent {
    * Run agent (goal-directed mode)
    */
   async run(): Promise<void> {
-    if (!this.#initialized) {
-      throw new Error('Agent not initialized')
-    }
-
-    const state = await this.#stateManager.getState()
-
-    if (!state) {
-      throw new Error('State is null')
-    }
+    const state = this.#activeState()
 
     if (!state.currentGoal) {
       throw new Error('No goal set')
@@ -287,7 +266,7 @@ export class AutonomousAgent {
 
       await this.#stateManager.updateState({ currentMode: 'idle' })
     } catch (error) {
-      this.#logger.error('[Run] Execution failed', error as Error)
+      this.#logger.error('[Run] Execution failed', error)
 
       await this.#stateManager.updateState({ currentMode: 'error-recovery' })
 
@@ -299,15 +278,7 @@ export class AutonomousAgent {
    * Run in continuous improvement mode
    */
   async runContinuous(): Promise<void> {
-    if (!this.#initialized) {
-      throw new Error('Agent not initialized')
-    }
-
-    const state = await this.#stateManager.getState()
-
-    if (!state) {
-      throw new Error('State is null')
-    }
+    const state = this.#activeState()
 
     if (state.currentMode !== 'idle') {
       throw new Error(`Cannot start continuous mode while agent is ${state.currentMode}`)
@@ -332,7 +303,7 @@ export class AutonomousAgent {
     try {
       await this.#improvementLoop.start()
     } catch (error) {
-      this.#logger.error('[Continuous] Loop failed', error as Error)
+      this.#logger.error('[Continuous] Loop failed', error)
       throw error
     } finally {
       await this.#stateManager.updateState({ currentMode: 'idle' })
@@ -361,21 +332,17 @@ export class AutonomousAgent {
    * Cleanup and release resources
    */
   async cleanup(): Promise<void> {
+    const session = this.#session
+    if (!session) return
+    this.#session = undefined
+    session.interrupts.dispose()
     this.#logger.info('[Cleanup] Cleaning up...')
-
     try {
-      // Release session
-      await release(this.#sessionId)
-
-      // Log metrics
-      const metrics = this.#metrics.getMetrics()
-      this.#logger.info('[Cleanup] Metrics:', JSON.stringify(metrics, null, 2))
-
-      this.#initialized = false
-
+      await session.lock.release()
+      this.#logger.info('[Cleanup] Metrics:', JSON.stringify(this.#metrics.getMetrics(), null, 2))
       this.#logger.info('[Cleanup] ✅ Cleanup complete')
     } catch (error) {
-      this.#logger.error('[Cleanup] Cleanup failed', error as Error)
+      this.#logger.error('[Cleanup] Cleanup failed', error)
     }
   }
 
@@ -406,8 +373,10 @@ export class AutonomousAgent {
         }
 
         // Check for interrupts
-        if (this.#interruptHandler.shouldStop()) {
-          this.#logger.info(`[Run] ⚠️  Interrupted: ${this.#interruptHandler.getReason()}`)
+        if (!this.#session) return
+        const reason = this.#session.interrupts.reason
+        if (reason) {
+          this.#logger.info(`[Run] ⚠️  Interrupted: ${reason}`)
           return
         }
 
@@ -513,7 +482,7 @@ export class AutonomousAgent {
         return false
       }
     } catch (error) {
-      this.#logger.error('[Run]', error as Error)
+      this.#logger.error('[Run]', error)
 
       // Move task from queue to failed
       if (this.#stateManager.getState()?.taskQueue.some((queued) => queued.id === task.id)) {
@@ -527,8 +496,8 @@ export class AutonomousAgent {
   /**
    * Get current state
    */
-  async getState(): Promise<AgentState | null> {
-    return await this.#stateManager.getState()
+  getState(): AgentState | null {
+    return this.#stateManager.getState()
   }
 
   /**

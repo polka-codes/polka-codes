@@ -56,6 +56,12 @@ export class FileLock {
    * @throws Error if lock cannot be acquired after retries
    */
   async acquire(retries = 10, delay = 100): Promise<void> {
+    if (!(await this.tryAcquire(retries, delay))) {
+      throw new Error(`Cannot acquire lock after ${retries} retries (file: ${this.#lockfilePath})`)
+    }
+  }
+
+  async tryAcquire(retries: number, delay: number): Promise<boolean> {
     const attempt = await mkdtemp(`${this.#lockfilePath}.pending-`)
     const candidate = join(attempt, 'owner')
     try {
@@ -66,14 +72,14 @@ export class FileLock {
           // A published directory is always nonempty, so rename cannot replace it.
           await rename(candidate, this.#lockfilePath)
           this.#attemptDirectory = attempt
-          return
+          return true
         } catch (error) {
           if (!hasErrorCode(error, 'EEXIST', 'ENOTEMPTY', 'ENOTDIR', 'EISDIR')) throw error
         }
         await this.#recoverAbandonedLock()
-        if (i < retries - 1) await new Promise((resolve) => setTimeout(resolve, delay))
+        if (delay && i < retries - 1) await new Promise((resolve) => setTimeout(resolve, delay))
       }
-      throw new Error(`Cannot acquire lock after ${retries} retries (file: ${this.#lockfilePath})`)
+      return false
     } finally {
       if (this.#attemptDirectory !== attempt) await rm(attempt, { recursive: true, force: true })
     }
