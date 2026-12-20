@@ -1,8 +1,10 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, mock, test } from 'bun:test'
+import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import { z } from 'zod'
 import { createPolkaCodesMcpServer } from './sdk-server'
 import { createPolkaCodesServerTools } from './tools'
 
@@ -23,38 +25,92 @@ function getTool(name: string) {
   return tool
 }
 
-describe('MCP tool contracts', () => {
-  test('uses server config paths and reports an explicit config error over MCP', async () => {
-    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
-    const client = new Client({ name: 'config-fixture', version: '1' })
-    const missing = join(tmpdir(), 'polka-mcp-config-missing', 'required.yml')
-    const server = createPolkaCodesMcpServer(tools, logger, undefined, [missing])
+async function withClient(server: ReturnType<typeof createPolkaCodesMcpServer>, run: (client: Client) => Promise<void>) {
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  const client = new Client({ name: 'test-client', version: '1' })
+  try {
     await server.connect(serverTransport)
     await client.connect(clientTransport)
-    try {
+    await run(client)
+  } finally {
+    await Promise.all([client.close(), server.close()])
+  }
+}
+
+describe('MCP server', () => {
+  test('passes validated inputs and server defaults to the handler and serializes objects', async () => {
+    const server = createPolkaCodesMcpServer(
+      [
+        {
+          name: 'inspect',
+          description: 'Report the resolved request.',
+          inputSchema: z.object({ items: z.array(z.object({ name: z.string().trim() })), limit: z.number().default(3) }),
+          handler: async (args, context) => ({ ...args, model: context.defaultProvider?.model }),
+        },
+      ],
+      undefined,
+      { provider: 'fixture', model: 'test-model' },
+    )
+
+    await withClient(server, async (client) => {
+      const args = { items: [{ name: ' first ' }] }
+      const result = await client.callTool({ name: 'inspect', arguments: args })
+      expect(result.isError).not.toBe(true)
+      expect(result.content).toEqual([
+        { type: 'text', text: JSON.stringify({ items: [{ name: 'first' }], limit: 3, model: 'test-model' }, null, 2) },
+      ])
+      const invalid = await client.callTool({ name: 'inspect', arguments: { items: [false] } })
+      expect(invalid.isError).toBe(true)
+    })
+  })
+
+  test('reports handler errors, logs the cause and continues serving text responses', async () => {
+    const error = new Error('Fixture failed')
+    const debug = mock(() => {})
+    const server = createPolkaCodesMcpServer(
+      [
+        {
+          name: 'fail',
+          description: 'Fail.',
+          inputSchema: z.object({}),
+          handler: async () => {
+            throw error
+          },
+        },
+        { name: 'ping', description: 'Check the server.', inputSchema: z.object({}), handler: async () => 'ready' },
+      ],
+      { ...logger, debug },
+    )
+
+    await withClient(server, async (client) => {
+      expect(debug).toHaveBeenCalledWith('Registered MCP tool: ping')
+      const failure = await client.callTool({ name: 'fail', arguments: {} })
+      expect(failure).toMatchObject({ isError: true, content: [{ type: 'text', text: error.message }] })
+      expect(debug).toHaveBeenCalledWith("Tool 'fail' failed:", error)
+      const success = await client.callTool({ name: 'ping', arguments: {} })
+      expect(success.isError).not.toBe(true)
+      expect(success.content).toEqual([{ type: 'text', text: 'ready' }])
+    })
+  })
+})
+
+describe('MCP tool contracts', () => {
+  test('uses server config paths and reports an explicit config error over MCP', async () => {
+    const missing = join(tmpdir(), randomUUID(), 'required.yml')
+    const server = createPolkaCodesMcpServer(tools, logger, undefined, [missing])
+    await withClient(server, async (client) => {
       const result = await client.callTool({ name: 'plan', arguments: { task: 'Plan a small documentation fix' } })
       expect(result.isError).toBe(true)
       expect(result.content).toEqual([{ type: 'text', text: expect.stringContaining(missing) }])
-    } finally {
-      await client.close()
-      await server.close()
-    }
+    })
   })
 
   test('exposes tool descriptions and input schemas over MCP', async () => {
-    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
-    const client = new Client({ name: 'prompt-fixture', version: '1' })
-    const server = createPolkaCodesMcpServer(tools, logger)
-    await server.connect(serverTransport)
-    await client.connect(clientTransport)
-    try {
+    await withClient(createPolkaCodesMcpServer(tools, logger), async (client) => {
       const result = await client.listTools()
       expect(result.tools).toHaveLength(tools.length)
       expect(JSON.stringify(result.tools, null, 2)).toMatchSnapshot()
-    } finally {
-      await client.close()
-      await server.close()
-    }
+    })
   })
 
   test('keeps argument documentation out of tool descriptions', () => {
