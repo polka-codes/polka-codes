@@ -9,7 +9,7 @@ const result = await runWorkflow<Record<string, never>, { success: boolean }, Pi
   {},
   {
     commandName: 'code',
-    context: { apiProvider: 'deepseek', model: 'deepseek-chat', apiKey: 'test-key', silent: true },
+    context: { apiProvider: 'deepseek', model: 'deepseek-chat', apiKey: 'test-key', silent: true, baseDir: process.argv[2] },
     logger: { debug() {}, info() {}, warn() {}, error() {} },
     errorResult: 'structured',
   },

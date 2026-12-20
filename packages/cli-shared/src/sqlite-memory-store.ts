@@ -124,7 +124,7 @@ const transactionOwnerStorage = new AsyncLocalStorage<symbol>()
 export class SQLiteMemoryStore implements IMemoryStore {
   private db: Database | null = null
   private dbPromise: Promise<Database> | null = null
-  private config: MemoryConfig
+  readonly configuredPath: string
   private currentScope: string
   private inTransaction = false // Track if we're in a transaction
   private transactionMutex = new ReentrantMutex() // Serialize transactions
@@ -138,18 +138,11 @@ export class SQLiteMemoryStore implements IMemoryStore {
   }
 
   /**
-   * Get the configured database path, or default if not set
-   */
-  private getDbPath(): string {
-    return this.config.path || DEFAULT_MEMORY_CONFIG.path
-  }
-
-  /**
    * Get lockfile instance for database path
    */
   private getFileLock(): FileLock {
     if (!this.fileLock) {
-      const dbPath = this.#resolvePath(this.getDbPath())
+      const dbPath = this.#resolvePath()
       this.fileLock = new FileLock(dbPath)
     }
     return this.fileLock
@@ -167,7 +160,7 @@ export class SQLiteMemoryStore implements IMemoryStore {
   private static readonly ALLOWED_PRIORITIES = ['low', 'medium', 'high', 'critical'] as const
 
   constructor(config: MemoryConfig, scope: string) {
-    this.config = config
+    this.configuredPath = config.path || DEFAULT_MEMORY_CONFIG.path
     this.currentScope = scope
   }
 
@@ -185,7 +178,7 @@ export class SQLiteMemoryStore implements IMemoryStore {
         return this.db
       }
 
-      const dbPath = this.#resolvePath(this.getDbPath())
+      const dbPath = this.#resolvePath()
 
       const SqlJs = await getSqlJs()
       let dbData: Uint8Array | undefined
@@ -248,7 +241,7 @@ export class SQLiteMemoryStore implements IMemoryStore {
       return
     }
 
-    const dbPath = this.#resolvePath(this.getDbPath())
+    const dbPath = this.#resolvePath()
     const tempPath = `${dbPath}.tmp`
     const data = this.db.export()
     // The outer transaction holds the file lock until this atomic save completes.
@@ -317,7 +310,8 @@ export class SQLiteMemoryStore implements IMemoryStore {
   /**
    * Normalize database paths and keep home-relative paths inside home.
    */
-  #resolvePath(path: string): string {
+  #resolvePath(): string {
+    const path = this.configuredPath
     const resolved = resolve(resolveHomePath(path))
     if (path.startsWith('~')) {
       const fromHome = relative(resolveHomePath('~'), resolved)
@@ -349,7 +343,7 @@ export class SQLiteMemoryStore implements IMemoryStore {
       let lock: FileLock | undefined
       try {
         if (shouldBegin) {
-          await mkdir(dirname(this.#resolvePath(this.getDbPath())), { recursive: true, mode: 0o700 })
+          await mkdir(dirname(this.#resolvePath()), { recursive: true, mode: 0o700 })
           const fileLock = this.getFileLock()
           await fileLock.acquire()
           lock = fileLock
@@ -717,7 +711,7 @@ export class SQLiteMemoryStore implements IMemoryStore {
     }
 
     // Get database file size
-    const dbPath = this.#resolvePath(this.getDbPath())
+    const dbPath = this.#resolvePath()
     let databaseSize = 0
     try {
       const stats = await import('node:fs/promises').then((fs) => fs.stat(dbPath))

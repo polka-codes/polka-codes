@@ -6,14 +6,14 @@ import { fileURLToPath } from 'node:url'
 
 const fixture = fileURLToPath(new URL('./test-fixtures/run-workflow-memory.ts', import.meta.url))
 
-test('workflow memory initialization rejects escaped paths without creating directories', async () => {
+test('workflow memory resolves project and home paths and rejects escaped paths before creating directories', async () => {
   const root = await mkdtemp(join(tmpdir(), 'workflow-memory-'))
   const home = join(root, 'home')
   const configDir = join(home, '.config/polkacodes')
   await mkdir(configDir, { recursive: true })
-  const run = async (path: string) => {
+  const run = async (path: string, ...args: string[]) => {
     await writeFile(join(configDir, 'config.yml'), `memory:\n  enabled: true\n  type: sqlite\n  path: ${JSON.stringify(path)}\n`)
-    const child = Bun.spawn([process.execPath, fixture], {
+    const child = Bun.spawn([process.execPath, fixture, ...args], {
       cwd: root,
       env: { ...process.env, HOME: home },
       stdout: 'pipe',
@@ -31,6 +31,12 @@ test('workflow memory initialization rejects escaped paths without creating dire
     expect(await readdir(root)).toEqual(['home'])
     expect(await run('~/nested/memory.sqlite')).toEqual({ success: true })
     expect(await Bun.file(join(home, 'nested/memory.sqlite')).exists()).toBe(true)
+
+    const project = join(root, 'project')
+    await mkdir(project)
+    expect(await run('data/memory.sqlite', project)).toEqual({ success: true })
+    expect(await Bun.file(join(project, 'data/memory.sqlite')).exists()).toBe(true)
+    expect(await Bun.file(join(root, 'data/memory.sqlite')).exists()).toBe(false)
   } finally {
     await rm(root, { recursive: true, force: true })
   }

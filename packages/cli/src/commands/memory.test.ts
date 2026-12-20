@@ -9,6 +9,7 @@ const TEST_DB = join(TEST_DIR, 'memory.sqlite')
 
 // Mock the store
 const createMockStore = () => ({
+  configuredPath: TEST_DB,
   queryMemory: mock(() => Promise.resolve([])),
   readMemory: mock(() => Promise.resolve(undefined)),
   updateMemory: mock(() => Promise.resolve(undefined)),
@@ -40,7 +41,7 @@ describe('Memory Commands - Real Behavior Tests', () => {
     mockStore = createMockStore()
 
     // Mock getMemoryStore using spyOn
-    getMemoryStoreSpy = spyOn(memory, 'getMemoryStore').mockResolvedValue(mockStore as any)
+    getMemoryStoreSpy = spyOn(memory, 'getMemoryStore').mockReturnValue(mockStore as any)
   })
 
   afterEach(() => {
@@ -450,6 +451,7 @@ describe('Memory Commands - Real Behavior Tests', () => {
       const loggedArgs = consoleLogSpy.mock.calls.map((call) => call[0])
       const output = loggedArgs.join('\n')
 
+      expect(output).toContain(`Database: ${TEST_DB}`)
       expect(output).toContain('42')
       expect(mockStore.close).toHaveBeenCalled()
     })

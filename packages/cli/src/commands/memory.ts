@@ -2,22 +2,19 @@
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
-import { type Config, detectProjectScope, getGlobalConfigPath, loadConfigAtPath, SQLiteMemoryStore } from '@polka-codes/cli-shared'
-import { DEFAULT_MEMORY_CONFIG, type MemoryEntry, type MemoryOperation, type MemoryQuery, resolveHomePath } from '@polka-codes/core'
+import { detectProjectScope, SQLiteMemoryStore } from '@polka-codes/cli-shared'
+import { type MemoryEntry, type MemoryOperation, type MemoryQuery, resolveHomePath } from '@polka-codes/core'
 import type { Command } from 'commander'
 import { z } from 'zod'
-import { listMemoryEntries, MEMORY_PAGE_SIZE } from '../memory'
+import { getPersistentMemoryConfig, listMemoryEntries, MEMORY_PAGE_SIZE } from '../memory'
 
 /**
  * Get memory store instance
  * @internal Exported for testing purposes
  */
-export async function getMemoryStore() {
-  const globalConfigPath = getGlobalConfigPath()
-  const config = (await loadConfigAtPath(globalConfigPath)) as Config | null
-  const memoryConfig = config?.memory || DEFAULT_MEMORY_CONFIG
-
-  if (!memoryConfig.enabled || memoryConfig.type === 'memory') {
+export function getMemoryStore() {
+  const memoryConfig = getPersistentMemoryConfig()
+  if (!memoryConfig) {
     console.error('Memory store is not enabled. Enable it in config with memory.enabled: true')
     process.exit(1)
   }
@@ -40,7 +37,7 @@ export async function memoryList(options: {
   sortOrder?: string
   format?: 'json' | 'table'
 }) {
-  const store = await getMemoryStore()
+  const store = getMemoryStore()
 
   try {
     const query: MemoryQuery = {
@@ -91,7 +88,7 @@ export async function memoryList(options: {
  * Read a specific memory entry
  */
 export async function memoryRead(name: string, options: { format?: 'json' | 'text' }) {
-  const store = await getMemoryStore()
+  const store = getMemoryStore()
 
   try {
     const content = await store.readMemory(name)
@@ -122,7 +119,7 @@ export async function memoryDelete(name: string, options: { force?: boolean }) {
     process.exit(1)
   }
 
-  const store = await getMemoryStore()
+  const store = getMemoryStore()
 
   try {
     await store.updateMemory('remove', name, undefined)
@@ -136,7 +133,7 @@ export async function memoryDelete(name: string, options: { force?: boolean }) {
  * Rename a memory entry
  */
 export async function memoryRename(oldName: string, newName: string) {
-  const store = await getMemoryStore()
+  const store = getMemoryStore()
 
   try {
     // Use transaction to atomically check for newName, fetch oldEntry, and perform rename
@@ -192,7 +189,7 @@ export async function memoryRename(oldName: string, newName: string) {
  * Export memory to JSON
  */
 export async function memoryExport(options: { output?: string; type?: string; scope?: 'global' | 'project'; format?: 'json' }) {
-  const store = await getMemoryStore()
+  const store = getMemoryStore()
 
   try {
     const query: MemoryQuery = { scope: options.scope ?? 'auto', type: options.type, sortBy: 'name', sortOrder: 'asc' }
@@ -247,7 +244,7 @@ const importEntrySchema = z.object({
  * Import memory from JSON
  */
 export async function memoryImport(inputFile: string, options: { merge?: boolean; format?: 'json' }) {
-  const store = await getMemoryStore()
+  const store = getMemoryStore()
 
   try {
     const inputPath = resolve(process.cwd(), inputFile)
@@ -310,15 +307,12 @@ export async function memoryImport(inputFile: string, options: { merge?: boolean
  * Show memory statistics
  */
 export async function memoryStatus() {
-  const store = await getMemoryStore()
+  const store = getMemoryStore()
 
   try {
     const stats = await store.getStats()
 
-    const globalConfigPath = getGlobalConfigPath()
-    const config = (await loadConfigAtPath(globalConfigPath)) as Config | null
-    const memoryConfig = config?.memory || { path: '~/.config/polkacodes/memory/memory.sqlite' }
-    const dbPath = resolveHomePath(memoryConfig.path || '~/.config/polkacodes/memory/memory.sqlite')
+    const dbPath = resolveHomePath(store.configuredPath)
 
     console.log('\nMemory Store Status:')
     console.log('─'.repeat(80))

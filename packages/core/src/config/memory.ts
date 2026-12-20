@@ -19,11 +19,7 @@ export type MemoryConfig = z.infer<typeof memoryConfigSchema> & MemoryStoreConfi
 /**
  * Default memory configuration
  */
-export const DEFAULT_MEMORY_CONFIG: MemoryConfig = {
-  enabled: true,
-  type: 'sqlite',
-  path: '~/.config/polkacodes/memory/memory.sqlite',
-}
+export const DEFAULT_MEMORY_CONFIG: MemoryConfig = memoryConfigSchema.unwrap().parse({})
 
 /**
  * Resolve home directory in path
