@@ -61,13 +61,13 @@ export async function invokeWorkflow<TTools extends ToolRegistry = CliToolRegist
         const { codeWorkflow } = await import('../workflows/code.workflow')
         const result = await codeWorkflow(workflowInput as CodeWorkflowInput & BaseWorkflowInput, cliContext)
         if (!result.success) return { success: false, error: new Error(result.reason || 'Code workflow failed') }
-        return { success: true, data: result, output: result.summaries.join('\n') }
+        return { success: true, output: result.summaries.join('\n') || JSON.stringify(result, null, 2) }
       }
       case 'fix': {
         const { fixWorkflow } = await import('../workflows/fix.workflow')
         const result = await fixWorkflow(workflowInput as FixWorkflowInput & BaseWorkflowInput, cliContext)
         if (!result.success) return { success: false, error: new Error(result.reason || 'Fix workflow failed') }
-        return { success: true, data: result, output: result.summaries.join('\n') || 'Fix applied' }
+        return { success: true, output: result.summaries.join('\n') || 'Fix applied' }
       }
       case 'plan': {
         const { planWorkflow } = await import('../workflows/plan.workflow')
@@ -75,18 +75,18 @@ export async function invokeWorkflow<TTools extends ToolRegistry = CliToolRegist
         if (result.reason || !result.plan.trim()) {
           return { success: false, error: new Error(result.reason || 'The planner returned no plan') }
         }
-        return { success: true, data: result, output: result.plan }
+        return { success: true, output: result.plan }
       }
       case 'review': {
         const { reviewWorkflow } = await import('../workflows/review.workflow')
         const result = await reviewWorkflow(workflowInput as ReviewWorkflowInput & BaseWorkflowInput, cliContext)
-        return { success: true, data: result, output: result.overview || 'Review complete' }
+        return { success: true, output: result.overview || 'Review complete' }
       }
       case 'commit': {
         const { commitWorkflow } = await import('../workflows/commit.workflow')
         const result = await commitWorkflow(workflowInput as CommitWorkflowInput & BaseWorkflowInput, cliContext)
-        if (typeof result === 'string') return { success: true, data: result, output: `Committed: ${result}` }
-        return { success: true, data: null, output: 'Commit workflow completed' }
+        if (typeof result === 'string') return { success: true, output: `Committed: ${result}` }
+        return { success: true, output: 'Commit workflow completed' }
       }
     }
   } catch (error) {

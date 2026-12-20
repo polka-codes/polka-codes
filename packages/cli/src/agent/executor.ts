@@ -31,7 +31,7 @@ export class TaskExecutor<TTools extends ToolRegistry = CliToolRegistry> {
 
     try {
       const result = await this.#executeTask(task, timeoutMs)
-      logger.info(`[Executor] Task ${task.id} completed`)
+      if (result.success) logger.info(`[Executor] Task ${task.id} completed`)
       return result
     } catch (error) {
       const failure = error instanceof Error ? error : new Error(String(error))

@@ -97,11 +97,6 @@ export type WorkflowInput = Record<string, unknown> & {
 }
 
 /**
- * Workflow result data - flexible type to accommodate different workflow outputs
- */
-export type WorkflowResultData = unknown
-
-/**
  * Priority calculation result
  */
 export interface PriorityResult {
@@ -339,28 +334,7 @@ export interface Task {
 /**
  * Workflow execution result
  */
-export interface WorkflowExecutionResult {
-  /** Success flag */
-  success: boolean
-
-  /** Result data */
-  data?: WorkflowResultData
-
-  /** Output generated */
-  output?: string
-
-  /** Files modified */
-  filesModified?: string[]
-
-  /** Tests run */
-  testsRun?: number
-
-  /** Tests passed */
-  testsPassed?: number
-
-  /** Error (if failed) */
-  error?: Error
-}
+export type WorkflowExecutionResult = { success: true; output: string } | { success: false; error: Error }
 
 /**
  * Task error with context

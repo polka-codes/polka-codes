@@ -379,55 +379,25 @@ export class AutonomousAgent {
       const result = await this.#taskExecutor.execute(task)
       const actualTime = (Date.now() - taskStartTime) / 60000 // Convert to minutes
 
-      if (result.success) {
-        this.#logger.info(`[Run] ✅ Task completed`)
+      if (!result.success) throw new Error(`Task failed: ${result.error}`, { cause: result.error })
 
-        // Document completed task in working space if configured
-        if (this.#workingSpace) {
-          // Convert result data to readable string (handle objects, strings, primitives)
-          let resultText = result.output
-          if (!resultText) {
-            if (result.data !== null && result.data !== undefined) {
-              if (typeof result.data === 'string') {
-                resultText = result.data
-              } else if (typeof result.data === 'object') {
-                resultText = JSON.stringify(result.data, null, 2)
-              } else {
-                resultText = String(result.data)
-              }
-            } else {
-              resultText = 'Task completed successfully'
-            }
-          }
-          await this.#workingSpace.documentCompletedTask(task, resultText)
-        }
+      this.#logger.info('[Run] ✅ Task completed')
+      await this.#workingSpace?.documentCompletedTask(task, result.output)
+      await this.#stateManager.setTaskStatus(task.id, 'completed')
 
-        // Move task from queue to completed
-        await this.#stateManager.setTaskStatus(task.id, 'completed')
-
-        // Add to history
-        await this.#stateManager
-          .appendHistory({
-            taskId: task.id,
-            taskType: task.type,
-            success: true,
-            duration: Date.now() - taskStartTime,
-            estimatedTime: task.estimatedTime,
-            actualTime,
-            timestamp: Date.now(),
-          })
-          .catch((error) => this.#logger.warn('Task completed, but its history record could not be saved.', error))
-
-        return true
-      } else {
-        const errorMsg = result.error || 'Unknown error'
-        this.#logger.error('[Run]', new Error(`Task failed: ${errorMsg}`))
-
-        // Move task from queue to failed
-        await this.#stateManager.setTaskStatus(task.id, 'failed')
-
-        return false
-      }
+      const timestamp = Date.now()
+      await this.#stateManager
+        .appendHistory({
+          taskId: task.id,
+          taskType: task.type,
+          success: true,
+          duration: timestamp - taskStartTime,
+          estimatedTime: task.estimatedTime,
+          actualTime,
+          timestamp,
+        })
+        .catch((error) => this.#logger.warn('Task completed, but its history record could not be saved.', error))
+      return true
     } catch (error) {
       this.#logger.error('[Run]', error)
 

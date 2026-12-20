@@ -143,7 +143,7 @@ test('parent cancellation settles a pending workflow and prevents later provider
     const result = executor.execute(task())
     await started
     parent.abort(new Error('Session stopped'))
-    expect((await promptly(result)).error?.message).toBe('Session stopped')
+    expect(await promptly(result)).toMatchObject({ success: false, error: { message: 'Session stopped' } })
     expect(executor.getRunningCount()).toBe(0)
     expect(calls[0].signal?.aborted).toBe(true)
     release()
@@ -156,8 +156,7 @@ test('an already-cancelled parent cannot start a workflow', async () => {
   await withExecutor(async ({ executor, context, calls }) => {
     context.signal = AbortSignal.abort(new Error('Session stopped'))
     const result = await promptly(executor.execute(task()))
-    expect(result.success).toBe(false)
-    expect(result.error?.message).toBe('Session stopped')
+    expect(result).toMatchObject({ success: false, error: { message: 'Session stopped' } })
     expect(executor.getRunningCount()).toBe(0)
     expect(calls).toHaveLength(0)
   })
@@ -166,8 +165,7 @@ test('an already-cancelled parent cannot start a workflow', async () => {
 test('task timeout cancels a real workflow and blocks later provider calls', async () => {
   await withExecutor(async ({ executor, calls, release }) => {
     const result = await executor.execute(task(), 10)
-    expect(result.success).toBe(false)
-    expect(result.error?.message).toContain('timed out')
+    expect(result).toMatchObject({ success: false, error: { message: expect.stringContaining('timed out') } })
     expect(calls[0].signal?.aborted).toBe(true)
     release()
     await Bun.sleep(10)
@@ -177,8 +175,8 @@ test('task timeout cancels a real workflow and blocks later provider calls', asy
 
 test('successful executions have independent step caches and clear timeout timers', async () => {
   await withExecutor(async ({ executor, context, calls }) => {
-    expect((await executor.execute(task('one'), 1000)).output).toContain('Review 1')
-    expect((await executor.execute(task('two'), 1000)).output).toContain('Review 2')
+    expect(await executor.execute(task('one'), 1000)).toMatchObject({ success: true, output: expect.stringContaining('Review 1') })
+    expect(await executor.execute(task('two'), 1000)).toMatchObject({ success: true, output: expect.stringContaining('Review 2') })
     expect(executor.getRunningCount()).toBe(0)
     await Bun.sleep(1010)
     expect(calls.every((call) => call.signal?.aborted === false)).toBe(true)
@@ -193,9 +191,10 @@ test('a thrown workflow error retains its workflow name and original error', asy
       throw cause
     }
 
-    const { error } = await executor.execute(task())
-    expect(error).toBeInstanceOf(WorkflowInvocationError)
-    expect(error).toMatchObject({ message: 'Workflow review failed: Git failed to start', cause })
+    const result = await executor.execute(task())
+    if (result.success) throw new Error('Expected workflow failure')
+    expect(result.error).toBeInstanceOf(WorkflowInvocationError)
+    expect(result.error).toMatchObject({ message: 'Workflow review failed: Git failed to start', cause })
   }, false)
 })
 
@@ -207,8 +206,10 @@ for (const response of [{ reason: 'Requirements are missing' }, { plan: '   ' }]
         responseMessages: [{ role: 'assistant', content: JSON.stringify(response) }],
       })
       const result = await executor.execute({ ...task(), workflow: 'plan', workflowInput: { task: 'Analyze login', stateless: true } })
-      expect(result.success).toBe(false)
-      expect(result.error?.message).toBe('reason' in response ? response.reason : 'The planner returned no plan')
+      expect(result).toMatchObject({
+        success: false,
+        error: { message: 'reason' in response ? response.reason : 'The planner returned no plan' },
+      })
     }, false)
   })
 }
@@ -221,8 +222,6 @@ test('a successful planning task does not report files read for context as modif
     })
     context.tools.readFile = async () => 'export function login() {}'
     const result = await executor.execute({ ...task(), workflow: 'plan', workflowInput: { task: 'Analyze login', stateless: true } })
-    expect(result.success).toBe(true)
-    expect(result.output).toBe('Implement session validation')
-    expect(result.filesModified).toBeUndefined()
+    expect(result).toEqual({ success: true, output: 'Implement session validation' })
   }, false)
 })
