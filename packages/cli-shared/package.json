@@ -26,11 +26,11 @@
     "build:copy-wasm": "mkdir -p dist && cp node_modules/sql.js/dist/sql-wasm.wasm dist/"
   },
   "dependencies": {
-    "@ai-sdk/google-vertex": "^5.0.137",
-    "@ai-sdk/provider": "^4.0.39",
+    "@ai-sdk/google-vertex": "^5.0.169",
+    "@ai-sdk/provider": "^4.0.43",
     "@inquirer/prompts": "^8.8.0",
     "@polka-codes/core": "^0.13.10",
-    "ai": "^7.0.169",
+    "ai": "^7.1.15",
     "chalk": "^6.0.1",
     "ignore": "^7.0.14",
     "lodash-es": "^4.18.1",
