@@ -4,8 +4,8 @@ import { z } from 'zod'
 import { createWorkflowProgressEmitter } from '../workflow-events'
 import type { CliToolRegistry } from '../workflow-tools'
 import { codingTools, getAdditionalTools } from './agent-tools'
-import { getFixSystemPrompt, getFixUserPrompt, getProjectInstructions } from './prompts'
-import { type BaseWorkflowInput, getProjectContext } from './workflow.utils'
+import { getFixSystemPrompt, getFixUserPrompt } from './prompts'
+import { type BaseWorkflowInput, buildProjectPrompt } from './workflow.utils'
 
 const FIX_OUTPUT_EXCERPT_MAX_LENGTH = 4000
 
@@ -125,24 +125,16 @@ export const fixWorkflow: WorkflowFn<
     logger.info(`Command failed with exit code ${exitCode}. Asking agent to fix it...`)
 
     const result = await step(`fix-${i}`, async () => {
-      const userContent = [
+      const { text, projectInstructions } = await buildProjectPrompt(
+        'fix',
         getFixUserPrompt(command, exitCode, stdout, stderr, task, prompt),
-        stateless ? '' : await getProjectContext(input.config, 'fix', context.cwd),
-        stateless ? '' : await tools.getMemoryContext(),
-      ]
-        .filter(Boolean)
-        .join('\n\n')
-      const projectInstructions = stateless ? '' : getProjectInstructions(input.config?.loadRules)
-
-      return await agentWorkflow(
+        input,
+        context,
+      )
+      return agentWorkflow(
         {
           systemPrompt: getFixSystemPrompt(projectInstructions),
-          userMessage: [
-            {
-              role: 'user',
-              content: userContent,
-            },
-          ],
+          userMessage: [{ role: 'user', content: text }],
           tools: [...codingTools, ...getAdditionalTools(additionalTools)],
           ...buildStructuredOutput(FixIterationSummarySchema),
         },

@@ -4,13 +4,13 @@ import { execSync } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { type GitStatusEntry, type LoadedConfig, parseGitPorcelain, resolveRules } from '@polka-codes/cli-shared'
-import type { FullToolInfo, Logger } from '@polka-codes/core'
+import type { BaseWorkflowContext, FullToolInfo, Logger } from '@polka-codes/core'
 import { z } from 'zod'
 import { ApiProviderConfig } from '../ApiProviderConfig'
 import { MissingDependencyError } from '../errors'
 import type { WorkflowProgressCallback } from '../workflow-events'
 import type { CliToolRegistry } from '../workflow-tools'
-import { formatPromptSection, getRuleFiles } from './prompts/shared'
+import { formatPromptSection, getProjectInstructions, getRuleFiles } from './prompts/shared'
 
 export type BaseWorkflowInput = {
   interactive: boolean
@@ -257,4 +257,20 @@ export async function getProjectContext(config: LoadedConfig | undefined, comman
   }
 
   return contextParts.join('\n\n')
+}
+
+export async function buildProjectPrompt(
+  command: 'plan' | 'code' | 'fix',
+  prompt: string,
+  { config, stateless }: { config?: LoadedConfig; stateless?: boolean },
+  { cwd, tools }: BaseWorkflowContext<CliToolRegistry>,
+) {
+  if (stateless) return { text: prompt, projectInstructions: '' }
+
+  const project = await getProjectContext(config, command, cwd)
+  const memory = await tools.getMemoryContext()
+  return {
+    text: [prompt, project, memory].filter(Boolean).join('\n\n'),
+    projectInstructions: getProjectInstructions(config?.loadRules),
+  }
 }

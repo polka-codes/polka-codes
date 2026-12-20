@@ -485,6 +485,7 @@ test('retains the original planning context and only one output contract when a 
   expect(await planWorkflow(input, cachedContext)).toEqual(result)
   expect(tools.generateText).toHaveBeenCalledTimes(2)
   expect(tools.input).toHaveBeenCalledTimes(2)
+  expect(tools.getMemoryContext).toHaveBeenCalledTimes(1)
   expect(tools.updateMemory).toHaveBeenCalledTimes(1)
 })
 

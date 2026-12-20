@@ -17,8 +17,8 @@ import { UserCancelledError } from '../errors'
 import { createUserMessageWithFiles, type JsonFilePart, type JsonImagePart } from '../file-attachments'
 import type { CliToolRegistry } from '../workflow-tools'
 import { getAdditionalTools } from './agent-tools'
-import { getPlannerSystemPrompt, getPlanPrompt, getProjectInstructions, NoninteractivePlanSchema, PlanSchema } from './prompts'
-import { type BaseWorkflowInput, getProjectContext } from './workflow.utils'
+import { getPlannerSystemPrompt, getPlanPrompt, NoninteractivePlanSchema, PlanSchema } from './prompts'
+import { type BaseWorkflowInput, buildProjectPrompt } from './workflow.utils'
 
 type CreatePlanInput = BaseWorkflowInput & {
   task: string
@@ -33,31 +33,20 @@ async function createPlan(input: CreatePlanInput, context: BaseWorkflowContext<C
   const { tools, step } = context
   const { task, files, plan: inputPlan, userFeedback, interactive, messages, additionalTools, stateless = false } = input
 
-  const outputSchema = interactive ? PlanSchema : NoninteractivePlanSchema
-
   const result = await step('plan', async () => {
-    const userMessage = messages
-      ? ({ role: 'user', content: userFeedback ?? task } as const)
-      : createUserMessageWithFiles(
-          [
-            getPlanPrompt(task, inputPlan),
-            stateless ? '' : await getProjectContext(input.config, 'plan', context.cwd),
-            stateless ? '' : await tools.getMemoryContext(),
-          ]
-            .filter(Boolean)
-            .join('\n\n'),
-          files,
-        )
-    const promptSource = messages
-      ? { messages }
-      : { systemPrompt: getPlannerSystemPrompt(stateless ? '' : getProjectInstructions(input.config?.loadRules), interactive) }
-
-    return await agentWorkflow(
+    const options = {
+      tools: [readFile, listFiles, searchFiles, readBinaryFile, fetchUrl, ...getAdditionalTools(additionalTools)],
+      ...buildStructuredOutput(interactive ? PlanSchema : NoninteractivePlanSchema),
+    }
+    if (messages) {
+      return agentWorkflow({ ...options, messages, userMessage: [{ role: 'user', content: userFeedback ?? task }] }, context)
+    }
+    const { text, projectInstructions } = await buildProjectPrompt('plan', getPlanPrompt(task, inputPlan), input, context)
+    return agentWorkflow(
       {
-        ...promptSource,
-        userMessage: [userMessage],
-        tools: [readFile, listFiles, searchFiles, readBinaryFile, fetchUrl, ...getAdditionalTools(additionalTools)],
-        ...buildStructuredOutput(outputSchema),
+        ...options,
+        systemPrompt: getPlannerSystemPrompt(projectInstructions, interactive),
+        userMessage: [createUserMessageWithFiles(text, files)],
       },
       context,
     )
