@@ -4,7 +4,7 @@
 [![npm version](https://img.shields.io/npm/v/@polka-codes/cli.svg)](https://www.npmjs.com/package/@polka-codes/cli)
 [![npm downloads](https://img.shields.io/npm/dm/@polka-codes/cli.svg)](https://www.npmjs.com/package/@polka-codes/cli)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL%203.0-blue.svg)](LICENSE)
-[![Bun Version](https://img.shields.io/badge/Bun-v1.0.0+-brightgreen)](https://bun.sh)
+[![Bun Version](https://img.shields.io/badge/Bun-v1.5.0+-brightgreen)](https://bun.sh)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.0+-blue)](https://www.typescriptlang.org)
 
 > **Note**
@@ -34,6 +34,8 @@ Polka Codes is a powerful TypeScript-based AI coding assistant framework that he
 ## Quick Start
 
 ### Installation
+
+The published CLI runs on Node.js 24.15 or later in the 24.x line, or Node.js 26 and later.
 
 ```bash
 # Install globally using npm
@@ -335,7 +337,8 @@ Signal-terminated commands fail. The runner exits nonzero after a failed command
 
 ### Prerequisites
 
-- [Bun](https://bun.sh/) (v1.0.0 or higher)
+- [Bun](https://bun.sh/) 1.5.0 or later for development, testing, and builds
+- [Node.js](https://nodejs.org/) 24.15+ on the 24.x line or 26+ for the packaged CLI
 - [ripgrep](https://github.com/BurntSushi/ripgrep#installation) (required for the file search tool)
 
 ### Development Setup

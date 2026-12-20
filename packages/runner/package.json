@@ -9,6 +9,9 @@
     "directory": "packages/runner"
   },
   "type": "module",
+  "engines": {
+    "node": "^24.15.0 || >=26.0.0"
+  },
   "bin": {
     "polka-runner": "cli.mjs"
   },

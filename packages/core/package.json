@@ -9,6 +9,9 @@
     "directory": "packages/core"
   },
   "type": "module",
+  "engines": {
+    "node": "^24.15.0 || >=26.0.0"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",

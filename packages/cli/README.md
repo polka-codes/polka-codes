@@ -4,7 +4,7 @@
 [![npm downloads](https://img.shields.io/npm/dm/@polka-codes/cli.svg)](https://www.npmjs.com/package/@polka-codes/cli)
 [![License](https://img.shields.io/npm/l/@polka-codes/cli.svg)](https://github.com/polkacodes/polkacodes/blob/main/LICENSE)
 
-[![Bun Version](https://img.shields.io/badge/Bun-v1.0.0+-brightgreen)](https://bun.sh)
+[![Bun Version](https://img.shields.io/badge/Bun-v1.5.0+-brightgreen)](https://bun.sh)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.0+-blue)](https://www.typescriptlang.org)
 
 The Polka Codes CLI provides a powerful command-line interface for interacting with AI-powered coding assistants. It offers features like code generation, implementation planning, bug fixing, and pull request reviews.
@@ -337,7 +337,8 @@ rules: |
 
 ## Requirements
 
-- Bun (v1.0.0+)
+- Node.js 24.15+ on the 24.x line or 26+ for the published CLI
+- Bun 1.5.0+ to build or run from source
 - `git` (for `commit` and `pr` commands)
 - `GitHub CLI (gh)` (for `pr` command)
 

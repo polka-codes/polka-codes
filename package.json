@@ -23,6 +23,10 @@
     ]
   },
   "packageManager": "bun@1.5.0",
+  "engines": {
+    "bun": ">=1.5.0",
+    "node": "^24.15.0 || >=26.0.0"
+  },
   "private": true,
   "scripts": {
     "build": "bun run --filter @polka-codes/core build && bun run --filter @polka-codes/cli-shared build && bun run --filter @polka-codes/github build && bun run --filter @polka-codes/runner build && bun run --filter @polka-codes/cli build",
