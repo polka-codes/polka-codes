@@ -33,11 +33,11 @@ export type DefaultProviderConfig = {
 /**
  * Tool that can be exposed via MCP server
  */
-export interface McpServerTool {
+export interface McpServerTool<Input extends Record<string, unknown> = Record<string, unknown>> {
   name: string
   description: string
-  inputSchema: ZodType
-  handler: (args: Record<string, unknown>, context: McpServerToolContext) => Promise<unknown>
+  inputSchema: ZodType<Input>
+  handler(args: Input, context: McpServerToolContext): Promise<unknown>
 }
 
 /**

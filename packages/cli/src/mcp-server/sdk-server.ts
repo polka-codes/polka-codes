@@ -51,9 +51,9 @@ export function createPolkaCodesMcpServer(
 
   // Register polka-codes tools
   for (const tool of tools) {
-    server.registerTool(tool.name, { description: tool.description, inputSchema: tool.inputSchema }, async (args: unknown) => {
+    server.registerTool(tool.name, { description: tool.description, inputSchema: tool.inputSchema }, async (args) => {
       try {
-        const result = await tool.handler(args as Record<string, unknown>, context)
+        const result = await tool.handler(args, context)
         const text = typeof result === 'string' ? result : (JSON.stringify(result, null, 2) ?? '')
         return { content: [{ type: 'text' as const, text }] }
       } catch (error) {

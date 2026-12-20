@@ -25,30 +25,15 @@ function getMemoryStore(projectPath: string): SQLiteMemoryStore {
   return new SQLiteMemoryStore(memoryConfig, `project:${normalizedPath}`)
 }
 
-/**
- * Schema for provider override options
- * Can be added to any tool input to allow per-call provider/model overrides
- */
-const providerOverrideSchema = z.object({
+// Infer handler arguments from each schema before collecting the tools into one list.
+function defineTool<Input extends Record<string, unknown>>(tool: McpServerTool<Input>): McpServerTool {
+  return tool
+}
+
+const providerOverrideFields = {
   provider: z.string().trim().min(1).optional().describe('AI provider override for this call.'),
   model: z.string().trim().min(1).optional().describe('Model override for this call.'),
   parameters: z.record(z.string(), z.unknown()).optional().describe('Override model parameters for this call'),
-})
-
-/**
- * Extract provider override from tool arguments
- */
-function extractProviderOverride(args: Record<string, unknown>): ModelOverride | undefined {
-  const { provider, model, parameters } = args as {
-    provider?: string
-    model?: string
-    parameters?: Record<string, unknown>
-  }
-
-  if (provider || model || parameters) {
-    return { provider, model, parameters }
-  }
-  return undefined
 }
 
 export function formatPlanResult(result: unknown): string {
@@ -87,10 +72,10 @@ async function runMcpWorkflow<TInput, TOutput>(
   input: TInput,
   commandName: string,
   { logger, defaultProvider, configPaths }: McpServerToolContext,
-  override?: ModelOverride,
+  override: ModelOverride,
 ) {
-  const provider = override?.provider ?? defaultProvider?.provider
-  const useServerDefaults = !override?.provider || override.provider === defaultProvider?.provider
+  const provider = override.provider ?? defaultProvider?.provider
+  const useServerDefaults = provider === defaultProvider?.provider
   const result = await runWorkflow(workflow, input, {
     commandName,
     context: { config: configPaths, yes: true, apiProvider: defaultProvider?.provider, apiKey: defaultProvider?.apiKey },
@@ -98,8 +83,8 @@ async function runMcpWorkflow<TInput, TOutput>(
     interactive: false,
     providerOverride: {
       provider,
-      model: override?.model ?? (useServerDefaults ? defaultProvider?.model : undefined),
-      parameters: override?.parameters ?? (useServerDefaults ? defaultProvider?.parameters : undefined),
+      model: override.model ?? (useServerDefaults ? defaultProvider?.model : undefined),
+      parameters: override.parameters ?? (useServerDefaults ? defaultProvider?.parameters : undefined),
     },
     errorResult: 'structured',
   })
@@ -120,17 +105,6 @@ function formatWorkflowResult(result: unknown): string {
   return JSON.stringify(result, null, 2)
 }
 
-/**
- * Create high-level polka-codes workflow tools for MCP server
- *
- * These tools integrate with the actual polka-codes workflows to enable
- * AI assistants (via MCP) to execute code tasks, reviews, planning, etc.
- *
- * Each tool now supports optional provider/model overrides via:
- * - provider: Override the AI provider
- * - model: Override the model
- * - parameters: Override model parameters
- */
 export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
   /**
    * Escape special regex characters in a pattern for safe regex construction
@@ -152,23 +126,21 @@ export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
   }
 
   return [
-    {
+    defineTool({
       name: 'code',
       description: 'Implement a requested repository change. Use fix to diagnose and repair a failing project check.',
       inputSchema: z.object({
         task: z.string().trim().min(1).describe('Requested change and acceptance criteria.'),
-        ...providerOverrideSchema.shape,
+        ...providerOverrideFields,
       }),
-      handler: async (args: Record<string, unknown>, toolContext: McpServerToolContext) => {
-        const { task } = args as { task: string }
-        const providerOverride = extractProviderOverride(args)
+      handler: async ({ task, ...providerOverride }, toolContext) => {
         logger.info(
-          `MCP: Executing code workflow - task: "${task}"${providerOverride?.provider ? ` with provider: ${providerOverride.provider}` : ''}`,
+          `MCP: Executing code workflow - task: "${task}"${providerOverride.provider ? ` with provider: ${providerOverride.provider}` : ''}`,
         )
         return formatWorkflowResult(await runMcpWorkflow(codeWorkflow, { task }, 'code', toolContext, providerOverride))
       },
-    },
-    {
+    }),
+    defineTool({
       name: 'review',
       description:
         'Review existing changes for actionable defects. Defaults to local changes, then branch changes. A pull request review checks out its branch.',
@@ -178,58 +150,52 @@ export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
           range: z.string().trim().min(1).optional().describe('Git commit or range, such as "origin/main...HEAD". Omit when supplying pr.'),
           files: z.array(z.string().trim().min(1)).min(1).optional().describe('Repository-relative files to review.'),
           context: z.string().trim().min(1).optional().describe('Purpose, constraints, or requested review focus.'),
-          ...providerOverrideSchema.shape,
+          ...providerOverrideFields,
         })
         .refine((input) => input.pr === undefined || input.range === undefined, {
           message: 'Specify either pr or range, not both.',
           path: ['range'],
         }),
-      handler: async (args: Record<string, unknown>, toolContext: McpServerToolContext) => {
-        const { pr, range, files, context } = args as { pr?: number; range?: string; files?: string[]; context?: string }
-        const providerOverride = extractProviderOverride(args)
+      handler: async ({ pr, range, files, context, ...providerOverride }, toolContext) => {
         logger.info(
-          `MCP: Executing review workflow${pr ? ` - PR: ${pr}` : ''}${range ? ` - range: ${range}` : ''}${providerOverride?.provider ? ` with provider: ${providerOverride.provider}` : ''}`,
+          `MCP: Executing review workflow${pr ? ` - PR: ${pr}` : ''}${range ? ` - range: ${range}` : ''}${providerOverride.provider ? ` with provider: ${providerOverride.provider}` : ''}`,
         )
         return formatWorkflowResult(
           await runMcpWorkflow(reviewWorkflow, { pr, range, files, context }, 'review', toolContext, providerOverride),
         )
       },
-    },
-    {
+    }),
+    defineTool({
       name: 'plan',
       description: 'Inspect the repository and produce an implementation-ready plan without modifying files.',
       inputSchema: z.object({
         task: z.string().trim().min(1).describe('Goal, requirements, and constraints to plan.'),
-        ...providerOverrideSchema.shape,
+        ...providerOverrideFields,
       }),
-      handler: async (args: Record<string, unknown>, toolContext: McpServerToolContext) => {
-        const { task } = args as { task: string }
-        const providerOverride = extractProviderOverride(args)
+      handler: async ({ task, ...providerOverride }, toolContext) => {
         logger.info(
-          `MCP: Executing plan workflow - task: "${task}"${providerOverride?.provider ? ` with provider: ${providerOverride.provider}` : ''}`,
+          `MCP: Executing plan workflow - task: "${task}"${providerOverride.provider ? ` with provider: ${providerOverride.provider}` : ''}`,
         )
 
         const result = await runMcpWorkflow(planWorkflow, { task }, 'plan', toolContext, providerOverride)
         return formatPlanResult(result)
       },
-    },
-    {
+    }),
+    defineTool({
       name: 'fix',
       description: 'Run the configured project checks and make targeted fixes when they fail.',
       inputSchema: z.object({
         task: z.string().trim().min(1).describe('Failure, expected behavior, and relevant error details.'),
-        ...providerOverrideSchema.shape,
+        ...providerOverrideFields,
       }),
-      handler: async (args: Record<string, unknown>, toolContext: McpServerToolContext) => {
-        const { task } = args as { task: string }
-        const providerOverride = extractProviderOverride(args)
+      handler: async ({ task, ...providerOverride }, toolContext) => {
         logger.info(
-          `MCP: Executing fix workflow - task: "${task}"${providerOverride?.provider ? ` with provider: ${providerOverride.provider}` : ''}`,
+          `MCP: Executing fix workflow - task: "${task}"${providerOverride.provider ? ` with provider: ${providerOverride.provider}` : ''}`,
         )
         return formatWorkflowResult(await runMcpWorkflow(fixWorkflow, { task }, 'fix', toolContext, providerOverride))
       },
-    },
-    {
+    }),
+    defineTool({
       name: 'commit',
       description: 'Create a Git commit from staged changes, optionally staging all or selected files first.',
       inputSchema: z.object({
@@ -238,13 +204,11 @@ export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
           .union([z.literal('all'), z.array(z.string().trim().min(1)).min(1)])
           .optional()
           .describe('Use "all" to stage all changes, or provide repository-relative files to stage.'),
-        ...providerOverrideSchema.shape,
+        ...providerOverrideFields,
       }),
-      handler: async (args: Record<string, unknown>, toolContext: McpServerToolContext) => {
-        const { message, stageFiles } = args as { message?: string; stageFiles?: 'all' | string[] }
-        const providerOverride = extractProviderOverride(args)
+      handler: async ({ message, stageFiles, ...providerOverride }, toolContext) => {
         logger.info(
-          `MCP: Executing commit workflow${message ? ` - message: "${message}"` : ''}${stageFiles ? ` - stageFiles: "${JSON.stringify(stageFiles)}"` : ''}${providerOverride?.provider ? ` with provider: ${providerOverride.provider}` : ''}`,
+          `MCP: Executing commit workflow${message ? ` - message: "${message}"` : ''}${stageFiles ? ` - stageFiles: "${JSON.stringify(stageFiles)}"` : ''}${providerOverride.provider ? ` with provider: ${providerOverride.provider}` : ''}`,
         )
         const commitMessage = await runMcpWorkflow(
           commitWorkflow,
@@ -255,16 +219,15 @@ export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
         )
         return commitMessage ?? 'No commit created.'
       },
-    },
-    {
+    }),
+    defineTool({
       name: 'memory_read',
       description: 'Read one project-scoped memory topic.',
       inputSchema: z.object({
         project: z.string().trim().min(1).describe('Absolute project directory path.'),
         topic: z.string().trim().min(1).default(':default:').describe('Exact memory topic name.'),
       }),
-      handler: async (args: Record<string, unknown>, toolContext: McpServerToolContext) => {
-        const { project, topic = ':default:' } = args as { project: string; topic?: string }
+      handler: async ({ project, topic }, toolContext) => {
         toolContext.logger.info(`MCP: Reading from memory topic "${topic}" for project "${project}"`)
 
         const memoryStore = getMemoryStore(project)
@@ -279,8 +242,8 @@ export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
           await memoryStore.close()
         }
       },
-    },
-    {
+    }),
+    defineTool({
       name: 'memory_update',
       description: 'Append, replace, or remove project-scoped memory. Single-topic removal supports * and ? wildcard patterns.',
       inputSchema: z
@@ -323,20 +286,7 @@ export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
             }
           }
         }),
-      handler: async (args: Record<string, unknown>, toolContext: McpServerToolContext) => {
-        const {
-          project,
-          operation,
-          topic: singleTopic,
-          topics,
-          content: contentInput,
-        } = args as {
-          project: string
-          operation: 'append' | 'replace' | 'remove'
-          topic?: string
-          topics?: string[]
-          content?: string | string[]
-        }
+      handler: async ({ project, operation, topic: singleTopic, topics, content: contentInput }, toolContext) => {
         toolContext.logger.info(
           `MCP: Memory operation "${operation}" on ${topics ? `${topics.length} topics` : `topic "${singleTopic}"`} for project "${project}"`,
         )
@@ -392,16 +342,15 @@ export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
           await memoryStore.close()
         }
       },
-    },
-    {
+    }),
+    defineTool({
       name: 'memory_list',
       description: 'List project-scoped memory topics, optionally filtered by a wildcard pattern.',
       inputSchema: z.object({
         project: z.string().trim().min(1).describe('Absolute project directory path.'),
         pattern: z.string().trim().min(1).optional().describe('Wildcard topic pattern, such as ":plan:*".'),
       }),
-      handler: async (args: Record<string, unknown>, toolContext: McpServerToolContext) => {
-        const { project, pattern } = args as { project: string; pattern?: string }
+      handler: async ({ project, pattern }, toolContext) => {
         toolContext.logger.info(`MCP: Listing memory topics for project "${project}"${pattern ? ` with pattern "${pattern}"` : ''}`)
 
         const memoryStore = getMemoryStore(project)
@@ -428,8 +377,8 @@ export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
           await memoryStore.close()
         }
       },
-    },
-    {
+    }),
+    defineTool({
       name: 'memory_query',
       description: 'Select or count project-scoped memory entries using content or metadata filters.',
       inputSchema: z.object({
@@ -441,30 +390,12 @@ export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
         tags: z.string().trim().min(1).optional().describe('Tag filter.'),
         operation: z.enum(['select', 'count']).default('select').describe('Return matching entries or only their count.'),
       }),
-      handler: async (args: Record<string, unknown>, toolContext: McpServerToolContext) => {
-        const {
-          project,
-          search,
-          type,
-          status,
-          priority,
-          tags,
-          operation = 'select',
-        } = args as {
-          project: string
-          search?: string
-          type?: string
-          status?: string
-          priority?: string
-          tags?: string
-          operation?: 'select' | 'count'
-        }
+      handler: async ({ project, operation, ...query }, toolContext) => {
         toolContext.logger.info(`MCP: Querying memory for project "${project}" - operation: "${operation}"`)
 
         const memoryStore = getMemoryStore(project)
 
         try {
-          const query = { search, type, status, priority, tags }
           if (operation === 'count') {
             const count = await memoryStore.countMemory(query)
             return `Found ${count} matching entries`
@@ -492,6 +423,6 @@ export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
           await memoryStore.close()
         }
       },
-    },
+    }),
   ]
 }
