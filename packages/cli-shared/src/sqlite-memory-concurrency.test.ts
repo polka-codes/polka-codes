@@ -44,6 +44,21 @@ test.each([undefined, false, true])('close(%s) preserves interleaved updates and
   })
 })
 
+test('closing during the first read lets it finish without retaining its snapshot', async () => {
+  await withDatabase(async (open) => {
+    const writer = open()
+    await writer.updateMemory('replace', 'topic', 'before')
+
+    const reader = open()
+    const first = reader.readMemory('topic')
+    await reader.close()
+    expect(await first).toBe('before')
+
+    await writer.updateMemory('replace', 'topic', 'after')
+    expect(await reader.readMemory('topic')).toBe('after')
+  })
+})
+
 test('separate processes serialize nested transactions against the persisted database', async () => {
   await withDatabase(async (open, path) => {
     await open().updateMemory('replace', 'shared', 'seed')

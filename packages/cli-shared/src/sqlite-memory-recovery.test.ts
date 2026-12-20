@@ -34,6 +34,21 @@ test('lock contention preserves committed database bytes and does not trigger re
   })
 })
 
+test('a failed atomic save discards the committed snapshot and releases the writer lock', async () => {
+  await withDatabase(async (path, store) => {
+    const before = await readFile(path)
+    await mkdir(`${path}.tmp`)
+    await expect(store.updateMemory('replace', 'kept', 'unsaved')).rejects.toThrow('.tmp')
+    expect(await readFile(path)).toEqual(before)
+    expect(await store.readMemory('kept')).toBe('original')
+
+    await rm(`${path}.tmp`, { recursive: true })
+    await store.updateMemory('replace', 'kept', 'saved')
+    await store.close()
+    expect(await store.readMemory('kept')).toBe('saved')
+  })
+})
+
 test('read permission errors retain their cause and leave valid data in place', async () => {
   await withDatabase(async (path, store) => {
     const before = await readFile(path)

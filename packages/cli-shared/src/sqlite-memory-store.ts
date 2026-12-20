@@ -62,9 +62,6 @@ class ReentrantMutex {
 // Re-export types from core for convenience
 export type { MemoryEntry, MemoryOperation, MemoryQuery, QueryOptions }
 
-let SqlJs: SqlJsStatic | null = null
-let SqlJsInitPromise: Promise<SqlJsStatic> | null = null
-
 // Check for a WASM file beside the CommonJS entrypoint before using the module
 // directory. Bun replaces import.meta.url with a source URL in CommonJS bundles.
 const moduleWasmPath = resolve(dirname(fileURLToPath(import.meta.url)), 'sql-wasm.wasm')
@@ -73,32 +70,12 @@ const mainModuleWasmPath = mainModulePath ? resolve(dirname(mainModulePath), 'sq
 const bundledWasmPath = mainModuleWasmPath && existsSync(mainModuleWasmPath) ? mainModuleWasmPath : moduleWasmPath
 const hasBundledWasm = existsSync(bundledWasmPath)
 
-/**
- * Initialize sql.js WASM module (singleton)
- *
- * The WASM file location is resolved using sql.js's built-in Node.js resolution.
- * When bundled with this package, we use our bundled copy; otherwise we let sql.js
- * find its own WASM file in node_modules.
- */
 async function getSqlJs(): Promise<SqlJsStatic> {
-  if (SqlJs) {
-    return SqlJs
-  }
-  if (SqlJsInitPromise) {
-    return SqlJsInitPromise
-  }
-
   try {
-    SqlJsInitPromise = initSqlJs({
-      locateFile: (filename: string, prefix: string) => {
-        if (hasBundledWasm) {
-          return bundledWasmPath
-        }
-        return prefix + filename
-      },
+    // sql.js shares its initialization promise across calls.
+    return await initSqlJs({
+      locateFile: (filename: string, prefix: string) => (hasBundledWasm ? bundledWasmPath : prefix + filename),
     })
-    SqlJs = await SqlJsInitPromise
-    return SqlJs
   } catch (error) {
     throw new Error(
       `Failed to initialize sql.js: ${error instanceof Error ? error.message : String(error)}\n\n` +
@@ -110,20 +87,10 @@ async function getSqlJs(): Promise<SqlJsStatic> {
   }
 }
 
-/**
- * SQLite Memory Store Implementation
- *
- * This is a concrete implementation of IMemoryStore using SQLite as the backend.
- * It can be used in CLI environments where local file-based storage is appropriate.
- *
- * Uses sql.js (WebAssembly port of SQLite) for consistent behavior across all runtimes.
- */
-// AsyncLocalStorage for tracking transaction owner across reentrant calls
 const transactionOwnerStorage = new AsyncLocalStorage<symbol>()
 
 export class SQLiteMemoryStore implements IMemoryStore {
-  private db: Database | null = null
-  private dbPromise: Promise<Database> | null = null
+  #snapshot?: Promise<Database>
   readonly configuredPath: string
   private currentScope: string
   private inTransaction = false // Track if we're in a transaction
@@ -164,115 +131,86 @@ export class SQLiteMemoryStore implements IMemoryStore {
     this.currentScope = scope
   }
 
-  /**
-   * Initialize database connection and schema
-   */
-  private async initializeDatabase(recoverCorruption = false): Promise<Database> {
-    // Use promise singleton pattern to prevent race conditions
-    if (this.dbPromise) {
-      return this.dbPromise
+  #getDatabase(recoverCorruption = false): Promise<Database> {
+    if (!this.#snapshot) {
+      const snapshot = this.#loadDatabase(recoverCorruption).catch((error) => {
+        if (this.#snapshot === snapshot) this.#snapshot = undefined
+        throw error
+      })
+      this.#snapshot = snapshot
+    }
+    return this.#snapshot
+  }
+
+  async #loadDatabase(recoverCorruption: boolean): Promise<Database> {
+    const dbPath = this.#resolvePath()
+    const SqlJs = await getSqlJs()
+    let dbData: Uint8Array | undefined
+    try {
+      dbData = await readFile(dbPath)
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error
     }
 
-    this.dbPromise = (async () => {
-      if (this.db) {
-        return this.db
+    const openDatabase = (data?: Uint8Array): Database => {
+      if (data && (data.length < 16 || new TextDecoder().decode(data.subarray(0, 16)) !== 'SQLite format 3\0')) {
+        throw new Error('Invalid SQLite database header')
       }
-
-      const dbPath = this.#resolvePath()
-
-      const SqlJs = await getSqlJs()
-      let dbData: Uint8Array | undefined
+      const db = new SqlJs.Database(data)
       try {
-        dbData = await readFile(dbPath)
+        this.#configurePragmas(db)
+        this.#checkIntegrity(db)
+        this.#initializeSchema(db)
+        return db
       } catch (error) {
-        if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error
+        db.close()
+        throw error
       }
-
-      const openDatabase = (data?: Uint8Array): Database => {
-        if (data && (data.length < 16 || new TextDecoder().decode(data.subarray(0, 16)) !== 'SQLite format 3\0')) {
-          throw new Error('Invalid SQLite database header')
-        }
-        const db = new SqlJs.Database(data)
-        try {
-          this.configurePragmas(db)
-          this.checkIntegrity(db)
-          this.initializeSchema(db)
-          return db
-        } catch (error) {
-          db.close()
-          throw error
-        }
-      }
-
-      try {
-        this.db = openDatabase(dbData)
-      } catch (error) {
-        const corruption =
-          error instanceof Error &&
-          [
-            'Invalid SQLite database header',
-            'file is not a database',
-            'database disk image is malformed',
-            'Database integrity check failed',
-          ].includes(error.message)
-        if (!recoverCorruption || !dbData || !corruption) throw error
-        // Only the outer write transaction requests recovery; it owns the file lock.
-        const backupPath = `${dbPath}.corrupted.${randomUUID()}`
-        await rename(dbPath, backupPath)
-        console.warn(`[SQLiteMemoryStore] Backed up corrupted database to: ${backupPath}`)
-        this.db = openDatabase()
-      }
-      return this.db
-    })()
+    }
 
     try {
-      return await this.dbPromise
+      return openDatabase(dbData)
     } catch (error) {
-      this.dbPromise = null
-      throw error
+      const corruption =
+        error instanceof Error &&
+        [
+          'Invalid SQLite database header',
+          'file is not a database',
+          'database disk image is malformed',
+          'Database integrity check failed',
+        ].includes(error.message)
+      if (!recoverCorruption || !dbData || !corruption) throw error
+      // Only the outer write transaction requests recovery; it owns the file lock.
+      const backupPath = `${dbPath}.corrupted.${randomUUID()}`
+      await rename(dbPath, backupPath)
+      console.warn(`[SQLiteMemoryStore] Backed up corrupted database to: ${backupPath}`)
+      return openDatabase()
     }
   }
 
-  /**
-   * Persist database to disk using atomic write with file locking
-   */
-  private async saveDatabase(): Promise<void> {
-    if (!this.db) {
-      return
-    }
-
+  async #saveDatabase(db: Database): Promise<void> {
     const dbPath = this.#resolvePath()
     const tempPath = `${dbPath}.tmp`
-    const data = this.db.export()
     // The outer transaction holds the file lock until this atomic save completes.
-    await writeFile(tempPath, data, { mode: 0o600 })
+    await writeFile(tempPath, db.export(), { mode: 0o600 })
     await rename(tempPath, dbPath)
   }
 
-  /**
-   * Configure database pragmas
-   */
-  private configurePragmas(db: Database): void {
+  #configurePragmas(db: Database): void {
     db.run('PRAGMA synchronous = NORMAL')
     db.run('PRAGMA busy_timeout = 5000')
     db.run('PRAGMA foreign_keys = ON')
     db.run('PRAGMA temp_store = MEMORY')
   }
 
-  /**
-   * Check database integrity
-   */
-  private checkIntegrity(db: Database): void {
+  #checkIntegrity(db: Database): void {
     const results = db.exec('PRAGMA quick_check')
     if (results[0]?.values.length !== 1 || results[0]?.values[0]?.[0] !== 'ok') {
       throw new Error('Database integrity check failed')
     }
   }
 
-  /**
-   * Initialize database schema
-   */
-  private initializeSchema(db: Database): void {
+  #initializeSchema(db: Database): void {
     // Create memory entries table
     db.run(`
       CREATE TABLE IF NOT EXISTS memory_entries (
@@ -295,16 +233,6 @@ export class SQLiteMemoryStore implements IMemoryStore {
     // Create optimized indexes
     db.run('CREATE INDEX IF NOT EXISTS idx_memory_entries_scope_type ON memory_entries(scope, entry_type)')
     db.run('CREATE INDEX IF NOT EXISTS idx_memory_entries_updated ON memory_entries(updated_at)')
-  }
-
-  /**
-   * Get database instance
-   */
-  private async getDatabase(recoverCorruption = false): Promise<Database> {
-    if (!this.db) {
-      this.db = await this.initializeDatabase(recoverCorruption)
-    }
-    return this.db
   }
 
   /**
@@ -350,7 +278,7 @@ export class SQLiteMemoryStore implements IMemoryStore {
           // Discard cached snapshots only after excluding other writers.
           await this.close()
         }
-        const db = await this.getDatabase(shouldBegin)
+        const db = await this.#getDatabase(shouldBegin)
 
         // Nested transactions share the outer transaction and its file lock.
         try {
@@ -364,7 +292,7 @@ export class SQLiteMemoryStore implements IMemoryStore {
             this.inTransaction = false
             // Save after successful transaction
             try {
-              await this.saveDatabase()
+              await this.#saveDatabase(db)
             } catch (saveError) {
               // If save fails after commit, close the database to prevent state divergence
               // The in-memory db has committed data but disk is stale
@@ -404,7 +332,7 @@ export class SQLiteMemoryStore implements IMemoryStore {
    * The timestamp is updated when memory is modified through updateMemory operations.
    */
   async readMemory(topic: string): Promise<string | undefined> {
-    const db = await this.getDatabase()
+    const db = await this.#getDatabase()
     const scope = this.currentScope
 
     const stmt = db.prepare('SELECT content FROM memory_entries WHERE name = ? AND scope = ?', [topic, scope])
@@ -485,7 +413,7 @@ export class SQLiteMemoryStore implements IMemoryStore {
     metadata?: MemoryOperation['metadata'],
   ): Promise<void> {
     return this.transaction(async () => {
-      const db = await this.getDatabase()
+      const db = await this.#getDatabase()
       this.#applyMemoryUpdate(db, { operation, name: topic, content, metadata })
     })
   }
@@ -497,7 +425,7 @@ export class SQLiteMemoryStore implements IMemoryStore {
     // For delete operations, wrap in transaction to ensure persistence
     if (options.operation === 'delete') {
       return this.transaction(async () => {
-        const db = await this.getDatabase()
+        const db = await this.#getDatabase()
         const { sql, params } = this.buildQuery(query)
         const deleteSql = `DELETE FROM memory_entries WHERE id IN (SELECT id FROM (${sql}))`
         const stmt = db.prepare(deleteSql)
@@ -508,7 +436,7 @@ export class SQLiteMemoryStore implements IMemoryStore {
       })
     }
 
-    const db = await this.getDatabase()
+    const db = await this.#getDatabase()
     const { sql, params } = this.buildQuery(query)
 
     if (options.operation === 'count') {
@@ -676,7 +604,7 @@ export class SQLiteMemoryStore implements IMemoryStore {
    */
   async batchUpdateMemory(operations: MemoryOperation[]): Promise<void> {
     return this.transaction(async () => {
-      const db = await this.getDatabase()
+      const db = await this.#getDatabase()
       for (const op of operations) {
         this.#applyMemoryUpdate(db, op)
       }
@@ -688,16 +616,16 @@ export class SQLiteMemoryStore implements IMemoryStore {
    * @param _skipSave Deprecated; accepted for compatibility and ignored.
    */
   async close(_skipSave?: boolean): Promise<void> {
-    this.db?.close()
-    this.db = null
-    this.dbPromise = null
+    const snapshot = this.#snapshot
+    this.#snapshot = undefined
+    if (snapshot) (await snapshot).close()
   }
 
   /**
    * Get database statistics
    */
   async getStats(): Promise<DatabaseStats> {
-    const db = await this.getDatabase()
+    const db = await this.#getDatabase()
 
     const results = db.exec('SELECT COUNT(*) as count FROM memory_entries')
     const totalEntries = (results[0]?.values[0]?.[0] as number) || 0
