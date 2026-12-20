@@ -214,7 +214,7 @@ export const configSchema = z
     rules: z.array(ruleSchema).optional().or(z.string()).optional(),
     excludeFiles: z.array(z.string()).optional(),
     agent: agentSchema,
-    memory: memoryConfigSchema,
+    memory: memoryConfigSchema.optional(),
     loadRules: z.record(z.string(), z.boolean()).optional(),
   })
   .strict()

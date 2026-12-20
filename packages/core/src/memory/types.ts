@@ -44,16 +44,9 @@ export type MemoryOperation = {
   operation: 'append' | 'replace' | 'remove'
   name: string
   content?: string
-  metadata?: {
-    entry_type?: string
-    status?: string
-    priority?: string
-    tags?: string
-    metadata?: string
-    created_at?: number
-    updated_at?: number
-    last_accessed?: number
-  }
+  metadata?: Partial<
+    Pick<MemoryEntry, 'entry_type' | 'status' | 'priority' | 'tags' | 'metadata' | 'created_at' | 'updated_at' | 'last_accessed'>
+  >
 }
 
 /**
@@ -119,14 +112,4 @@ export interface IMemoryStore {
    * Close the memory store and release resources
    */
   close(): Promise<void>
-}
-
-/**
- * Memory Store Configuration
- */
-export type MemoryStoreConfig = {
-  enabled: boolean
-  type: 'sqlite' | 'memory' | string // Allow extensibility for other types
-  path?: string
-  [key: string]: any // Allow additional config for specific implementations
 }

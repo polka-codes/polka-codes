@@ -22,7 +22,7 @@ async function withDatabase(run: (open: () => SQLiteMemoryStore, path: string) =
   }
 }
 
-test.each([undefined, false, true])('close(%s) preserves interleaved updates and deletions', async (skipSave) => {
+test('closing stale readers preserves interleaved updates and deletions', async () => {
   await withDatabase(async (open) => {
     const a = open()
     await a.updateMemory('replace', 'a', 'first')
@@ -34,7 +34,7 @@ test.each([undefined, false, true])('close(%s) preserves interleaved updates and
     await b.updateMemory('remove', 'a', undefined)
     await a.updateMemory('replace', 'c', 'third')
     await Promise.all([a.updateMemory('append', 'b', 'A'), b.updateMemory('append', 'b', 'B')])
-    await reader.close(skipSave)
+    await reader.close()
     await a.close()
     await b.close()
     const persisted = open()

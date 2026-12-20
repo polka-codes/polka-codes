@@ -1,5 +1,4 @@
 import { z } from 'zod'
-import type { MemoryStoreConfig } from '../memory/index.js'
 
 /**
  * Memory configuration schema
@@ -7,19 +6,14 @@ import type { MemoryStoreConfig } from '../memory/index.js'
  */
 export const memoryConfigSchema = z
   .object({
-    enabled: z.boolean().optional().default(true),
-    type: z.enum(['sqlite', 'memory']).optional().default('sqlite'),
-    path: z.string().optional().default('~/.config/polkacodes/memory/memory.sqlite'),
+    enabled: z.boolean().default(true),
+    type: z.enum(['sqlite', 'memory']).default('sqlite'),
+    path: z.string().default('~/.config/polkacodes/memory/memory.sqlite'),
   })
   .strict()
-  .optional()
 
-export type MemoryConfig = z.infer<typeof memoryConfigSchema> & MemoryStoreConfig
-
-/**
- * Default memory configuration
- */
-export const DEFAULT_MEMORY_CONFIG: MemoryConfig = memoryConfigSchema.unwrap().parse({})
+export type MemoryConfig = z.infer<typeof memoryConfigSchema>
+export const DEFAULT_MEMORY_CONFIG = memoryConfigSchema.parse({})
 
 /**
  * Resolve home directory in path

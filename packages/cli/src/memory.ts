@@ -11,8 +11,8 @@ export function getPersistentMemoryConfig(cwd?: string) {
   return { ...config, path: resolve(cwd, config.path) }
 }
 
-export const MEMORY_PAGE_SIZE = 1000
+const DEFAULT_MEMORY_LIMIT = 1000
 
 export function listMemoryEntries(store: IMemoryStore, query: MemoryQuery = {}) {
-  return store.selectMemory({ ...query, limit: query.limit || MEMORY_PAGE_SIZE })
+  return store.selectMemory({ ...query, limit: query.limit || DEFAULT_MEMORY_LIMIT })
 }

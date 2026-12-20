@@ -3,10 +3,10 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { detectProjectScope, SQLiteMemoryStore } from '@polka-codes/cli-shared'
-import { type MemoryEntry, type MemoryOperation, type MemoryQuery, resolveHomePath } from '@polka-codes/core'
+import { type MemoryOperation, type MemoryQuery, resolveHomePath } from '@polka-codes/core'
 import type { Command } from 'commander'
 import { z } from 'zod'
-import { getPersistentMemoryConfig, listMemoryEntries, MEMORY_PAGE_SIZE } from '../memory'
+import { getPersistentMemoryConfig, listMemoryEntries } from '../memory'
 
 function getMemoryStore() {
   const memoryConfig = getPersistentMemoryConfig()
@@ -18,96 +18,52 @@ function getMemoryStore() {
   return new SQLiteMemoryStore(memoryConfig, detectProjectScope(process.cwd()))
 }
 
-/**
- * List memory entries
- */
-export async function memoryList(options: {
-  type?: string
-  status?: string
-  priority?: string
+type MemoryListOptions = Pick<MemoryQuery, 'type' | 'status' | 'priority' | 'search' | 'limit' | 'offset' | 'sortBy' | 'sortOrder'> & {
   tags?: string
-  search?: string
-  limit?: number
-  offset?: number
-  sortBy?: string
-  sortOrder?: string
   format?: 'json' | 'table'
-}) {
-  const store = getMemoryStore()
-
-  try {
-    const query: MemoryQuery = {
-      scope: 'auto',
-    }
-
-    if (options.type) query.type = options.type
-    if (options.status) query.status = options.status
-    if (options.priority) query.priority = options.priority
-    if (options.tags) query.tags = options.tags.split(',')
-    if (options.search) query.search = options.search
-    if (options.limit) query.limit = options.limit
-    if (options.offset) query.offset = options.offset
-    if (options.sortBy) query.sortBy = options.sortBy as 'created' | 'updated' | 'accessed' | 'name'
-    if (options.sortOrder) query.sortOrder = options.sortOrder as 'asc' | 'desc'
-
-    const entries = await listMemoryEntries(store, query)
-
-    if (options.format === 'json') {
-      console.log(JSON.stringify(entries, null, 2))
-    } else {
-      // Table format
-      if (entries.length === 0) {
-        console.log('No entries found.')
-        return
-      }
-
-      console.log('\nMemory Entries:')
-      console.log('─'.repeat(80))
-      for (const entry of entries) {
-        console.log(`\nName: ${entry.name}`)
-        console.log(`Type: ${entry.entry_type}`)
-        console.log(`Status: ${entry.status || 'N/A'}`)
-        console.log(`Priority: ${entry.priority || 'N/A'}`)
-        console.log(`Tags: ${entry.tags || 'N/A'}`)
-        console.log(`Updated: ${new Date(entry.updated_at).toLocaleString()}`)
-        console.log(`Content:\n${entry.content}`)
-        console.log('─'.repeat(80))
-      }
-      console.log(`\nTotal: ${entries.length} entries`)
-    }
-  } finally {
-    await store.close()
-  }
 }
 
-/**
- * Read a specific memory entry
- */
-export async function memoryRead(name: string, options: { format?: 'json' | 'text' }) {
-  const store = getMemoryStore()
+async function memoryList({ tags, format, ...filters }: MemoryListOptions) {
+  await using store = getMemoryStore()
+  const entries = await listMemoryEntries(store, { ...filters, scope: 'auto', tags: tags ? tags.split(',') : undefined })
 
-  try {
-    const content = await store.readMemory(name)
-
-    if (!content) {
-      console.error(`Memory entry "${name}" not found.`)
-      process.exit(1)
-    }
-
-    if (options.format === 'json') {
-      console.log(JSON.stringify({ name, content }, null, 2))
-    } else {
-      console.log(content)
-    }
-  } finally {
-    await store.close()
+  if (format === 'json') {
+    console.log(JSON.stringify(entries, null, 2))
+    return
   }
+  if (entries.length === 0) {
+    console.log('No entries found.')
+    return
+  }
+
+  console.log('\nMemory Entries:')
+  console.log('─'.repeat(80))
+  for (const entry of entries) {
+    console.log(`\nName: ${entry.name}`)
+    console.log(`Type: ${entry.entry_type}`)
+    console.log(`Status: ${entry.status || 'N/A'}`)
+    console.log(`Priority: ${entry.priority || 'N/A'}`)
+    console.log(`Tags: ${entry.tags || 'N/A'}`)
+    console.log(`Updated: ${new Date(entry.updated_at).toLocaleString()}`)
+    console.log(`Content:\n${entry.content}`)
+    console.log('─'.repeat(80))
+  }
+  console.log(`\nTotal: ${entries.length} entries`)
 }
 
-/**
- * Delete a memory entry
- */
-export async function memoryDelete(name: string, options: { force?: boolean }) {
+async function memoryRead(name: string, options: { format?: 'json' | 'text' }) {
+  await using store = getMemoryStore()
+  const content = await store.readMemory(name)
+  if (!content) {
+    console.error(`Memory entry "${name}" not found.`)
+    process.exitCode = 1
+    return
+  }
+
+  console.log(options.format === 'json' ? JSON.stringify({ name, content }, null, 2) : content)
+}
+
+async function memoryDelete(name: string, options: { force?: boolean }) {
   if (!options.force) {
     console.log(`Are you sure you want to delete memory entry "${name}"?`)
     console.log('This action cannot be undone.')
@@ -115,19 +71,11 @@ export async function memoryDelete(name: string, options: { force?: boolean }) {
     process.exit(1)
   }
 
-  const store = getMemoryStore()
-
-  try {
-    await store.updateMemory('remove', name, undefined)
-    console.log(`Memory entry "${name}" deleted.`)
-  } finally {
-    await store.close()
-  }
+  await using store = getMemoryStore()
+  await store.updateMemory('remove', name, undefined)
+  console.log(`Memory entry "${name}" deleted.`)
 }
 
-/**
- * Rename a memory entry
- */
 export async function memoryRename(oldName: string, newName: string) {
   const store = getMemoryStore()
 
@@ -181,33 +129,14 @@ export async function memoryRename(oldName: string, newName: string) {
   }
 }
 
-/**
- * Export memory to JSON
- */
-export async function memoryExport(options: { output?: string; type?: string; scope?: 'global' | 'project'; format?: 'json' }) {
-  const store = getMemoryStore()
+async function memoryExport({ output, type, scope = 'auto' }: { output?: string; type?: string; scope?: 'global' | 'project' | 'auto' }) {
+  await using store = getMemoryStore()
+  const entries = await store.selectMemory({ scope, type, sortBy: 'name', sortOrder: 'asc' })
+  const outputPath = resolve(output || `memory-export-${Date.now()}.json`)
 
-  try {
-    const query: MemoryQuery = { scope: options.scope ?? 'auto', type: options.type, sortBy: 'name', sortOrder: 'asc' }
-
-    // This store retains one SQLite snapshot for the duration of the export.
-    const entries: MemoryEntry[] = []
-    for (;;) {
-      const page = await listMemoryEntries(store, { ...query, offset: entries.length })
-      entries.push(...page)
-      if (page.length < MEMORY_PAGE_SIZE) break
-    }
-
-    const outputPath = resolve(options.output || `memory-export-${Date.now()}.json`)
-
-    // Ensure directory exists
-    await mkdir(dirname(outputPath), { recursive: true })
-
-    await writeFile(outputPath, JSON.stringify(entries, null, 2))
-    console.log(`Exported ${entries.length} entries to ${outputPath}`)
-  } finally {
-    await store.close()
-  }
+  await mkdir(dirname(outputPath), { recursive: true })
+  await writeFile(outputPath, JSON.stringify(entries, null, 2))
+  console.log(`Exported ${entries.length} entries to ${outputPath}`)
 }
 
 const optionalText = z.string().min(1).optional().catch(undefined)
@@ -236,95 +165,79 @@ const importEntrySchema = z.object({
   last_accessed: timestamp,
 })
 
-/**
- * Import memory from JSON
- */
-export async function memoryImport(inputFile: string, options: { merge?: boolean; format?: 'json' }) {
-  const store = getMemoryStore()
+async function memoryImport(inputFile: string, options: { merge?: boolean }) {
+  await using store = getMemoryStore()
+  const inputPath = resolve(inputFile)
+  const data = await readFile(inputPath, 'utf-8')
 
+  let entries: unknown
   try {
-    const inputPath = resolve(process.cwd(), inputFile)
-    const data = await readFile(inputPath, 'utf-8')
-
-    let entries: unknown
-    try {
-      entries = JSON.parse(data)
-    } catch (error) {
-      console.error(`Failed to parse JSON from ${inputPath}:`, error)
-      process.exit(1)
-    }
-
-    if (!Array.isArray(entries)) {
-      console.error('Invalid import file format. Expected an array of memory entries.')
-      process.exit(1)
-    }
-
-    const validEntries: Pick<MemoryOperation, 'name' | 'content' | 'metadata'>[] = []
-    let skipped = 0
-    for (const raw of entries as unknown[]) {
-      const parsed = importEntrySchema.safeParse(raw)
-      if (!parsed.success) {
-        const field = parsed.error.issues[0].path[0]
-        const name = raw && typeof raw === 'object' && 'name' in raw ? raw.name : undefined
-        if (field === undefined) console.error('Skipping invalid entry: not an object')
-        else if (field === 'name') console.error('Skipping invalid entry: missing or invalid name')
-        else console.error(`Skipping entry "${name}": missing or invalid ${String(field)}`)
-        skipped++
-        continue
-      }
-      const { name, content, priority: suppliedPriority, metadata, ...fields } = parsed.data
-      const parsedPriority = priority.safeParse(suppliedPriority)
-      if (!parsedPriority.success && suppliedPriority != null) {
-        console.warn(`Entry "${name}" has invalid priority ${JSON.stringify(suppliedPriority)}, defaulting to null`)
-      }
-      validEntries.push({ name, content, metadata: { ...fields, priority: parsedPriority.data, metadata: metadata ?? undefined } })
-    }
-
-    let imported = 0
-    if (validEntries.length) {
-      await store.transaction(async () => {
-        for (const entry of validEntries) {
-          if (!options.merge && (await store.readMemory(entry.name)) !== undefined) {
-            skipped++
-            continue
-          }
-          await store.updateMemory('replace', entry.name, entry.content, entry.metadata)
-          imported++
-        }
-      })
-    }
-    console.log(`Imported ${imported} entries, skipped ${skipped} entries.`)
-  } finally {
-    await store.close()
+    entries = JSON.parse(data)
+  } catch (error) {
+    console.error(`Failed to parse JSON from ${inputPath}:`, error)
+    process.exit(1)
   }
+
+  if (!Array.isArray(entries)) {
+    console.error('Invalid import file format. Expected an array of memory entries.')
+    process.exit(1)
+  }
+
+  const validEntries: Omit<MemoryOperation, 'operation'>[] = []
+  let skipped = 0
+  for (const raw of entries as unknown[]) {
+    const parsed = importEntrySchema.safeParse(raw)
+    if (!parsed.success) {
+      const field = parsed.error.issues[0].path[0]
+      const name = raw && typeof raw === 'object' && 'name' in raw ? raw.name : undefined
+      if (field === undefined) console.error('Skipping invalid entry: not an object')
+      else if (field === 'name') console.error('Skipping invalid entry: missing or invalid name')
+      else console.error(`Skipping entry "${name}": missing or invalid ${String(field)}`)
+      skipped++
+      continue
+    }
+    const { name, content, priority: suppliedPriority, metadata, ...fields } = parsed.data
+    const parsedPriority = priority.safeParse(suppliedPriority)
+    if (!parsedPriority.success && suppliedPriority != null) {
+      console.warn(`Entry "${name}" has invalid priority ${JSON.stringify(suppliedPriority)}, defaulting to null`)
+    }
+    validEntries.push({ name, content, metadata: { ...fields, priority: parsedPriority.data, metadata: metadata ?? undefined } })
+  }
+
+  let imported = 0
+  if (validEntries.length) {
+    await store.transaction(async () => {
+      for (const entry of validEntries) {
+        if (!options.merge && (await store.readMemory(entry.name)) !== undefined) {
+          skipped++
+          continue
+        }
+        await store.updateMemory('replace', entry.name, entry.content, entry.metadata)
+        imported++
+      }
+    })
+  }
+  console.log(`Imported ${imported} entries, skipped ${skipped} entries.`)
 }
 
-/**
- * Show memory statistics
- */
-export async function memoryStatus() {
-  const store = getMemoryStore()
+async function memoryStatus() {
+  await using store = getMemoryStore()
+  const stats = await store.getStats()
 
-  try {
-    const stats = await store.getStats()
+  const dbPath = resolveHomePath(store.configuredPath)
 
-    const dbPath = resolveHomePath(store.configuredPath)
+  console.log('\nMemory Store Status:')
+  console.log('─'.repeat(80))
+  console.log(`Database: ${dbPath}`)
+  console.log(`Total entries: ${stats.totalEntries}`)
+  console.log(`Database size: ${(stats.databaseSize / 1024).toFixed(2)} KB`)
+  console.log('\nEntries by type:')
 
-    console.log('\nMemory Store Status:')
-    console.log('─'.repeat(80))
-    console.log(`Database: ${dbPath}`)
-    console.log(`Total entries: ${stats.totalEntries}`)
-    console.log(`Database size: ${(stats.databaseSize / 1024).toFixed(2)} KB`)
-    console.log('\nEntries by type:')
-
-    for (const [type, count] of Object.entries(stats.entriesByType)) {
-      console.log(`  ${type}: ${count}`)
-    }
-
-    console.log('─'.repeat(80))
-  } finally {
-    await store.close()
+  for (const [type, count] of Object.entries(stats.entriesByType)) {
+    console.log(`  ${type}: ${count}`)
   }
+
+  console.log('─'.repeat(80))
 }
 
 /**
@@ -346,32 +259,17 @@ export function registerMemoryCommands(program: Command) {
     .option('--sort-by <field>', 'Sort by field (created, updated, accessed, name)')
     .option('--sort-order <order>', 'Sort order (asc, desc)', 'desc')
     .option('--format <format>', 'Output format (json, table)', 'table')
-    .action(async (options) => {
-      await memoryList(options)
-    })
+    .action(memoryList)
 
   memoryCmd
     .command('read <name>')
     .description('Read a specific memory entry')
     .option('--format <format>', 'Output format (json, text)', 'text')
-    .action(async (name, options) => {
-      await memoryRead(name, options)
-    })
+    .action(memoryRead)
 
-  memoryCmd
-    .command('delete <name>')
-    .description('Delete a memory entry')
-    .option('--force', 'Skip confirmation')
-    .action(async (name, options) => {
-      await memoryDelete(name, options)
-    })
+  memoryCmd.command('delete <name>').description('Delete a memory entry').option('--force', 'Skip confirmation').action(memoryDelete)
 
-  memoryCmd
-    .command('rename <oldName> <newName>')
-    .description('Rename a memory entry')
-    .action(async (oldName, newName) => {
-      await memoryRename(oldName, newName)
-    })
+  memoryCmd.command('rename <oldName> <newName>').description('Rename a memory entry').action(memoryRename)
 
   memoryCmd
     .command('export')
@@ -379,22 +277,13 @@ export function registerMemoryCommands(program: Command) {
     .option('--output <file>', 'Output file path')
     .option('--type <type>', 'Filter by type')
     .option('--scope <scope>', 'Filter by scope (global, project)')
-    .action(async (options) => {
-      await memoryExport(options)
-    })
+    .action(memoryExport)
 
   memoryCmd
     .command('import <file>')
     .description('Import memory from JSON')
     .option('--merge', 'Overwrite existing entries during import (default: skip existing entries)')
-    .action(async (file, options) => {
-      await memoryImport(file, options)
-    })
+    .action(memoryImport)
 
-  memoryCmd
-    .command('status')
-    .description('Show memory statistics')
-    .action(async () => {
-      await memoryStatus()
-    })
+  memoryCmd.command('status').description('Show memory statistics').action(memoryStatus)
 }

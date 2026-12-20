@@ -39,6 +39,15 @@ async function getSqlJs(): Promise<SqlJsStatic> {
   }
 }
 
+const sortColumns = {
+  created: 'created_at',
+  updated: 'updated_at',
+  accessed: 'last_accessed',
+  name: 'name',
+} as const
+
+const priorities = ['low', 'medium', 'high', 'critical']
+
 const transactionOwner = new AsyncLocalStorage<symbol>()
 
 type WriteTransaction = {
@@ -52,17 +61,6 @@ export class SQLiteMemoryStore implements IMemoryStore {
   readonly #currentScope: string
   #transaction?: WriteTransaction
   #writerReady = Promise.resolve()
-
-  // Whitelists for validation
-  private static readonly SORT_COLUMNS = {
-    created: 'created_at',
-    updated: 'updated_at',
-    accessed: 'last_accessed',
-    name: 'name',
-  } as const
-
-  private static readonly ALLOWED_SORT_ORDERS = ['asc', 'desc'] as const
-  private static readonly ALLOWED_PRIORITIES = ['low', 'medium', 'high', 'critical'] as const
 
   constructor(config: MemoryConfig, scope: string) {
     this.configuredPath = config.path || DEFAULT_MEMORY_CONFIG.path
@@ -331,10 +329,7 @@ export class SQLiteMemoryStore implements IMemoryStore {
     content: string | undefined,
     metadata?: MemoryOperation['metadata'],
   ): Promise<void> {
-    return this.transaction(async () => {
-      const db = await this.#getDatabase()
-      this.#applyMemoryUpdate(db, { operation, name: topic, content, metadata })
-    })
+    return this.batchUpdateMemory([{ operation, name: topic, content, metadata }])
   }
 
   async selectMemory(query: MemoryQuery = {}): Promise<MemoryEntry[]> {
@@ -405,7 +400,7 @@ export class SQLiteMemoryStore implements IMemoryStore {
 
     // Priority filter
     if (query.priority) {
-      if (!SQLiteMemoryStore.ALLOWED_PRIORITIES.includes(query.priority as 'low' | 'medium' | 'high' | 'critical')) {
+      if (!priorities.includes(query.priority)) {
         throw new Error(`Invalid priority: ${query.priority}`)
       }
       conditions.push(`priority = ?`)
@@ -464,15 +459,14 @@ export class SQLiteMemoryStore implements IMemoryStore {
 
     // Sorting
     if (query.sortBy) {
-      const column = SQLiteMemoryStore.SORT_COLUMNS[query.sortBy]
-      if (!column) {
+      if (!Object.hasOwn(sortColumns, query.sortBy)) {
         throw new Error(`Invalid sortBy: ${query.sortBy}`)
       }
       const order = query.sortOrder || 'desc'
-      if (!SQLiteMemoryStore.ALLOWED_SORT_ORDERS.includes(order)) {
+      if (order !== 'asc' && order !== 'desc') {
         throw new Error(`Invalid sortOrder: ${order}`)
       }
-      sql += ` ORDER BY ${column} ${order.toUpperCase()}`
+      sql += ` ORDER BY ${sortColumns[query.sortBy]} ${order.toUpperCase()}`
     }
 
     // Pagination
@@ -509,11 +503,12 @@ export class SQLiteMemoryStore implements IMemoryStore {
     })
   }
 
-  /**
-   * Close the in-memory snapshot. Transactions persist their own changes.
-   * @param _skipSave Deprecated; accepted for compatibility and ignored.
-   */
-  async close(_skipSave?: boolean): Promise<void> {
+  [Symbol.asyncDispose](): Promise<void> {
+    return this.close()
+  }
+
+  /** Close the in-memory snapshot. Transactions persist their own changes. */
+  async close(): Promise<void> {
     const snapshot = this.#snapshot
     this.#snapshot = undefined
     if (snapshot) (await snapshot).close()
