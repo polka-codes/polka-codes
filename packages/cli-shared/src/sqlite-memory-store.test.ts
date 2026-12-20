@@ -155,6 +155,15 @@ describe('SQLiteMemoryStore', () => {
       expect(done).toHaveLength(1)
     })
 
+    it('applies an offset without requiring a page size to select, count or delete', async () => {
+      const query = { sortBy: 'updated', sortOrder: 'asc', offset: 3 } as const
+      const last = await store.selectMemory(query)
+      expect(last.map((entry) => entry.updated_at)).toEqual([4, 5])
+      expect(await store.countMemory(query)).toBe(2)
+      expect(await store.deleteMemory(query)).toBe(2)
+      expect((await store.selectMemory({ sortBy: 'updated', sortOrder: 'asc' })).map((entry) => entry.updated_at)).toEqual([1, 2, 3])
+    })
+
     it('should filter by priority', async () => {
       const high = await store.selectMemory({ priority: 'high' })
       expect(high).toHaveLength(1)
@@ -312,6 +321,13 @@ describe('SQLiteMemoryStore', () => {
       expect(stats.entriesByType.todo).toBe(2)
       expect(stats.entriesByType.bug).toBe(1)
       expect(stats.databaseSize).toBeGreaterThan(0)
+    })
+
+    it('counts every stored type, including names inherited by plain objects', async () => {
+      await store.updateMemory('replace', 'special', 'Text', { entry_type: '__proto__' })
+      const stats = await store.getStats()
+      expect(Object.entries(stats.entriesByType)).toEqual([['__proto__', 1]])
+      expect(stats.totalEntries).toBe(1)
     })
 
     it('should return zero statistics for empty database', async () => {

@@ -3,7 +3,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { detectProjectScope, MemoryRenameError, SQLiteMemoryStore } from '@polka-codes/cli-shared'
-import { type MemoryOperation, type MemoryQuery, resolveHomePath } from '@polka-codes/core'
+import { type MemoryOperation, type MemoryQuery, memoryPrioritySchema, resolveHomePath } from '@polka-codes/core'
 import type { Command } from 'commander'
 import { z } from 'zod'
 import { getPersistentMemoryConfig, listMemoryEntries } from '../memory'
@@ -100,7 +100,6 @@ async function memoryExport({ output, type, scope = 'auto' }: { output?: string;
 
 const optionalText = z.string().min(1).optional().catch(undefined)
 const timestamp = z.preprocess((value) => (typeof value === 'number' ? value : undefined), z.number().positive().optional())
-const priority = z.enum(['low', 'medium', 'high', 'critical'])
 const importEntrySchema = z.object({
   name: z.string().min(1),
   content: z.string().min(1),
@@ -156,7 +155,7 @@ async function memoryImport(inputFile: string, options: { merge?: boolean }) {
       continue
     }
     const { name, content, priority: suppliedPriority, metadata, ...fields } = parsed.data
-    const parsedPriority = priority.safeParse(suppliedPriority)
+    const parsedPriority = memoryPrioritySchema.safeParse(suppliedPriority)
     if (!parsedPriority.success && suppliedPriority != null) {
       console.warn(`Entry "${name}" has invalid priority ${JSON.stringify(suppliedPriority)}, defaulting to null`)
     }

@@ -1,12 +1,12 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { DatabaseStats, IMemoryStore, MemoryConfig, MemoryEntry, MemoryOperation, MemoryQuery } from '@polka-codes/core'
-import { DEFAULT_MEMORY_CONFIG, resolveHomePath } from '@polka-codes/core'
+import { DEFAULT_MEMORY_CONFIG, memoryPrioritySchema, resolveHomePath } from '@polka-codes/core'
 import initSqlJs, { type Database, type SqlJsStatic } from 'sql.js'
 import { FileLock } from './file-lock.js'
 import { isWithinDirectory } from './utils/paths.js'
@@ -46,7 +46,15 @@ const sortColumns = {
   name: 'name',
 } as const
 
-const priorities = ['low', 'medium', 'high', 'critical']
+function escapeLike(text: string): string {
+  return text.replace(/[\\_%]/g, '\\$&')
+}
+
+function nonempty(value: string, field: string): string {
+  const trimmed = value.trim()
+  if (!trimmed) throw new Error(`${field} cannot be empty`)
+  return trimmed
+}
 
 const transactionOwner = new AsyncLocalStorage<symbol>()
 
@@ -374,104 +382,52 @@ export class SQLiteMemoryStore implements IMemoryStore {
     })
   }
 
-  #buildQuery(query: MemoryQuery): {
-    sql: string
-    params: Array<string | number>
-  } {
+  #buildQuery(query: MemoryQuery) {
     const conditions: string[] = []
     const params: Array<string | number> = []
-    let sql = 'SELECT * FROM memory_entries WHERE 1=1'
+    function where(condition: string, ...values: Array<string | number>) {
+      conditions.push(condition)
+      params.push(...values)
+    }
 
-    // Scope handling
+    // Only an unscoped query from the global store spans all projects.
     if (query.scope !== undefined || this.#currentScope !== 'global') {
-      conditions.push(`scope = ?`)
-      params.push(query.scope === 'global' ? 'global' : this.#currentScope)
+      where('scope = ?', query.scope === 'global' ? 'global' : this.#currentScope)
     }
-
-    // Name filter (exact match)
-    if (query.name) {
-      if (!query.name.trim()) {
-        throw new Error('Name cannot be empty')
-      }
-      conditions.push(`name = ?`)
-      params.push(query.name.trim())
-    }
-
-    // Type filter
-    if (query.type) {
-      if (!query.type.trim()) {
-        throw new Error('Type cannot be empty')
-      }
-      conditions.push(`entry_type = ?`)
-      params.push(query.type.trim())
-    }
-
-    // Status filter
-    if (query.status) {
-      conditions.push(`status = ?`)
-      params.push(query.status)
-    }
-
-    // Priority filter
+    if (query.name) where('name = ?', nonempty(query.name, 'Name'))
+    if (query.type) where('entry_type = ?', nonempty(query.type, 'Type'))
+    if (query.status) where('status = ?', query.status)
     if (query.priority) {
-      if (!priorities.includes(query.priority)) {
-        throw new Error(`Invalid priority: ${query.priority}`)
-      }
-      conditions.push(`priority = ?`)
-      params.push(query.priority)
+      if (!memoryPrioritySchema.safeParse(query.priority).success) throw new Error(`Invalid priority: ${query.priority}`)
+      where('priority = ?', query.priority)
     }
 
-    // Tags filter
     if (query.tags) {
       const tags = Array.isArray(query.tags) ? query.tags : [query.tags]
       for (const tag of tags) {
-        const trimmed = tag.trim()
-        if (!trimmed) {
-          throw new Error('Tags cannot be empty')
-        }
-        // Escape special LIKE characters (\, _, %) for exact matching
-        const escaped = trimmed.replace(/[\\_%]/g, '\\$&')
-        // Use comma-wrapped matching for precise tag filtering with ESCAPE clause
-        // Matches: "tag", "tag,other", "other,tag", "other,tag,other"
-        conditions.push(`(tags = ? OR tags LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\')`)
-        params.push(trimmed, `${escaped},%`, `%,${escaped}`, `%,${escaped},%`)
+        const value = nonempty(tag, 'Tags')
+        const escaped = escapeLike(value)
+        // Match complete tags at either end of the comma-separated list or in the middle.
+        where(
+          `(tags = ? OR tags LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\')`,
+          value,
+          `${escaped},%`,
+          `%,${escaped}`,
+          `%,${escaped},%`,
+        )
       }
     }
-
-    // Search filter
     if (query.search) {
-      const searchTerm = query.search.trim()
-      // For LIKE queries, we need to include the wildcards in the parameter value
-      // Also escape special LIKE characters for literal matching
-      conditions.push(`(content LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\')`)
-      const searchPattern = `%${searchTerm.replace(/[\\_%]/g, '\\$&')}%`
-      params.push(searchPattern, searchPattern)
+      const pattern = `%${escapeLike(query.search.trim())}%`
+      where(`(content LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\')`, pattern, pattern)
     }
+    if (query.createdAfter) where('created_at >= ?', query.createdAfter)
+    if (query.createdBefore) where('created_at <= ?', query.createdBefore)
+    if (query.updatedAfter) where('updated_at >= ?', query.updatedAfter)
+    if (query.updatedBefore) where('updated_at <= ?', query.updatedBefore)
 
-    // Date range filters
-    if (query.createdAfter) {
-      conditions.push(`created_at >= ?`)
-      params.push(query.createdAfter)
-    }
-    if (query.createdBefore) {
-      conditions.push(`created_at <= ?`)
-      params.push(query.createdBefore)
-    }
-    if (query.updatedAfter) {
-      conditions.push(`updated_at >= ?`)
-      params.push(query.updatedAfter)
-    }
-    if (query.updatedBefore) {
-      conditions.push(`updated_at <= ?`)
-      params.push(query.updatedBefore)
-    }
-
-    // Build WHERE clause
-    if (conditions.length > 0) {
-      sql += ` AND ${conditions.join(' AND ')}`
-    }
-
-    // Sorting
+    let sql = 'SELECT * FROM memory_entries'
+    if (conditions.length) sql += ` WHERE ${conditions.join(' AND ')}`
     if (query.sortBy) {
       if (!Object.hasOwn(sortColumns, query.sortBy)) {
         throw new Error(`Invalid sortBy: ${query.sortBy}`)
@@ -498,7 +454,9 @@ export class SQLiteMemoryStore implements IMemoryStore {
       if (Number.isNaN(offset) || offset < 0) {
         throw new Error('Offset must be >= 0')
       }
-      sql += ` OFFSET ?`
+      // SQLite requires LIMIT with OFFSET. -1 leaves the result unbounded.
+      if (!query.limit) sql += ' LIMIT -1'
+      sql += ' OFFSET ?'
       params.push(offset)
     }
 
@@ -534,31 +492,16 @@ export class SQLiteMemoryStore implements IMemoryStore {
   async getStats(): Promise<DatabaseStats> {
     const db = await this.#getDatabase()
 
-    const results = db.exec('SELECT COUNT(*) as count FROM memory_entries')
-    const totalEntries = (results[0]?.values[0]?.[0] as number) || 0
+    const groups = db.exec('SELECT entry_type, COUNT(*) FROM memory_entries GROUP BY entry_type')[0]?.values ?? []
+    const entriesByType = Object.fromEntries(groups.map(([type, count]) => [String(type), Number(count)]))
+    const totalEntries = Object.values(entriesByType).reduce((total, count) => total + count, 0)
 
-    const typeResults = db.exec('SELECT entry_type, COUNT(*) as count FROM memory_entries GROUP BY entry_type')
-    const entriesByType: Record<string, number> = {}
-    if (typeResults.length > 0) {
-      for (const row of typeResults[0].values) {
-        entriesByType[row[0] as string] = row[1] as number
-      }
-    }
-
-    // Get database file size
-    const dbPath = this.#resolvePath()
     let databaseSize = 0
     try {
-      const stats = await import('node:fs/promises').then((fs) => fs.stat(dbPath))
-      databaseSize = stats.size
-    } catch {
-      // File might not exist yet
+      databaseSize = (await stat(this.#resolvePath())).size
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error
     }
-
-    return {
-      totalEntries,
-      entriesByType,
-      databaseSize,
-    }
+    return { totalEntries, entriesByType, databaseSize }
   }
 }

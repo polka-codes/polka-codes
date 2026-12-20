@@ -1,3 +1,7 @@
+import { z } from 'zod'
+
+export const memoryPrioritySchema = z.enum(['low', 'medium', 'high', 'critical'])
+
 /**
  * Memory entry types
  */
@@ -8,7 +12,7 @@ export type MemoryEntry = {
   content: string
   entry_type: string
   status?: string
-  priority?: 'low' | 'medium' | 'high' | 'critical'
+  priority?: z.infer<typeof memoryPrioritySchema>
   tags?: string
   metadata?: string // JSON string
   created_at: number
