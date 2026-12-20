@@ -1,15 +1,35 @@
 import type { Logger } from '@polka-codes/core'
 import type { AgentMetrics } from './types'
 
-/**
- * Create a default no-op logger for testing
- */
-function createDefaultLogger(): Logger {
+export function createEmptyMetrics(): AgentMetrics {
   return {
-    debug: () => {},
-    info: () => {},
-    warn: () => {},
-    error: () => {},
+    tasksCompleted: 0,
+    tasksFailed: 0,
+    totalTasks: 0,
+    totalExecutionTime: 0,
+    averageTaskTime: 0,
+    successRate: 0,
+    git: {
+      totalCommits: 0,
+      totalFilesChanged: 0,
+      totalInsertions: 0,
+      totalDeletions: 0,
+      branchesCreated: 0,
+    },
+    tests: {
+      totalTestsRun: 0,
+      testsPassed: 0,
+      testsFailed: 0,
+      currentCoverage: 0,
+      testsAdded: 0,
+    },
+    improvements: {
+      bugsFixed: 0,
+      testsAdded: 0,
+      refactoringsCompleted: 0,
+      documentationAdded: 0,
+      qualityImprovements: 0,
+    },
   }
 }
 
@@ -21,11 +41,11 @@ export class MetricsCollector {
   #startTime: number
   #taskStartTimes: Map<string, number> = new Map()
   #totalTaskTime = 0
-  #logger: Logger
+  readonly #logger?: Logger
 
-  constructor(logger: Logger = createDefaultLogger()) {
+  constructor(logger?: Logger) {
     this.#startTime = Date.now()
-    this.#metrics = this.emptyMetrics()
+    this.#metrics = createEmptyMetrics()
     this.#logger = logger
   }
 
@@ -43,7 +63,7 @@ export class MetricsCollector {
   recordTaskComplete(taskId: string): void {
     const startTime = this.#taskStartTimes.get(taskId)
     if (startTime === undefined) {
-      this.#logger.warn(`[Metrics] No start time for task ${taskId}`)
+      this.#logger?.warn(`[Metrics] No start time for task ${taskId}`)
       return
     }
 
@@ -51,9 +71,6 @@ export class MetricsCollector {
     this.#metrics.tasksCompleted++
     this.#totalTaskTime += duration
     this.#taskStartTimes.delete(taskId)
-
-    this.updateSuccessRate()
-    this.updateAverageTaskTime()
   }
 
   /**
@@ -66,8 +83,6 @@ export class MetricsCollector {
     }
     this.#taskStartTimes.delete(taskId)
     this.#metrics.tasksFailed++
-    this.updateSuccessRate()
-    this.updateAverageTaskTime()
   }
 
   /**
@@ -112,8 +127,11 @@ export class MetricsCollector {
    * Get current metrics
    */
   getMetrics(): AgentMetrics {
+    const finished = this.#metrics.tasksCompleted + this.#metrics.tasksFailed
     return {
       ...this.#metrics,
+      successRate: finished ? (this.#metrics.tasksCompleted / finished) * 100 : 0,
+      averageTaskTime: finished ? this.#totalTaskTime / 60000 / finished : 0,
       totalExecutionTime: Date.now() - this.#startTime,
       git: { ...this.#metrics.git },
       tests: { ...this.#metrics.tests },
@@ -125,65 +143,9 @@ export class MetricsCollector {
    * Reset metrics
    */
   reset(): void {
-    this.#metrics = this.emptyMetrics()
+    this.#metrics = createEmptyMetrics()
     this.#taskStartTimes.clear()
     this.#totalTaskTime = 0
     this.#startTime = Date.now()
-  }
-
-  /**
-   * Update success rate
-   */
-  private updateSuccessRate(): void {
-    const total = this.#metrics.tasksCompleted + this.#metrics.tasksFailed
-    this.#metrics.successRate = total > 0 ? (this.#metrics.tasksCompleted / total) * 100 : 0
-  }
-
-  /**
-   * Update average task time
-   */
-  private updateAverageTaskTime(): void {
-    const total = this.#metrics.tasksCompleted + this.#metrics.tasksFailed
-    if (total === 0) {
-      this.#metrics.averageTaskTime = 0
-      return
-    }
-
-    this.#metrics.averageTaskTime = this.#totalTaskTime / 60000 / total
-  }
-
-  /**
-   * Create empty metrics object
-   */
-  private emptyMetrics(): AgentMetrics {
-    return {
-      tasksCompleted: 0,
-      tasksFailed: 0,
-      totalTasks: 0,
-      totalExecutionTime: 0,
-      averageTaskTime: 0,
-      successRate: 0,
-      git: {
-        totalCommits: 0,
-        totalFilesChanged: 0,
-        totalInsertions: 0,
-        totalDeletions: 0,
-        branchesCreated: 0,
-      },
-      tests: {
-        totalTestsRun: 0,
-        testsPassed: 0,
-        testsFailed: 0,
-        currentCoverage: 0,
-        testsAdded: 0,
-      },
-      improvements: {
-        bugsFixed: 0,
-        testsAdded: 0,
-        refactoringsCompleted: 0,
-        documentationAdded: 0,
-        qualityImprovements: 0,
-      },
-    }
   }
 }

@@ -3,13 +3,9 @@ import { z } from 'zod'
 import { parseJsonFromMarkdown } from '../Agent/parseJsonFromMarkdown.js'
 import type { FullToolInfo, ToolResponseResult } from '../tool.js'
 import { type AgentToolRegistry, agentWorkflow } from './agent.workflow.js'
+import { evaluateCondition } from './condition.js'
 import {
-  type BreakStep,
-  type ContinueStep,
-  type IfElseStep,
-  type TryCatchStep,
   type ValidationResult,
-  type WhileLoopStep,
   type WorkflowControlFlowStep,
   type WorkflowDefinition,
   type WorkflowFile,
@@ -202,23 +198,19 @@ export function validateWorkflowFile(definition: WorkflowFile, availableTools?: 
             }
           }
         }
-        if (isBreakStep(step) || isContinueStep(step)) {
-          if (!inLoop) {
-            errors.push(`${path} has break/continue outside of a loop`)
-          }
+        if (!inLoop && ('break' in step || 'continue' in step)) {
+          errors.push(`${path} has break/continue outside of a loop`)
         }
-        if (isWhileLoopStep(step)) {
+        if ('while' in step) {
           checkSteps(step.while.steps, true, `${path}/${step.id}`)
         }
-        if (isIfElseStep(step)) {
-          if (step.if.thenBranch) {
-            checkSteps(step.if.thenBranch, inLoop, `${path}/${step.id}/then`)
-          }
+        if ('if' in step) {
+          checkSteps(step.if.thenBranch, inLoop, `${path}/${step.id}/then`)
           if (step.if.elseBranch) {
             checkSteps(step.if.elseBranch, inLoop, `${path}/${step.id}/else`)
           }
         }
-        if (isTryCatchStep(step)) {
+        if ('try' in step) {
           checkSteps(step.try.trySteps, inLoop, `${path}/${step.id}/try`)
           checkSteps(step.try.catchSteps, inLoop, `${path}/${step.id}/catch`)
         }
@@ -339,407 +331,26 @@ function validateAndApplyDefaults(
   return validatedInput
 }
 
-/**
- * Safely evaluate a condition expression with access to input and state
- *
- * Security: When allowUnsafeCodeExecution is false (default), only supports:
- * - Property access: input.foo, state.bar
- * - Comparisons: ==, !=, ===, !==, <, >, <=, >=
- * - Logical operators: &&, ||, !
- * - Parentheses for grouping
- * - Literals: strings, numbers, booleans, null
- *
- * When allowUnsafeCodeExecution is true, arbitrary JavaScript is executed.
- * WARNING: Only set to true for trusted workflow definitions!
- */
-function evaluateCondition(
-  condition: string,
-  input: Record<string, unknown>,
-  state: Record<string, unknown>,
-  // SECURITY: Default must remain false for safe evaluation of untrusted workflows
-  // Only set to true for trusted, vetted workflow definitions
-  allowUnsafeCodeExecution = false,
-  logger?: { warn: (message: string) => void },
-): boolean {
-  if (allowUnsafeCodeExecution) {
-    // SECURITY WARNING: Unsafe code execution allows arbitrary JavaScript execution
-    // This should only be used for trusted, vetted workflow definitions
-    if (logger) {
-      logger.warn(
-        `[SECURITY] Executing unsafe code evaluation for condition: ${condition}. This allows arbitrary JavaScript execution and should only be used for trusted workflows.`,
-      )
-    }
-
-    // Unsafe mode: use new Function for full JavaScript support
-    const functionBody = `
-      try {
-        return ${condition};
-      } catch (error) {
-        throw new Error('Condition evaluation failed: ' + (error instanceof Error ? error.message : String(error)));
-      }
-    `
-
-    try {
-      const fn = new Function('input', 'state', functionBody)
-      const result = fn(input, state)
-      return Boolean(result)
-    } catch (error) {
-      throw new Error(`Failed to evaluate condition: ${condition}. Error: ${error instanceof Error ? error.message : String(error)}`)
-    }
-  } else {
-    // Safe mode: use a simple, restricted evaluator
-    return evaluateConditionSafe(condition, input, state)
-  }
-}
-
-/**
- * Safe condition evaluator that supports a restricted subset of JavaScript
- * Prevents code injection by not using eval or new Function
- *
- * Operator precedence (from lowest to highest):
- * 1. || (logical OR)
- * 2. && (logical AND)
- * 3. ===, !==, ==, !=, >=, <=, >, < (comparisons)
- * 4. ! (negation)
- * 5. (...) (parentheses - highest precedence, evaluated first)
- */
-function evaluateConditionSafe(condition: string, input: Record<string, unknown>, state: Record<string, unknown>): boolean {
-  // Trim whitespace
-  condition = condition.trim()
-
-  // Handle simple boolean literals
-  if (condition === 'true') return true
-  if (condition === 'false') return false
-
-  // Handle logical OR (lowest precedence)
-  const orIndex = findTopLevelOperator(condition, '||')
-  if (orIndex !== -1) {
-    const left = condition.slice(0, orIndex).trim()
-    const right = condition.slice(orIndex + 2).trim()
-    return evaluateConditionSafe(left, input, state) || evaluateConditionSafe(right, input, state)
-  }
-
-  // Handle logical AND
-  const andIndex = findTopLevelOperator(condition, '&&')
-  if (andIndex !== -1) {
-    const left = condition.slice(0, andIndex).trim()
-    const right = condition.slice(andIndex + 2).trim()
-    return evaluateConditionSafe(left, input, state) && evaluateConditionSafe(right, input, state)
-  }
-
-  // Handle comparisons
-  const comparisonOps = ['===', '!==', '==', '!=', '>=', '<=', '>', '<']
-  for (const op of comparisonOps) {
-    const opIndex = findTopLevelOperator(condition, op)
-    if (opIndex !== -1) {
-      const left = evaluateValue(condition.slice(0, opIndex).trim(), input, state)
-      const right = evaluateValue(condition.slice(opIndex + op.length).trim(), input, state)
-      return compareValues(left, right, op)
-    }
-  }
-
-  // Handle negation (higher precedence than comparisons)
-  if (condition.startsWith('!')) {
-    return !evaluateConditionSafe(condition.slice(1).trim(), input, state)
-  }
-
-  // Handle parentheses (highest precedence)
-  if (hasEnclosingParens(condition)) {
-    const inner = condition.slice(1, -1)
-    return evaluateConditionSafe(inner, input, state)
-  }
-
-  // If we get here, it's a simple value
-  const value = evaluateValue(condition, input, state)
-  return Boolean(value)
-}
-
-/**
- * Find index of operator at top level (not inside parentheses or string literals)
- */
-function findTopLevelOperator(expr: string, op: string): number {
-  let parenDepth = 0
-  let inString = false
-  let stringChar = ''
-  let escapeNext = false
-
-  for (let i = 0; i <= expr.length - op.length; i++) {
-    const char = expr[i]
-
-    if (escapeNext) {
-      escapeNext = false
-      continue
-    }
-
-    if (char === '\\') {
-      escapeNext = true
-      continue
-    }
-
-    if (!inString && (char === '"' || char === "'")) {
-      inString = true
-      stringChar = char
-      continue
-    }
-
-    if (inString && char === stringChar) {
-      inString = false
-      stringChar = ''
-      continue
-    }
-
-    if (inString) continue
-
-    if (char === '(') parenDepth++
-    if (char === ')') parenDepth--
-
-    if (parenDepth === 0 && expr.slice(i, i + op.length) === op) {
-      return i
-    }
-  }
-  return -1
-}
-
-/**
- * Check if expression is wrapped in enclosing parentheses
- * (e.g., "(A && B)" returns true, "(A) && (B)" returns false)
- */
-function hasEnclosingParens(expr: string): boolean {
-  expr = expr.trim()
-
-  if (!expr.startsWith('(') || !expr.endsWith(')')) {
-    return false
-  }
-
-  // Check if the opening and closing parentheses enclose the entire expression
-  let depth = 0
-  let inString = false
-  let stringChar = ''
-  let escapeNext = false
-
-  for (let i = 0; i < expr.length; i++) {
-    const char = expr[i]
-
-    if (escapeNext) {
-      escapeNext = false
-      continue
-    }
-
-    if (char === '\\') {
-      escapeNext = true
-      continue
-    }
-
-    if (!inString && (char === '"' || char === "'")) {
-      inString = true
-      stringChar = char
-      continue
-    }
-
-    if (inString && char === stringChar) {
-      inString = false
-      stringChar = ''
-      continue
-    }
-
-    if (inString) continue
-
-    if (char === '(') {
-      depth++
-      // First paren is at index 0
-      if (i === 0) depth = 1
-    }
-    if (char === ')') {
-      depth--
-      // Last paren should be at the last index
-      if (depth === 0 && i === expr.length - 1) {
-        return true
-      }
-      if (depth === 0 && i < expr.length - 1) {
-        // Found closing paren before end of expression
-        return false
-      }
-    }
-  }
-
-  return false
-}
-
-/**
- * Evaluate a simple value (property access or literal)
- */
-function evaluateValue(expr: string, input: Record<string, unknown>, state: Record<string, unknown>): unknown {
-  expr = expr.trim()
-
-  // String literals (with proper handling of escaped quotes)
-  // Use stricter check - ensure entire expression is a quoted string
-  const stringMatch = expr.match(/^(["'])(?:(?=(\\?))\2.)*?\1$/)
-  if (stringMatch) {
-    const quote = stringMatch[1]
-    if (quote === '"') {
-      // Use JSON.parse for double-quoted strings (handles all JSON escape sequences correctly)
-      try {
-        return JSON.parse(expr)
-      } catch (error) {
-        throw new Error(`Invalid string literal: "${expr}". Error: ${error instanceof Error ? error.message : String(error)}`)
-      }
-    } else {
-      // Single-quoted strings: convert to double-quoted and use JSON.parse
-      // Need to handle both \' and \" escape sequences
-      let inner = expr.slice(1, -1)
-      // Replace \' with ' (unescape single quotes)
-      inner = inner.replace(/\\'/g, "'")
-      // Replace \" with " (unescape double quotes)
-      inner = inner.replace(/\\"/g, '"')
-      // Now escape any double quotes and backslashes for JSON
-      const converted = `"${inner.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
-      try {
-        return JSON.parse(converted)
-      } catch (error) {
-        throw new Error(`Invalid string literal: "${expr}". Error: ${error instanceof Error ? error.message : String(error)}`)
-      }
-    }
-  }
-
-  // Number literals (more permissive regex)
-  if (/^-?\d*\.?\d+(?:[eE][+-]?\d+)?$/.test(expr)) {
-    return Number.parseFloat(expr)
-  }
-
-  // Boolean literals
-  if (expr === 'true') return true
-  if (expr === 'false') return false
-  if (expr === 'null') return null
-
-  // Property access: input.foo or state.bar.baz
-  if (expr.startsWith('input.')) {
-    return getNestedProperty(input, expr.slice(6))
-  }
-  if (expr.startsWith('state.')) {
-    return getNestedProperty(state, expr.slice(6))
-  }
-
-  // If we get here, the expression is not recognized
-  throw new Error(
-    `Unrecognized expression in condition: "${expr}". Valid expressions are: string literals, numbers, boolean literals, null, or property access like "input.foo" or "state.bar"`,
-  )
-}
-
-/**
- * Get nested property from object
- */
-function getNestedProperty(obj: Record<string, unknown>, path: string): unknown {
-  const parts = path.split('.')
-  let current: unknown = obj
-  for (const part of parts) {
-    if (current == null) return undefined
-    if (typeof current !== 'object') return undefined
-    current = (current as Record<string, unknown>)[part]
-  }
-  return current
-}
-
-function isRelationalOperand(value: unknown): value is string | number | boolean | null {
-  return value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean'
-}
-
-function looselyEqual(left: unknown, right: unknown): boolean {
-  const leftCanCoerce = (typeof left === 'object' && left !== null) || typeof left === 'function'
-  const rightCanCoerce = (typeof right === 'object' && right !== null) || typeof right === 'function'
-  if (leftCanCoerce || rightCanCoerce) {
-    return left === right
-  }
-
-  // biome-ignore lint/suspicious/noDoubleEquals: loose equality is part of the workflow expression syntax
-  return left == right
-}
-
-function compareOrder(left: unknown, right: unknown): number | undefined {
-  if (!isRelationalOperand(left) || !isRelationalOperand(right)) {
-    return undefined
-  }
-
-  if (typeof left === 'string' && typeof right === 'string') {
-    return left === right ? 0 : left < right ? -1 : 1
-  }
-
-  const numericLeft = Number(left)
-  const numericRight = Number(right)
-  if (Number.isNaN(numericLeft) || Number.isNaN(numericRight)) {
-    return undefined
-  }
-  return numericLeft === numericRight ? 0 : numericLeft < numericRight ? -1 : 1
-}
-
-/** Compare values using the JavaScript operators supported by safe workflow conditions. */
-function compareValues(left: unknown, right: unknown, op: string): boolean {
-  switch (op) {
-    case '===':
-      return left === right
-    case '!==':
-      return left !== right
-    case '==':
-      return looselyEqual(left, right)
-    case '!=':
-      return !looselyEqual(left, right)
-  }
-
-  const order = compareOrder(left, right)
-  if (order === undefined) {
-    return false
-  }
-
-  switch (op) {
-    case '>=':
-      return order >= 0
-    case '<=':
-      return order <= 0
-    case '>':
-      return order > 0
-    case '<':
-      return order < 0
-  }
-
-  throw new Error(`Unknown comparison operator: ${op}`)
-}
-
-function createRunWorkflowFn<
-  TTools extends ToolRegistry,
-  TContext extends BaseWorkflowContext<TTools> = BaseWorkflowContext<TTools>,
->(args: {
+// Keep the step's cache scope and cancellation signal separate from the shared workflow state.
+type WorkflowRun<TContext> = {
+  workflowId: string
   input: Record<string, unknown>
   state: Record<string, unknown>
-  context: TContext
+  options: DynamicWorkflowRunnerOptions
   runInternal: (
     workflowId: string,
     input: Record<string, unknown>,
     context: TContext,
     inheritedState: Record<string, unknown>,
   ) => Promise<unknown>
-}) {
-  return async (subWorkflowId: string, subInput?: Record<string, unknown>) => {
-    const mergedInput = { ...args.input, ...args.state, ...(subInput ?? {}) }
-    return await args.runInternal(subWorkflowId, mergedInput, args.context, args.state)
-  }
 }
 
-async function executeStepWithAgent<
-  TTools extends ToolRegistry,
-  TContext extends BaseWorkflowContext<TTools> = BaseWorkflowContext<TTools>,
->(
+async function executeStepWithAgent<TContext extends BaseWorkflowContext<ToolRegistry>>(
   stepDef: WorkflowStepDefinition,
-  workflowId: string,
-  input: Record<string, unknown>,
-  state: Record<string, unknown>,
+  run: WorkflowRun<TContext>,
   context: TContext,
-  options: DynamicWorkflowRunnerOptions,
-  runInternal: (
-    workflowId: string,
-    input: Record<string, unknown>,
-    context: TContext,
-    inheritedState: Record<string, unknown>,
-  ) => Promise<unknown>,
 ): Promise<unknown> {
+  const { workflowId, input, state, options, runInternal } = run
   const tools = context.tools as unknown as WorkflowTools<AgentToolRegistry>
   if (typeof tools.generateText !== 'function' || typeof tools.invokeTool !== 'function' || typeof tools.taskEvent !== 'function') {
     throw new Error(
@@ -819,8 +430,6 @@ Use tools when needed. Report the observed result or the specific blocker if the
     2,
   )
 
-  const runWorkflow = createRunWorkflowFn({ input, state, context, runInternal })
-
   const agentTools: WorkflowTools<AgentToolRegistry> = {
     generateText: tools.generateText.bind(tools),
     taskEvent: tools.taskEvent.bind(tools),
@@ -845,7 +454,8 @@ Use tools when needed. Report the observed result or the specific blocker if the
           }
         }
         try {
-          const output = await runWorkflow(subWorkflowId, subInput)
+          const mergedInput = { ...input, ...state, ...subInput }
+          const output = await runInternal(subWorkflowId, mergedInput, context, state)
           const jsonResult: ToolResponseResult = { type: 'json', value: output as never }
           return { success: true, message: jsonResult }
         } catch (error) {
@@ -901,24 +511,15 @@ Use tools when needed. Report the observed result or the specific blocker if the
   throw new Error(`Agent step '${stepDef.id}' in workflow '${workflowId}' exited unexpectedly with unhandled type`)
 }
 
-async function executeStep<TTools extends ToolRegistry, TContext extends BaseWorkflowContext<TTools> = BaseWorkflowContext<TTools>>(
+async function executeStep<TContext extends BaseWorkflowContext<ToolRegistry>>(
   stepDef: WorkflowStepDefinition,
-  workflowId: string,
-  input: Record<string, unknown>,
-  state: Record<string, unknown>,
+  run: WorkflowRun<TContext>,
   context: TContext,
-  options: DynamicWorkflowRunnerOptions,
-  runInternal: (
-    workflowId: string,
-    input: Record<string, unknown>,
-    context: TContext,
-    inheritedState: Record<string, unknown>,
-  ) => Promise<unknown>,
 ): Promise<unknown> {
   const executeStepLogic = async (stepContext: TContext): Promise<unknown> => {
     stepContext.signal?.throwIfAborted()
     context.logger.debug(`[Step] Executing step '${stepDef.id}' with agent`)
-    const result = await executeStepWithAgent(stepDef, workflowId, input, state, stepContext, options, runInternal)
+    const result = await executeStepWithAgent(stepDef, run, stepContext)
     context.logger.debug(`[Step] Agent execution completed for step '${stepDef.id}'`)
     return result
   }
@@ -932,7 +533,7 @@ async function executeStep<TTools extends ToolRegistry, TContext extends BaseWor
     let timeoutId: ReturnType<typeof setTimeout> | undefined
     const timeoutPromise = new Promise<never>((_, reject) => {
       timeoutId = setTimeout(() => {
-        const error = new Error(`Step '${stepDef.id}' in workflow '${workflowId}' timed out after ${stepDef.timeout}ms`)
+        const error = new Error(`Step '${stepDef.id}' in workflow '${run.workflowId}' timed out after ${stepDef.timeout}ms`)
         controller.abort(error)
         reject(error)
       }, timeout)
@@ -948,114 +549,53 @@ async function executeStep<TTools extends ToolRegistry, TContext extends BaseWor
   return await executeStepLogic(context)
 }
 
-/**
- * Check if a step is a break statement
- */
-function isBreakStep(step: WorkflowControlFlowStep): step is BreakStep {
-  return typeof step === 'object' && step !== null && 'break' in step && step.break === true
-}
-
-/**
- * Check if a step is a continue statement
- */
-function isContinueStep(step: WorkflowControlFlowStep): step is ContinueStep {
-  return typeof step === 'object' && step !== null && 'continue' in step && step.continue === true
-}
-
-/**
- * Check if a step is a while loop
- */
-function isWhileLoopStep(step: WorkflowControlFlowStep): step is WhileLoopStep {
-  return typeof step === 'object' && step !== null && 'while' in step
-}
-
-/**
- * Check if a step is an if/else branch
- */
-function isIfElseStep(step: WorkflowControlFlowStep): step is IfElseStep {
-  return typeof step === 'object' && step !== null && 'if' in step
-}
-
-/**
- * Check if a step is a try/catch block
- */
-function isTryCatchStep(step: WorkflowControlFlowStep): step is TryCatchStep {
-  return typeof step === 'object' && step !== null && 'try' in step
-}
-
-/**
- * Store step output in state if output key is specified
- */
-function storeStepOutput(step: WorkflowControlFlowStep, result: unknown, state: Record<string, unknown>): void {
-  if ('id' in step && step.output) {
-    const outputKey = step.output
-    state[outputKey] = result
-  }
-}
-
-/**
- * Get step ID for logging purposes
- */
 function getStepId(step: WorkflowControlFlowStep): string {
   if ('id' in step && step.id) {
     return step.id
   }
-  if (isWhileLoopStep(step)) {
+  if ('while' in step) {
     return 'while'
   }
-  if (isIfElseStep(step)) {
+  if ('if' in step) {
     return 'if'
   }
-  if (isTryCatchStep(step)) {
+  if ('try' in step) {
     return 'try'
   }
   return 'control'
 }
 
-/**
- * Execute a single control flow step (basic step, while loop, if/else, break, continue)
- */
-async function executeControlFlowStep<
-  TTools extends ToolRegistry,
-  TContext extends BaseWorkflowContext<TTools> = BaseWorkflowContext<TTools>,
->(
+type StepOutcome = { result: unknown } | { control: 'break' | 'continue' }
+
+async function executeControlFlowStep<TContext extends BaseWorkflowContext<ToolRegistry>>(
   step: WorkflowControlFlowStep,
-  workflowId: string,
-  input: Record<string, unknown>,
-  state: Record<string, unknown>,
+  run: WorkflowRun<TContext>,
   context: TContext,
-  options: DynamicWorkflowRunnerOptions,
-  runInternal: (
-    workflowId: string,
-    input: Record<string, unknown>,
-    context: TContext,
-    inheritedState: Record<string, unknown>,
-  ) => Promise<unknown>,
   loopDepth: number,
-): Promise<{ result: unknown; shouldBreak: boolean; shouldContinue: boolean }> {
-  // Handle break statement
-  if (isBreakStep(step)) {
+): Promise<StepOutcome> {
+  const { workflowId, input, state, options } = run
+  const { logger } = context
+
+  if ('break' in step || 'continue' in step) {
+    const control = 'break' in step ? 'break' : 'continue'
     if (loopDepth === 0) {
-      throw new Error(`'break' statement found outside of a loop in workflow '${workflowId}'`)
+      throw new Error(`'${control}' statement found outside of a loop in workflow '${workflowId}'`)
     }
-    context.logger.debug(`[ControlFlow] Executing break statement (loop depth: ${loopDepth})`)
-    return { result: undefined, shouldBreak: true, shouldContinue: false }
+    logger.debug(`[ControlFlow] Executing ${control} statement (loop depth: ${loopDepth})`)
+    return { control }
   }
 
-  // Handle continue statement
-  if (isContinueStep(step)) {
-    if (loopDepth === 0) {
-      throw new Error(`'continue' statement found outside of a loop in workflow '${workflowId}'`)
-    }
-    context.logger.debug(`[ControlFlow] Executing continue statement (loop depth: ${loopDepth})`)
-    return { result: undefined, shouldBreak: false, shouldContinue: true }
+  if ('task' in step) {
+    const result = await executeStep(step, run, context)
+    if (step.output) state[step.output] = result
+    return { result }
   }
 
-  // Handle while loop
-  if (isWhileLoopStep(step)) {
-    context.logger.info(`[ControlFlow] Executing while loop '${step.id}'`)
-    context.logger.debug(`[ControlFlow] Condition: ${step.while.condition}`)
-    context.logger.debug(`[ControlFlow] Loop body has ${step.while.steps.length} step(s)`)
+  const outputKey = step.output ?? step.id
+  if ('while' in step) {
+    logger.info(`[ControlFlow] Executing while loop '${step.id}'`)
+    logger.debug(`[ControlFlow] Condition: ${step.while.condition}`)
+    logger.debug(`[ControlFlow] Loop body has ${step.while.steps.length} step(s)`)
 
     let iterationCount = 0
     let loopResult: unknown
@@ -1068,190 +608,79 @@ async function executeControlFlowStep<
         )
       }
 
-      // Evaluate condition
       const conditionResult = evaluateCondition(step.while.condition, input, state, options.allowUnsafeCodeExecution)
-      context.logger.debug(`[ControlFlow] While loop '${step.id}' iteration ${iterationCount}: condition = ${conditionResult}`)
+      logger.debug(`[ControlFlow] While loop '${step.id}' iteration ${iterationCount}: condition = ${conditionResult}`)
 
       if (!conditionResult) {
-        context.logger.info(`[ControlFlow] While loop '${step.id}' terminated after ${iterationCount - 1} iteration(s)`)
+        logger.info(`[ControlFlow] While loop '${step.id}' terminated after ${iterationCount - 1} iteration(s)`)
         break
       }
 
-      // Execute loop body steps
       for (const [index, bodyStep] of step.while.steps.entries()) {
-        const { result, shouldBreak, shouldContinue } = await executeControlFlowStep(
-          bodyStep,
-          workflowId,
-          input,
-          state,
-          withStepScope(context, `iteration:${iterationCount}/step:${index}`),
-          options,
-          runInternal,
-          loopDepth + 1,
-        )
-
-        if (shouldBreak) {
-          context.logger.debug(`[ControlFlow] Breaking from while loop '${step.id}'`)
-          break loop
+        const childContext = withStepScope(context, `iteration:${iterationCount}/step:${index}`)
+        const outcome = await executeControlFlowStep(bodyStep, run, childContext, loopDepth + 1)
+        if ('control' in outcome) {
+          if (outcome.control === 'break') {
+            logger.debug(`[ControlFlow] Breaking from while loop '${step.id}'`)
+            break loop
+          }
+          logger.debug(`[ControlFlow] Continuing to next iteration of while loop '${step.id}'`)
+          continue loop
         }
 
-        if (shouldContinue) {
-          context.logger.debug(`[ControlFlow] Continuing to next iteration of while loop '${step.id}'`)
-          break
-        }
-
-        // Store output if specified
-        storeStepOutput(bodyStep, result, state)
-
-        // Last result becomes loop result
-        loopResult = result
+        loopResult = outcome.result
       }
     }
 
-    // Store loop output if specified
-    const outputKey = step.output ?? step.id
     state[outputKey] = loopResult
-    context.logger.debug(`[ControlFlow] While loop '${step.id}' stored output as '${outputKey}'`)
-
-    return { result: loopResult, shouldBreak: false, shouldContinue: false }
+    logger.debug(`[ControlFlow] While loop '${step.id}' stored output as '${outputKey}'`)
+    return { result: loopResult }
   }
 
-  // Handle if/else branch
-  if (isIfElseStep(step)) {
-    const ifStep = step as IfElseStep
-    context.logger.info(`[ControlFlow] Executing if/else branch '${ifStep.id}'`)
-    context.logger.debug(`[ControlFlow] Condition: ${ifStep.if.condition}`)
-    context.logger.debug(`[ControlFlow] Then branch has ${ifStep.if.thenBranch.length} step(s)`)
-    if (ifStep.if.elseBranch) {
-      context.logger.debug(`[ControlFlow] Else branch has ${ifStep.if.elseBranch.length} step(s)`)
+  // A jump skips the rest of the branch and leaves its own output untouched.
+  const executeBranch = async (steps: WorkflowControlFlowStep[], scope: string): Promise<StepOutcome> => {
+    let result: unknown
+    for (const [index, child] of steps.entries()) {
+      const childContext = withStepScope(context, `${scope}/step:${index}`)
+      const outcome = await executeControlFlowStep(child, run, childContext, loopDepth)
+      if ('control' in outcome) return outcome
+      result = outcome.result
     }
-
-    const conditionResult = evaluateCondition(ifStep.if.condition, input, state, options.allowUnsafeCodeExecution)
-    context.logger.debug(`[ControlFlow] If/else '${ifStep.id}' condition = ${conditionResult}`)
-
-    const branchSteps = conditionResult ? ifStep.if.thenBranch : (ifStep.if.elseBranch ?? [])
-    const branchName = conditionResult ? 'then' : ifStep.if.elseBranch ? 'else' : 'else (empty)'
-
-    context.logger.info(`[ControlFlow] Taking '${branchName}' branch of '${ifStep.id}'`)
-
-    let branchResult: unknown
-
-    for (const [index, branchStep] of branchSteps.entries()) {
-      const { result, shouldBreak, shouldContinue } = await executeControlFlowStep(
-        branchStep,
-        workflowId,
-        input,
-        state,
-        withStepScope(context, `${branchName}/step:${index}`),
-        options,
-        runInternal,
-        loopDepth,
-      )
-
-      // Propagate break/continue from within branches
-      if (shouldBreak || shouldContinue) {
-        return { result, shouldBreak, shouldContinue }
-      }
-
-      // Store output if specified
-      storeStepOutput(branchStep, result, state)
-
-      // Last result becomes branch result
-      branchResult = result
-    }
-
-    // Store branch output if specified
-    const outputKey = ifStep.output ?? ifStep.id
-    state[outputKey] = branchResult
-    context.logger.debug(`[ControlFlow] If/else '${ifStep.id}' stored output as '${outputKey}'`)
-
-    return { result: branchResult, shouldBreak: false, shouldContinue: false }
+    state[outputKey] = result
+    return { result }
   }
 
-  // Handle try/catch block
-  if (isTryCatchStep(step)) {
-    const tryStep = step as TryCatchStep
-    context.logger.info(`[ControlFlow] Executing try/catch block '${tryStep.id}'`)
-    context.logger.debug(`[ControlFlow] Try block has ${tryStep.try.trySteps.length} step(s)`)
-    context.logger.debug(`[ControlFlow] Catch block has ${tryStep.try.catchSteps.length} step(s)`)
+  if ('if' in step) {
+    const { condition, thenBranch, elseBranch } = step.if
+    logger.info(`[ControlFlow] Executing if/else branch '${step.id}'`)
+    logger.debug(`[ControlFlow] Condition: ${condition}`)
+    logger.debug(`[ControlFlow] Then branch has ${thenBranch.length} step(s)`)
+    if (elseBranch) logger.debug(`[ControlFlow] Else branch has ${elseBranch.length} step(s)`)
 
-    let tryResult: unknown
-    let caughtError: Error | undefined
+    const matched = evaluateCondition(condition, input, state, options.allowUnsafeCodeExecution)
+    logger.debug(`[ControlFlow] If/else '${step.id}' condition = ${matched}`)
+    const branchName = matched ? 'then' : elseBranch ? 'else' : 'else (empty)'
+    logger.info(`[ControlFlow] Taking '${branchName}' branch of '${step.id}'`)
 
-    try {
-      // Execute try steps
-      for (const [index, tryStepItem] of tryStep.try.trySteps.entries()) {
-        const { result, shouldBreak, shouldContinue } = await executeControlFlowStep(
-          tryStepItem,
-          workflowId,
-          input,
-          state,
-          withStepScope(context, `try/step:${index}`),
-          options,
-          runInternal,
-          loopDepth,
-        )
-
-        if (shouldBreak || shouldContinue) {
-          return { result, shouldBreak, shouldContinue }
-        }
-
-        // Store output if specified
-        storeStepOutput(tryStepItem, result, state)
-
-        // Last result becomes try result
-        tryResult = result
-      }
-
-      // Store try/catch output if specified
-      const outputKey = tryStep.output ?? tryStep.id
-      state[outputKey] = tryResult
-      context.logger.debug(`[ControlFlow] Try/catch '${tryStep.id}' completed successfully`)
-
-      return { result: tryResult, shouldBreak: false, shouldContinue: false }
-    } catch (error) {
-      caughtError = error instanceof Error ? error : new Error(String(error))
-      context.logger.warn(`[ControlFlow] Try/catch '${tryStep.id}' caught error: ${caughtError.message}`)
-
-      // Execute catch steps
-      let catchResult: unknown
-      for (const [index, catchStepItem] of tryStep.try.catchSteps.entries()) {
-        const { result, shouldBreak, shouldContinue } = await executeControlFlowStep(
-          catchStepItem,
-          workflowId,
-          input,
-          state,
-          withStepScope(context, `catch/step:${index}`),
-          options,
-          runInternal,
-          loopDepth,
-        )
-
-        if (shouldBreak || shouldContinue) {
-          return { result, shouldBreak, shouldContinue }
-        }
-
-        // Store output if specified
-        storeStepOutput(catchStepItem, result, state)
-
-        // Last result becomes catch result
-        catchResult = result
-      }
-
-      // Store try/catch output if specified
-      const outputKey = tryStep.output ?? tryStep.id
-      state[outputKey] = catchResult
-      context.logger.debug(`[ControlFlow] Try/catch '${tryStep.id}' caught error and executed catch block`)
-
-      return { result: catchResult, shouldBreak: false, shouldContinue: false }
-    }
+    const outcome = await executeBranch(matched ? thenBranch : (elseBranch ?? []), branchName)
+    if ('result' in outcome) logger.debug(`[ControlFlow] If/else '${step.id}' stored output as '${outputKey}'`)
+    return outcome
   }
 
-  // Handle basic step (must be WorkflowStepDefinition at this point)
-  const stepDef = step as WorkflowStepDefinition
-  const stepResult = await executeStep(stepDef, workflowId, input, state, context, options, runInternal)
-
-  return { result: stepResult, shouldBreak: false, shouldContinue: false }
+  const { trySteps, catchSteps } = step.try
+  logger.info(`[ControlFlow] Executing try/catch block '${step.id}'`)
+  logger.debug(`[ControlFlow] Try block has ${trySteps.length} step(s)`)
+  logger.debug(`[ControlFlow] Catch block has ${catchSteps.length} step(s)`)
+  try {
+    const outcome = await executeBranch(trySteps, 'try')
+    if ('result' in outcome) logger.debug(`[ControlFlow] Try/catch '${step.id}' completed successfully`)
+    return outcome
+  } catch (error) {
+    logger.warn(`[ControlFlow] Try/catch '${step.id}' caught error: ${error instanceof Error ? error.message : String(error)}`)
+    const outcome = await executeBranch(catchSteps, 'catch')
+    if ('result' in outcome) logger.debug(`[ControlFlow] Try/catch '${step.id}' caught error and executed catch block`)
+    return outcome
+  }
 }
 
 export function createDynamicWorkflow<
@@ -1270,12 +699,7 @@ export function createDynamicWorkflow<
   if (!validation.success) throw new Error(`Workflow validation failed:\n${validation.errors.join('\n')}`)
 
   return async (workflowId: string, input: Record<string, unknown>, context: TContext, builtInInput?: Record<string, unknown>) => {
-    const runInternal = async (
-      workflowId: string,
-      input: Record<string, unknown>,
-      context: TContext,
-      inheritedState: Record<string, unknown>,
-    ): Promise<unknown> => {
+    const runInternal: WorkflowRun<TContext>['runInternal'] = async (workflowId, input, context, inheritedState) => {
       context = withStepScope(context, `workflow:${encodeURIComponent(workflowId)}`)
       const workflow = definition.workflows[workflowId]
       if (!workflow) {
@@ -1296,34 +720,16 @@ export function createDynamicWorkflow<
       context.logger.debug(`[Workflow] Steps: ${workflow.steps.map((s) => ('id' in s ? s.id : '<control flow>')).join(', ')}`)
 
       const state: Record<string, unknown> = { ...inheritedState }
-      let lastOutput: unknown
+      const run: WorkflowRun<TContext> = { workflowId, input: validatedInput, state, options, runInternal }
 
-      for (let i = 0; i < workflow.steps.length; i++) {
-        const stepDef = workflow.steps[i]
-        const stepId = getStepId(stepDef)
+      for (const [index, step] of workflow.steps.entries()) {
+        context.logger.info(`[Workflow] Step ${index + 1}/${workflow.steps.length}: ${getStepId(step)}`)
+        const outcome = await executeControlFlowStep(step, run, withStepScope(context, `step:${index}`), 0)
 
-        context.logger.info(`[Workflow] Step ${i + 1}/${workflow.steps.length}: ${stepId}`)
-
-        // Execute control flow step
-        const { result } = await executeControlFlowStep(
-          stepDef,
-          workflowId,
-          validatedInput,
-          state,
-          withStepScope(context, `step:${i}`),
-          options,
-          runInternal,
-          0, // loop depth
-        )
-
-        lastOutput = result
-
-        // Store output if specified
-        storeStepOutput(stepDef, result, state)
-
-        if ('id' in stepDef && stepDef.output) {
+        if ('id' in step && step.output && 'result' in outcome) {
+          const { result } = outcome
           context.logger.debug(
-            `[Workflow] Step output stored as '${stepDef.output}': ${typeof lastOutput === 'object' ? JSON.stringify(lastOutput).substring(0, 200) : lastOutput}`,
+            `[Workflow] Step output stored as '${step.output}': ${typeof result === 'object' ? JSON.stringify(result).substring(0, 200) : result}`,
           )
         }
       }

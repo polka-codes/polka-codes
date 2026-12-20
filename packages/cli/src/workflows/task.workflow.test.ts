@@ -62,30 +62,34 @@ describe('taskWorkflow tool permissions', () => {
   })
 })
 
-test.each([false, true])('builds the task request with readonly and JSON mode set to %s', async (readonly) => {
-  const context = createContext<AgentToolRegistry>({
-    taskEvent: async () => {},
-    invokeTool: async () => {
-      throw new Error('Unexpected tool call')
-    },
-    generateText: async (input) => {
-      expect(formatModelRequest(input)).toMatchSnapshot()
-      return {
-        requestMessages: input.messages,
-        responseMessages: [{ role: 'assistant', content: readonly ? '["src/index.ts"]' : 'Done.' }],
-      }
-    },
+for (const readonly of [false, true]) {
+  test(`builds the task request with readonly and JSON mode set to ${readonly}`, async () => {
+    let request: string | undefined
+    const context = createContext<AgentToolRegistry>({
+      taskEvent: async () => {},
+      invokeTool: async () => {
+        throw new Error('Unexpected tool call')
+      },
+      generateText: async (input) => {
+        request = formatModelRequest(input)
+        return {
+          requestMessages: input.messages,
+          responseMessages: [{ role: 'assistant', content: readonly ? '["src/index.ts"]' : 'Done.' }],
+        }
+      },
+    })
+    const result = await taskWorkflow(
+      {
+        task: 'List the entry points.',
+        readonly,
+        jsonMode: readonly,
+        interactive: false,
+        additionalTools: {},
+        config: { loadRules: { 'AGENTS.md': false, 'CLAUDE.md': false }, rules: 'Inspect packages before root scripts.' },
+      },
+      context,
+    )
+    expect(result.type).toBe('Exit')
+    expect(request).toMatchSnapshot()
   })
-  const result = await taskWorkflow(
-    {
-      task: 'List the entry points.',
-      readonly,
-      jsonMode: readonly,
-      interactive: false,
-      additionalTools: {},
-      config: { loadRules: { 'AGENTS.md': false, 'CLAUDE.md': false }, rules: 'Inspect packages before root scripts.' },
-    },
-    context,
-  )
-  expect(result.type).toBe('Exit')
-})
+}

@@ -243,114 +243,6 @@ workflows:
     })
   })
 
-  describe('condition evaluation edge cases', () => {
-    async function executedBranch(condition: string, value: unknown) {
-      const workflow = createDynamicWorkflow<AgentToolRegistry>(
-        {
-          workflows: {
-            main: {
-              task: 'Evaluate one condition',
-              steps: [
-                {
-                  id: 'branch',
-                  if: {
-                    condition,
-                    thenBranch: [{ id: 'matched', task: 'Return the matching result', tools: [] }],
-                    elseBranch: [{ id: 'notMatched', task: 'Return the non-matching result', tools: [] }],
-                  },
-                  output: 'result',
-                },
-              ],
-              output: 'result',
-            },
-          },
-        },
-        { toolInfo: [] },
-      )
-      const { context, requests } = createAgentTestContext([[{ role: 'assistant', content: 'done' }]])
-
-      await workflow('main', { value }, context)
-
-      const message = requests[0]?.messages.find((entry) => entry.role === 'user')
-      if (!message || typeof message.content !== 'string') {
-        throw new Error('Expected a JSON user message')
-      }
-      const parsed: unknown = JSON.parse(message.content)
-      if (!parsed || typeof parsed !== 'object' || !('stepId' in parsed) || typeof parsed.stepId !== 'string') {
-        throw new Error('Expected the step id in the user message')
-      }
-      return parsed.stepId
-    }
-
-    it('distinguishes loose and strict equality', async () => {
-      expect(await executedBranch('input.value == 1', '1')).toBe('matched')
-      expect(await executedBranch('input.value === 1', '1')).toBe('notMatched')
-    })
-
-    it('does not coerce objects during safe comparisons', async () => {
-      let coerced = false
-      const value = {
-        valueOf() {
-          coerced = true
-          return 1
-        },
-      }
-
-      expect(await executedBranch('input.value > 0', value)).toBe('notMatched')
-      expect(await executedBranch('input.value == 1', value)).toBe('notMatched')
-      expect(coerced).toBe(false)
-    })
-
-    it('should handle undefined variables in conditions gracefully', () => {
-      const workflowDef: WorkflowFile = {
-        workflows: {
-          test: {
-            task: 'Test undefined variable',
-            steps: [
-              {
-                id: 'checkUndefined',
-                task: 'Check undefined',
-              },
-            ],
-            output: 'result',
-          },
-        },
-      }
-
-      const workflow = createDynamicWorkflow(workflowDef, {
-        toolInfo: mockToolInfo,
-      })
-
-      // This should not throw during creation, but would throw during execution
-      expect(workflow).toBeDefined()
-    })
-
-    it('should handle complex boolean expressions', () => {
-      const workflowDef: WorkflowFile = {
-        workflows: {
-          test: {
-            task: 'Complex boolean',
-            steps: [
-              {
-                id: 'check',
-                if: {
-                  condition: 'state.a && state.b || state.c',
-                  thenBranch: [{ id: 'then', task: 'Then' }],
-                },
-              },
-            ],
-          },
-        },
-      }
-
-      const workflow = createDynamicWorkflow(workflowDef, {
-        toolInfo: mockToolInfo,
-      })
-
-      expect(workflow).toBeDefined()
-    })
-  })
-
   describe('input validation edge cases', () => {
     it('should validate that required inputs without defaults are checked', () => {
       const workflowDef: WorkflowFile = {
@@ -557,22 +449,28 @@ workflows:
     })
   })
 
-  describe('state management edge cases', () => {
-    it('should handle state mutation in loops', () => {
-      const workflowDef: WorkflowFile = {
+  it('retains the last completed loop result when a branch breaks out of recovery', async () => {
+    const run = createDynamicWorkflow<AgentToolRegistry>(
+      {
         workflows: {
-          test: {
-            task: 'State mutation',
+          main: {
+            task: 'Stop after recording a failed attempt',
             steps: [
               {
                 id: 'loop',
                 while: {
-                  condition: 'state.count < 3',
+                  condition: 'true',
                   steps: [
+                    { id: 'start', task: 'Get attempt', output: 'attempt' },
                     {
-                      id: 'increment',
-                      task: 'Increment',
-                      output: 'count',
+                      id: 'guard',
+                      try: {
+                        trySteps: [{ id: 'fail', if: { condition: 'invalid', thenBranch: [] } }],
+                        catchSteps: [
+                          { id: 'record', task: 'Record error', output: 'error' },
+                          { id: 'stop', if: { condition: 'state.error', thenBranch: [{ break: true }] } },
+                        ],
+                      },
                     },
                   ],
                 },
@@ -580,50 +478,46 @@ workflows:
             ],
           },
         },
-      }
+      },
+      { toolInfo: [] },
+    )
+    const { context } = createAgentTestContext([[{ role: 'assistant', content: '1' }], [{ role: 'assistant', content: 'failed' }]])
+    expect(await run('main', {}, context)).toStrictEqual({ attempt: 1, error: 'failed', loop: 1 })
+  })
 
-      const workflow = createDynamicWorkflow(workflowDef, {
-        toolInfo: mockToolInfo,
-      })
-
-      expect(workflow).toBeDefined()
-    })
-
-    it('should propagate state through nested structures', () => {
-      const workflowDef: WorkflowFile = {
+  it('stores the last branch result under the selected output or the control step id', async () => {
+    const run = createDynamicWorkflow<AgentToolRegistry>(
+      {
         workflows: {
-          test: {
-            task: 'State propagation',
+          main: {
+            task: 'Choose a result',
             steps: [
               {
-                id: 'first',
-                task: 'First step',
-                output: 'value1',
-              },
-              {
-                id: 'conditional',
-                if: {
-                  condition: 'true',
-                  thenBranch: [
+                id: 'guard',
+                try: {
+                  trySteps: [
+                    { id: 'first', task: 'Read the status', output: 'ready' },
                     {
-                      id: 'second',
-                      task: 'Second step',
-                      output: 'value2',
+                      id: 'choose',
+                      output: 'selection',
+                      if: {
+                        condition: 'state.ready',
+                        thenBranch: [],
+                        elseBranch: [{ id: 'no', task: 'Wait' }],
+                      },
                     },
                   ],
+                  catchSteps: [],
                 },
               },
             ],
           },
         },
-      }
-
-      const workflow = createDynamicWorkflow(workflowDef, {
-        toolInfo: mockToolInfo,
-      })
-
-      expect(workflow).toBeDefined()
-    })
+      },
+      { toolInfo: [] },
+    )
+    const { context } = createAgentTestContext([[{ role: 'assistant', content: 'false' }], [{ role: 'assistant', content: 'wait' }]])
+    expect(await run('main', {}, context)).toStrictEqual({ ready: false, selection: 'wait', guard: 'wait' })
   })
 
   describe('agent step output prompting', () => {

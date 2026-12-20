@@ -1,5 +1,6 @@
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
+import { createEmptyMetrics } from './metrics'
 import type { AgentConfig, AgentState } from './types'
 
 /**
@@ -19,6 +20,15 @@ export class AgentStateManager {
    * Initialize a new agent state
    */
   async initialize(config: AgentConfig): Promise<AgentState> {
+    const metrics = {
+      ...createEmptyMetrics(),
+      resources: {
+        peakMemoryMB: 0,
+        averageCpuPercent: 0,
+        totalApiCalls: 0,
+        totalTokensUsed: 0,
+      },
+    }
     this.#state = {
       sessionId: this.#sessionId,
       currentMode: 'idle',
@@ -28,7 +38,7 @@ export class AgentStateManager {
       failedTasks: [],
       blockedTasks: [],
       executionHistory: [],
-      metrics: this.#emptyMetrics(),
+      metrics,
       timestamps: {
         startTime: Date.now(),
         lastActivity: Date.now(),
@@ -113,46 +123,5 @@ export class AgentStateManager {
     const tempPath = `${this.#stateFilePath}.tmp`
     await fs.writeFile(tempPath, JSON.stringify(this.#state, null, 2))
     await fs.rename(tempPath, this.#stateFilePath)
-  }
-
-  /**
-   * Create empty metrics object
-   */
-  #emptyMetrics() {
-    return {
-      tasksCompleted: 0,
-      tasksFailed: 0,
-      totalTasks: 0,
-      totalExecutionTime: 0,
-      averageTaskTime: 0,
-      successRate: 0,
-      git: {
-        totalCommits: 0,
-        totalFilesChanged: 0,
-        totalInsertions: 0,
-        totalDeletions: 0,
-        branchesCreated: 0,
-      },
-      tests: {
-        totalTestsRun: 0,
-        testsPassed: 0,
-        testsFailed: 0,
-        currentCoverage: 0,
-        testsAdded: 0,
-      },
-      improvements: {
-        bugsFixed: 0,
-        testsAdded: 0,
-        refactoringsCompleted: 0,
-        documentationAdded: 0,
-        qualityImprovements: 0,
-      },
-      resources: {
-        peakMemoryMB: 0,
-        averageCpuPercent: 0,
-        totalApiCalls: 0,
-        totalTokensUsed: 0,
-      },
-    }
   }
 }
