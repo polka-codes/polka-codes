@@ -38,14 +38,6 @@ export type MemoryQuery = {
 }
 
 /**
- * Query options
- */
-export type QueryOptions = {
-  operation?: 'select' | 'delete' | 'count'
-  includeMetadata?: boolean
-}
-
-/**
  * Memory operation for batch updates
  */
 export type MemoryOperation = {
@@ -104,14 +96,10 @@ export interface IMemoryStore {
     metadata?: MemoryOperation['metadata'],
   ): Promise<void>
 
-  /**
-   * Query memory with filters
-   *
-   * @param query - The query filters
-   * @param options - Query options (operation, includeMetadata)
-   * @returns Array of entries or count
-   */
-  queryMemory(query: MemoryQuery, options?: QueryOptions): Promise<MemoryEntry[] | number>
+  selectMemory(query?: MemoryQuery): Promise<MemoryEntry[]>
+  countMemory(query?: MemoryQuery): Promise<number>
+  /** Delete matching entries and return the number removed. */
+  deleteMemory(query: MemoryQuery): Promise<number>
 
   /**
    * Batch update memory

@@ -466,7 +466,7 @@ export function createPolkaCodesServerTools(logger: Logger): McpServerTool[] {
         try {
           const query = { search, type, status, priority, tags }
           if (operation === 'count') {
-            const count = await memoryStore.queryMemory(query, { operation })
+            const count = await memoryStore.countMemory(query)
             return `Found ${count} matching entries`
           }
 

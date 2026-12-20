@@ -181,12 +181,8 @@ export const getProvider = (providerOptions: ProviderOptions = {}): ToolProvider
       const data = (await memoryStore.read()) ?? {}
       return Object.keys(data)
     }
-    // For IMemoryStore, we need to query for all names in the current scope
-    const entries = await memoryStore.queryMemory({})
-    if (Array.isArray(entries)) {
-      return entries.map((e) => e.name)
-    }
-    return []
+    const entries = await memoryStore.selectMemory()
+    return entries.map((entry) => entry.name)
   }
 
   const provider: ToolProvider = {

@@ -13,8 +13,6 @@ export function getPersistentMemoryConfig(cwd?: string) {
 
 export const MEMORY_PAGE_SIZE = 1000
 
-export async function listMemoryEntries(store: IMemoryStore, query: MemoryQuery = {}) {
-  const entries = await store.queryMemory({ ...query, limit: query.limit || MEMORY_PAGE_SIZE }, { operation: 'select' })
-  if (!Array.isArray(entries)) throw new Error('Expected memory entries for select.')
-  return entries
+export function listMemoryEntries(store: IMemoryStore, query: MemoryQuery = {}) {
+  return store.selectMemory({ ...query, limit: query.limit || MEMORY_PAGE_SIZE })
 }

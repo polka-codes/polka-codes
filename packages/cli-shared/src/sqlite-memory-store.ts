@@ -5,13 +5,13 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { DatabaseStats, IMemoryStore, MemoryConfig, MemoryEntry, MemoryOperation, MemoryQuery, QueryOptions } from '@polka-codes/core'
+import type { DatabaseStats, IMemoryStore, MemoryConfig, MemoryEntry, MemoryOperation, MemoryQuery } from '@polka-codes/core'
 import { DEFAULT_MEMORY_CONFIG, resolveHomePath } from '@polka-codes/core'
 import initSqlJs, { type Database, type SqlJsStatic } from 'sql.js'
 import { FileLock } from './file-lock.js'
 
 // Re-export types from core for convenience
-export type { MemoryEntry, MemoryOperation, MemoryQuery, QueryOptions }
+export type { MemoryEntry, MemoryOperation, MemoryQuery }
 
 // Check for a WASM file beside the CommonJS entrypoint before using the module
 // directory. Bun replaces import.meta.url with a source URL in CommonJS bundles.
@@ -350,56 +350,35 @@ export class SQLiteMemoryStore implements IMemoryStore {
     })
   }
 
-  /**
-   * Query memory with filters
-   */
-  async queryMemory(query: MemoryQuery = {}, options: QueryOptions = {}): Promise<MemoryEntry[] | number> {
-    // For delete operations, wrap in transaction to ensure persistence
-    if (options.operation === 'delete') {
-      return this.transaction(async () => {
-        const db = await this.#getDatabase()
-        const { sql, params } = this.buildQuery(query)
-        const deleteSql = `DELETE FROM memory_entries WHERE id IN (SELECT id FROM (${sql}))`
-        const stmt = db.prepare(deleteSql)
-        stmt.bind(params)
-        stmt.step()
-        stmt.free()
-        return db.getRowsModified()
-      })
-    }
-
+  async selectMemory(query: MemoryQuery = {}): Promise<MemoryEntry[]> {
     const db = await this.#getDatabase()
-    const { sql, params } = this.buildQuery(query)
-
-    if (options.operation === 'count') {
-      const countSql = `SELECT COUNT(*) as count FROM (${sql})`
-      const stmt = db.prepare(countSql)
-      stmt.bind(params)
-      let count = 0
-      if (stmt.step()) {
-        const row = stmt.getAsObject()
-        count = row.count as number
-      }
+    const { sql, params } = this.#buildQuery(query)
+    const stmt = db.prepare(sql, params)
+    try {
+      const entries: MemoryEntry[] = []
+      while (stmt.step()) entries.push(stmt.getAsObject() as MemoryEntry)
+      return entries
+    } finally {
       stmt.free()
-      return count
     }
-
-    const stmt = db.prepare(sql)
-    stmt.bind(params)
-
-    const entries: MemoryEntry[] = []
-    while (stmt.step()) {
-      entries.push(stmt.getAsObject() as MemoryEntry)
-    }
-    stmt.free()
-
-    return entries
   }
 
-  /**
-   * Build SQL query safely with parameterized statements
-   */
-  private buildQuery(query: MemoryQuery): {
+  async countMemory(query: MemoryQuery = {}): Promise<number> {
+    const db = await this.#getDatabase()
+    const { sql, params } = this.#buildQuery(query)
+    return Number(db.exec(`SELECT COUNT(*) FROM (${sql})`, params)[0].values[0][0])
+  }
+
+  async deleteMemory(query: MemoryQuery): Promise<number> {
+    return this.transaction(async () => {
+      const db = await this.#getDatabase()
+      const { sql, params } = this.#buildQuery(query)
+      db.run(`DELETE FROM memory_entries WHERE id IN (SELECT id FROM (${sql}))`, params)
+      return db.getRowsModified()
+    })
+  }
+
+  #buildQuery(query: MemoryQuery): {
     sql: string
     params: Array<string | number>
   } {

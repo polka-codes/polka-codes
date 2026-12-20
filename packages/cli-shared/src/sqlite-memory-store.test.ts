@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { MemoryConfig, MemoryEntry } from '@polka-codes/core'
+import type { MemoryConfig } from '@polka-codes/core'
 import { SQLiteMemoryStore } from './sqlite-memory-store'
 
 describe('SQLiteMemoryStore', () => {
@@ -89,193 +89,147 @@ describe('SQLiteMemoryStore', () => {
       const content = await store.readMemory('test-entry')
       expect(content).toBe('Content\n - more info')
 
-      const entries = await store.queryMemory({ search: 'test-entry' }, { operation: 'select' })
-      expect(Array.isArray(entries)).toBe(true)
+      const entries = await store.selectMemory({ search: 'test-entry' })
       expect(entries).toHaveLength(1)
-      const entryArray = entries as MemoryEntry[]
-      expect(entryArray[0].entry_type).toBe('todo')
-      expect(entryArray[0].status).toBe('open')
-      expect(entryArray[0].priority).toBe('high')
-      expect(entryArray[0].tags).toBe('bug,urgent')
+      expect(entries[0].entry_type).toBe('todo')
+      expect(entries[0].status).toBe('open')
+      expect(entries[0].priority).toBe('high')
+      expect(entries[0].tags).toBe('bug,urgent')
     })
   })
 
   describe('Query Functionality', () => {
     beforeEach(async () => {
-      // Setup test data with delays to ensure unique timestamps
-      await store.updateMemory('replace', 'todo-1', 'Fix login bug', {
-        entry_type: 'todo',
-        status: 'open',
-        priority: 'high',
-        tags: 'bug,auth',
-      })
-      await new Promise((resolve) => setTimeout(resolve, 2))
-      await store.updateMemory('replace', 'todo-2', 'Add tests', {
-        entry_type: 'todo',
-        status: 'open',
-        priority: 'medium',
-        tags: 'testing',
-      })
-      await new Promise((resolve) => setTimeout(resolve, 2))
-      await store.updateMemory('replace', 'todo-3', 'Refactor code', {
-        entry_type: 'todo',
-        status: 'done',
-        priority: 'low',
-        tags: 'cleanup',
-      })
-      await new Promise((resolve) => setTimeout(resolve, 2))
-      await store.updateMemory('replace', 'bug-1', 'Security issue', {
-        entry_type: 'bug',
-        status: 'open',
-        priority: 'critical',
-        tags: 'security',
-      })
-      await new Promise((resolve) => setTimeout(resolve, 2))
-      await store.updateMemory('replace', 'note-1', 'Meeting notes', {
-        entry_type: 'note',
-        status: undefined,
-        priority: undefined,
-        tags: 'documentation',
-      })
+      await store.batchUpdateMemory([
+        {
+          operation: 'replace',
+          name: 'todo-1',
+          content: 'Fix login bug',
+          metadata: { entry_type: 'todo', status: 'open', priority: 'high', tags: 'bug,auth', updated_at: 1 },
+        },
+        {
+          operation: 'replace',
+          name: 'todo-2',
+          content: 'Add tests',
+          metadata: { entry_type: 'todo', status: 'open', priority: 'medium', tags: 'testing', updated_at: 2 },
+        },
+        {
+          operation: 'replace',
+          name: 'todo-3',
+          content: 'Refactor code',
+          metadata: { entry_type: 'todo', status: 'done', priority: 'low', tags: 'cleanup', updated_at: 3 },
+        },
+        {
+          operation: 'replace',
+          name: 'bug-1',
+          content: 'Security issue',
+          metadata: { entry_type: 'bug', status: 'open', priority: 'critical', tags: 'security', updated_at: 4 },
+        },
+        {
+          operation: 'replace',
+          name: 'note-1',
+          content: 'Meeting notes',
+          metadata: { entry_type: 'note', tags: 'documentation', updated_at: 5 },
+        },
+      ])
     })
 
     it('should query all entries', async () => {
-      const entries = await store.queryMemory({}, { operation: 'select' })
+      const entries = await store.selectMemory()
       expect(entries).toHaveLength(5)
     })
 
     it('should filter by type', async () => {
-      const todos = await store.queryMemory({ type: 'todo' }, { operation: 'select' })
+      const todos = await store.selectMemory({ type: 'todo' })
       expect(todos).toHaveLength(3)
 
-      const bugs = await store.queryMemory({ type: 'bug' }, { operation: 'select' })
+      const bugs = await store.selectMemory({ type: 'bug' })
       expect(bugs).toHaveLength(1)
     })
 
     it('should filter by status', async () => {
-      const open = await store.queryMemory({ status: 'open' }, { operation: 'select' })
+      const open = await store.selectMemory({ status: 'open' })
       expect(open).toHaveLength(3)
 
-      const done = await store.queryMemory({ status: 'done' }, { operation: 'select' })
+      const done = await store.selectMemory({ status: 'done' })
       expect(done).toHaveLength(1)
     })
 
     it('should filter by priority', async () => {
-      const high = await store.queryMemory({ priority: 'high' }, { operation: 'select' })
+      const high = await store.selectMemory({ priority: 'high' })
       expect(high).toHaveLength(1)
 
-      const critical = await store.queryMemory({ priority: 'critical' }, { operation: 'select' })
+      const critical = await store.selectMemory({ priority: 'critical' })
       expect(critical).toHaveLength(1)
     })
 
     it('should filter by tags', async () => {
-      const bugs = await store.queryMemory({ tags: 'bug' }, { operation: 'select' })
+      const bugs = await store.selectMemory({ tags: 'bug' })
       expect(bugs).toHaveLength(1)
     })
 
     it('should search in content and name', async () => {
-      const results = await store.queryMemory({ search: 'login' }, { operation: 'select' })
-      expect(Array.isArray(results)).toBe(true)
+      const results = await store.selectMemory({ search: 'login' })
       expect(results).toHaveLength(1)
-      const resultArray = results as MemoryEntry[]
-      expect(resultArray[0].name).toBe('todo-1')
+      expect(results[0].name).toBe('todo-1')
     })
 
     it('should combine multiple filters', async () => {
-      const results = await store.queryMemory({ type: 'todo', status: 'open' }, { operation: 'select' })
-      expect(Array.isArray(results)).toBe(true)
+      const results = await store.selectMemory({ type: 'todo', status: 'open' })
       expect(results).toHaveLength(2)
     })
 
-    it('should sort results', async () => {
-      const results = await store.queryMemory({ sortBy: 'updated', sortOrder: 'desc' }, { operation: 'select' })
-      expect(Array.isArray(results)).toBe(true)
-      expect(results).toHaveLength(5)
-      const resultArray = results as MemoryEntry[]
-      // Last created should be first
-      expect(resultArray[0].name).toBe('note-1')
-    })
-
-    it('should limit results', async () => {
-      const results = await store.queryMemory({ limit: 2 }, { operation: 'select' })
-      expect(Array.isArray(results)).toBe(true)
-      expect(results).toHaveLength(2)
-    })
-
-    it('should offset results', async () => {
-      const page1 = await store.queryMemory({ limit: 2, offset: 0 }, { operation: 'select' })
-      const page2 = await store.queryMemory({ limit: 2, offset: 2 }, { operation: 'select' })
-
-      expect(Array.isArray(page1)).toBe(true)
-      expect(Array.isArray(page2)).toBe(true)
-      expect(page1).toHaveLength(2)
-      expect(page2).toHaveLength(2)
-      const page1Array = page1 as MemoryEntry[]
-      const page2Array = page2 as MemoryEntry[]
-      expect(page1Array[0].name).not.toBe(page2Array[0].name)
-    })
-
-    it('should count results', async () => {
-      const count = await store.queryMemory({ type: 'todo' }, { operation: 'count' })
-      expect(count).toBe(3)
+    it('selects, counts and deletes the same sorted page of matching entries', async () => {
+      const query = { type: 'todo', sortBy: 'updated', sortOrder: 'desc', limit: 1, offset: 1 } as const
+      expect(await store.countMemory({ type: 'todo' })).toBe(3)
+      expect((await store.selectMemory(query)).map((entry) => entry.name)).toEqual(['todo-2'])
+      expect(await store.countMemory(query)).toBe(1)
+      expect(await store.deleteMemory(query)).toBe(1)
+      await store.close()
+      const remaining = await store.selectMemory({ sortBy: 'updated' })
+      expect(remaining.map((entry) => entry.name)).toEqual(['note-1', 'bug-1', 'todo-3', 'todo-1'])
     })
   })
 
   describe('Security and Validation', () => {
     it('should reject empty type', async () => {
-      await expect(async () => {
-        await store.queryMemory({ type: '  ' }, { operation: 'select' })
-      }).toThrow('Type cannot be empty')
+      await expect(store.selectMemory({ type: '  ' })).rejects.toThrow('Type cannot be empty')
     })
 
     it('should reject invalid priority', async () => {
-      await expect(async () => {
-        await store.queryMemory({ priority: 'invalid' }, { operation: 'select' })
-      }).toThrow('Invalid priority')
+      await expect(store.selectMemory({ priority: 'invalid' })).rejects.toThrow('Invalid priority')
     })
 
     it('should reject invalid tags', async () => {
-      await expect(async () => {
-        await store.queryMemory({ tags: '   ' }, { operation: 'select' })
-      }).toThrow('Tags cannot be empty')
+      await expect(store.selectMemory({ tags: '   ' })).rejects.toThrow('Tags cannot be empty')
     })
 
     it('should reject invalid limit', async () => {
-      await expect(async () => {
-        await store.queryMemory({ limit: -1 }, { operation: 'select' })
-      }).toThrow('Limit must be between 1 and 10000')
+      await expect(store.selectMemory({ limit: -1 })).rejects.toThrow('Limit must be between 1 and 10000')
 
-      await expect(async () => {
-        await store.queryMemory({ limit: 10001 }, { operation: 'select' })
-      }).toThrow('Limit must be between 1 and 10000')
+      await expect(store.selectMemory({ limit: 10001 })).rejects.toThrow('Limit must be between 1 and 10000')
     })
 
     it('should reject invalid offset', async () => {
-      await expect(async () => {
-        await store.queryMemory({ offset: -1 }, { operation: 'select' })
-      }).toThrow('Offset must be >= 0')
+      await expect(store.selectMemory({ offset: -1 })).rejects.toThrow('Offset must be >= 0')
     })
 
     it('should reject invalid sortBy', async () => {
-      await expect(async () => {
-        await store.queryMemory({ sortBy: 'invalid' as any }, { operation: 'select' })
-      }).toThrow('Invalid sortBy')
+      // @ts-expect-error JavaScript callers can supply unsupported sorting options.
+      await expect(store.selectMemory({ sortBy: 'invalid' })).rejects.toThrow('Invalid sortBy')
     })
 
     it('should reject invalid sortOrder', async () => {
-      await expect(async () => {
-        await store.queryMemory({ sortBy: 'created', sortOrder: 'invalid' as any }, { operation: 'select' })
-      }).toThrow('Invalid sortOrder')
+      // @ts-expect-error JavaScript callers can supply unsupported sorting options.
+      await expect(store.selectMemory({ sortBy: 'created', sortOrder: 'invalid' })).rejects.toThrow('Invalid sortOrder')
     })
 
-    it('should sanitize search terms to prevent LIKE injection', async () => {
-      await store.updateMemory('replace', 'test-1', 'Test content', {
-        entry_type: 'note',
-      })
-
-      // This should not cause SQL errors
-      const results = await store.queryMemory({ search: '%_' }, { operation: 'select' })
-      expect(Array.isArray(results)).toBe(true)
+    it('matches LIKE wildcards literally in names and content', async () => {
+      await store.updateMemory('replace', 'plain', 'Test content')
+      await store.updateMemory('replace', 'literal', 'Text with %_ characters')
+      await store.updateMemory('replace', 'name%_', 'Text')
+      const results = await store.selectMemory({ search: '%_', sortBy: 'name', sortOrder: 'asc' })
+      expect(results.map((entry) => entry.name)).toEqual(['literal', 'name%_'])
     })
   })
 
@@ -328,14 +282,12 @@ describe('SQLiteMemoryStore', () => {
 
       await Promise.all(operations)
 
-      const entries = await store.queryMemory({}, { operation: 'select' })
+      const entries = await store.selectMemory()
       expect(entries).toHaveLength(10)
     })
 
     it('should handle empty content error', async () => {
-      await expect(async () => {
-        await store.updateMemory('replace', 'test', '', { entry_type: 'note' })
-      }).toThrow()
+      await expect(store.updateMemory('replace', 'test', '', { entry_type: 'note' })).rejects.toThrow()
     })
 
     it('should handle default topic name', async () => {
@@ -403,18 +355,16 @@ describe('SQLiteMemoryStore', () => {
           const expectedScopes = scope === undefined && currentScope === 'global' ? scopes : [scope === 'global' ? 'global' : currentScope]
           const reader = new SQLiteMemoryStore(config, currentScope)
           try {
-            const entries = await reader.queryMemory({ scope })
-            if (!Array.isArray(entries)) throw new Error('Expected memory entries')
+            const entries = await reader.selectMemory({ scope })
             expect(entries.map((entry) => entry.scope).sort()).toEqual([...expectedScopes].sort())
-            expect(await reader.queryMemory({ scope }, { operation: 'count' })).toBe(expectedScopes.length)
-            expect(await reader.queryMemory({ scope }, { operation: 'delete' })).toBe(expectedScopes.length)
+            expect(await reader.countMemory({ scope })).toBe(expectedScopes.length)
+            expect(await reader.deleteMemory({ scope })).toBe(expectedScopes.length)
           } finally {
             await reader.close()
           }
           const reopened = new SQLiteMemoryStore(config, 'global')
           try {
-            const entries = await reopened.queryMemory({})
-            if (!Array.isArray(entries)) throw new Error('Expected memory entries')
+            const entries = await reopened.selectMemory()
             expect(entries.map((entry) => entry.scope).sort()).toEqual(scopes.filter((item) => !expectedScopes.includes(item)).sort())
           } finally {
             await reopened.close()
@@ -478,27 +428,22 @@ describe('SQLiteMemoryStore', () => {
     })
 
     it('should filter by exact tag match', async () => {
-      const results = await store.queryMemory({ tags: 'fix-bug' }, { operation: 'select' })
-      expect(Array.isArray(results)).toBe(true)
+      const results = await store.selectMemory({ tags: 'fix-bug' })
       expect(results).toHaveLength(2)
-      const resultsArray = results as MemoryEntry[]
-      expect(resultsArray.map((r) => r.name)).toContain('entry1')
-      expect(resultsArray.map((r) => r.name)).toContain('entry2')
+      expect(results.map((r) => r.name)).toContain('entry1')
+      expect(results.map((r) => r.name)).toContain('entry2')
     })
 
     it('should filter by tag at beginning of comma list', async () => {
-      const results = await store.queryMemory({ tags: 'high-priority' }, { operation: 'select' })
-      expect(Array.isArray(results)).toBe(true)
+      const results = await store.selectMemory({ tags: 'high-priority' })
       expect(results).toHaveLength(2)
-      const resultsArray = results as MemoryEntry[]
-      expect(resultsArray.map((r) => r.name)).toContain('entry2')
-      expect(resultsArray.map((r) => r.name)).toContain('entry3')
+      expect(results.map((r) => r.name)).toContain('entry2')
+      expect(results.map((r) => r.name)).toContain('entry3')
     })
 
     it('should not match partial tags', async () => {
       // Should not match "fix-bug" when searching for "bug"
-      const results = await store.queryMemory({ tags: 'bug' }, { operation: 'select' })
-      expect(Array.isArray(results)).toBe(true)
+      const results = await store.selectMemory({ tags: 'bug' })
       expect(results).toHaveLength(0)
     })
 
@@ -508,11 +453,9 @@ describe('SQLiteMemoryStore', () => {
         tags: 'fix bug',
       })
 
-      const results = await store.queryMemory({ tags: 'fix bug' }, { operation: 'select' })
-      expect(Array.isArray(results)).toBe(true)
+      const results = await store.selectMemory({ tags: 'fix bug' })
       expect(results).toHaveLength(1)
-      const resultArray = results as MemoryEntry[]
-      expect(resultArray[0].name).toBe('entry5')
+      expect(results[0].name).toBe('entry5')
     })
   })
 
@@ -551,28 +494,21 @@ describe('SQLiteMemoryStore', () => {
       ])
 
       // Verify all updates were applied
-      const entry1 = await store.queryMemory({ search: 'entry1' }, { operation: 'select' })
-      const entry2 = await store.queryMemory({ search: 'entry2' }, { operation: 'select' })
-      const entry3 = await store.queryMemory({ search: 'entry3' }, { operation: 'select' })
-
-      expect(Array.isArray(entry1)).toBe(true)
-      expect(Array.isArray(entry2)).toBe(true)
-      expect(Array.isArray(entry3)).toBe(true)
+      const entry1 = await store.selectMemory({ search: 'entry1' })
+      const entry2 = await store.selectMemory({ search: 'entry2' })
+      const entry3 = await store.selectMemory({ search: 'entry3' })
 
       expect(entry1).toHaveLength(1)
-      const entry1Array = entry1 as MemoryEntry[]
-      expect(entry1Array[0].content).toBe('Updated Content 1')
-      expect(entry1Array[0].tags).toBe('updated-tag1')
+      expect(entry1[0].content).toBe('Updated Content 1')
+      expect(entry1[0].tags).toBe('updated-tag1')
 
       expect(entry2).toHaveLength(1)
-      const entry2Array = entry2 as MemoryEntry[]
-      expect(entry2Array[0].content).toBe('Updated Content 2')
-      expect(entry2Array[0].tags).toBe('updated-tag2')
+      expect(entry2[0].content).toBe('Updated Content 2')
+      expect(entry2[0].tags).toBe('updated-tag2')
 
       expect(entry3).toHaveLength(1)
-      const entry3Array = entry3 as MemoryEntry[]
-      expect(entry3Array[0].content).toBe('New Content 3')
-      expect(entry3Array[0].tags).toBe('tag3')
+      expect(entry3[0].content).toBe('New Content 3')
+      expect(entry3[0].tags).toBe('tag3')
     })
 
     it('should support atomic rename using batch operations', async () => {
@@ -596,20 +532,16 @@ describe('SQLiteMemoryStore', () => {
       ])
 
       // Verify rename worked and metadata was preserved
-      const oldEntry = await store.queryMemory({ search: 'old-name' }, { operation: 'select' })
-      const newEntry = await store.queryMemory({ search: 'new-name' }, { operation: 'select' })
-
-      expect(Array.isArray(oldEntry)).toBe(true)
-      expect(Array.isArray(newEntry)).toBe(true)
+      const oldEntry = await store.selectMemory({ search: 'old-name' })
+      const newEntry = await store.selectMemory({ search: 'new-name' })
 
       expect(oldEntry).toHaveLength(0)
       expect(newEntry).toHaveLength(1)
-      const newEntryArray = newEntry as MemoryEntry[]
-      expect(newEntryArray[0].content).toBe('Content')
-      expect(newEntryArray[0].entry_type).toBe('note')
-      expect(newEntryArray[0].status).toBe('active')
-      expect(newEntryArray[0].priority).toBe('high')
-      expect(newEntryArray[0].tags).toBe('important')
+      expect(newEntry[0].content).toBe('Content')
+      expect(newEntry[0].entry_type).toBe('note')
+      expect(newEntry[0].status).toBe('active')
+      expect(newEntry[0].priority).toBe('high')
+      expect(newEntry[0].tags).toBe('important')
     })
   })
 
