@@ -50,6 +50,35 @@ Before a host can resolve dependencies, it can check a generated definition loca
 
 For an entry with an input contract, validate `callInput(program.input, argument)` against `workflowContract(program.input, contracts)`. This matches the runtime's handling of omitted arguments for object contracts.
 
+## Iterate over models
+
+A host can offer several distinct models for a tier. This example takes a diff as `input.task`, asks up to three models to review it independently and passes their reports to one final prompt.
+
+```yaml
+name: collaborative-review
+input: { task: string }
+steps:
+  - each: { models: advanced, limit: 3 }
+    async: true
+    id: reviews
+    do:
+      - prompt: Review the supplied diff independently. Cite evidence for each defect.
+        input: $input.task
+  - prompt: Verify the reports against the diff, resolve disagreements and remove duplicates.
+    input: { diff: $input.task, reviews: $reviews }
+return: $
+```
+
+Use a literal tier (`lite`, `standard`, `advanced` or `vision`) and a positive integer limit. The host controls concurrency through `next(capacity)`. Reading `$reviews` waits for the branches and preserves selection order. Omit `async` for serial execution. Both `$item` and `$index` expose only the zero-based ordinal.
+
+Prompts and calls inherit the iteration's choice, including through ordinary loops and child workflows. A child workflow's default yields to this choice. An explicit prompt or call model clears the binding even for the same tier. An effort-only override retains it. Nested model loops temporarily replace the choice. Hooks keep their owner's selection.
+
+### Host contract
+
+1. Declare supported tiers at link time, for example `catalog.modelTiers = new Set(['advanced'])`. Hosts without this capability, including the current CLI, reject model loops before execution.
+2. Handle the new `selectModels` operation in the request switch. Once per loop entry, filter eligible routes, deduplicate by underlying model and take up to `operation.limit` in priority order for `operation.tier`. Settle with an ordered array of distinct, nonblank, opaque references. If none qualify, return an actionable error. The engine rejects empty, malformed or oversized lists.
+3. Honor `operation.selection.modelRef` for prompts and `operation.invocation.selection?.modelRef` for native calls. Keep the mapping private and stable across resume. Reconcile an outstanding selection by request ID like other operations. If a pinned model becomes unavailable or unauthorized, fail explicitly. Keep references and credentials out of logs, public results and error messages.
+
 ## Compatibility
 
 YAML is the authoring format. Keep the source and namespace together. A compiled `Program` contains line-numbered instructions, loop jumps and expression bindings. A linked bundle pins the reachable programs for its entry. Treat both as immutable and use them with the same package version. Recompile and relink from source when upgrading or changing catalogs. Serialized programs from other versions are outside this contract.

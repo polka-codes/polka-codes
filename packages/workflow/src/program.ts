@@ -19,6 +19,13 @@ const duration = z.string().regex(/^[1-9]\d*(ms|s|m|h|d)$/)
 const list = z.array(text)
 const block = z.array(z.unknown()).min(1)
 export const modelSchema = z.enum(['default', 'auto', 'lite', 'standard', 'advanced', 'vision'])
+const tier = modelSchema.exclude(['default', 'auto'])
+export type ModelTier = z.infer<typeof tier>
+const modelSource = z.strictObject({ models: tier, limit: z.number().int().positive() })
+const eachSource = z.union([expression, z.array(valueSchema), modelSource], {
+  error: `Expected a list, expression or { models: ${tier.options.join(' | ')}, limit: positive integer }`,
+})
+export type EachSource = z.infer<typeof eachSource>
 const selection = {
   model: z.union([modelSchema, expression]).optional(),
   effort: z.enum(['default', 'high', 'xhigh']).optional(),
@@ -91,7 +98,13 @@ export const stepSchema = z.discriminatedUnion('op', [
   z.strictObject({ ...common, op: z.literal('sleep'), sleep: duration }),
   z.strictObject({ ...common, op: z.literal('while'), while: condition, do: block, maxIterations }),
   z.strictObject({ ...common, op: z.literal('repeat'), repeat: block, until: condition, maxIterations }),
-  z.strictObject({ ...common, op: z.literal('each'), each: z.union([expression, z.array(valueSchema)]), do: block, async: asyncFlag }),
+  z.strictObject({
+    ...common,
+    op: z.literal('each'),
+    each: eachSource,
+    do: block,
+    async: asyncFlag,
+  }),
   z.strictObject({
     ...common,
     op: z.literal('waitUntil'),
@@ -101,6 +114,10 @@ export const stepSchema = z.discriminatedUnion('op', [
     timeout: duration.optional(),
   }),
 ])
+
+export function isModelSource(source: EachSource): source is z.infer<typeof modelSource> {
+  return typeof source === 'object' && !Array.isArray(source)
+}
 
 export type SourceStep = z.infer<typeof stepSchema>
 type Loop = Extract<SourceStep, { op: 'while' | 'repeat' | 'each' | 'waitUntil' }>
@@ -118,6 +135,8 @@ export type Program = Omit<WorkflowSourceDefinition, 'steps' | 'hooks'> & {
 
 export type Selection<Model extends string = z.infer<typeof modelSchema>> = {
   model?: Model
+  /** Host-only binding. Never accepted from YAML. */
+  modelRef?: string
   effort?: Program['effort']
 }
 
@@ -126,7 +145,12 @@ export type Selection<Model extends string = z.infer<typeof modelSchema>> = {
 export function applySelection<M extends string>(base: Selection<M>, override: Selection<M>): Selection<M | 'default'> {
   const previous = base.model ?? 'default'
   const model = override.model ?? previous
-  return { model, effort: override.effort ?? (model === previous ? base.effort : undefined) }
+  const modelRef = override.model === undefined ? base.modelRef : override.modelRef
+  return {
+    model,
+    effort: override.effort ?? (model === previous ? base.effort : undefined),
+    ...(modelRef === undefined ? {} : { modelRef }),
+  }
 }
 
 // Only a single prompt returning its result unchanged inherits the workflow

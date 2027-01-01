@@ -1,5 +1,5 @@
 import type { Catalog, WorkflowBundle } from '../bundle.js'
-import type { Program, Selection, Value } from '../program.js'
+import type { ModelTier, Program, Selection, Value } from '../program.js'
 import type { Result } from '../result.js'
 
 export type Runtime = {
@@ -53,13 +53,13 @@ export type Scope = {
   names: Record<string, Slot>
 }
 
-export type Loop = {
+export type EachItems = { tier: ModelTier; items: string[] } | { tier?: undefined; items: Value[] }
+export type Loop = (EachItems | { tier?: undefined; items?: undefined }) & {
   start: number
   scope: Scope
   index: number
   label?: string
   retryInstruction?: string
-  items?: Value[]
   results?: Value[]
   handles?: string[]
   failure?: string
@@ -95,6 +95,7 @@ export type WorkflowLimit = {
 }
 
 export type Operation =
+  | { op: 'selectModels'; tier: ModelTier; limit: number }
   | { op: 'evaluate'; expression: string; bindings: Record<string, Value> }
   | {
       op: 'prompt'
@@ -168,6 +169,13 @@ export function* perform(action: StepEffect): Effects<Resolved> {
   if (!result.success) throw new OperationFailure(result.error)
   if (!('value' in result.data)) throw new Error('Expected a resolved operation result')
   return result.data
+}
+
+// A captured block can change models without changing the workflow that owns a hook.
+export function hookOwners({ program, frame }: StepContext): Invocation['owners'] {
+  if (!program.hooks || frame.hook) return frame.owners
+  const selection = frame.owners?.[frame.name]?.selection ?? frame.selection
+  return { ...frame.owners, [frame.name]: { state: frame.state, selection } }
 }
 
 export function currentScope(frame: Frame): Scope {

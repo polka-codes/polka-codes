@@ -269,3 +269,44 @@ it('checks escaped dollar literals against the value the host will receive', () 
   expect(link('$$10').success).toBe(false)
   expect(link('$input.label').success).toBe(true)
 })
+
+it('links only literal, supported model tiers and checks nested calls in their effective scope', () => {
+  for (const source of [
+    'models: default, limit: 1',
+    'models: auto, limit: 1',
+    'models: $input, limit: 1',
+    'models: provider/model, limit: 2',
+    'models: lite, limit: 1, extra: 1',
+    'models: lite, limit: 0',
+    'models: lite',
+  ]) {
+    const result = compileWorkflow(`name: main\nsteps:\n  - each: { ${source} }\n    do: [repo/child]`)
+    expect(result).toMatchObject({ success: false, error: expect.stringContaining('Line 3:') })
+  }
+  const definitions = [
+    `name: main
+model: advanced
+steps:
+  - tool: write
+  - repo/child
+  - each: { models: advanced, limit: 3 }
+    do: [repo/child]
+  - prompt: Summarize`,
+    'name: child\nsteps: [repo/leaf]',
+    'name: leaf\nmodel: lite\nprompt: Inspect',
+  ].map((source) => ({ source: 'repo' as const, program: parse(source) }))
+  const tools = new Set(['write'])
+  expect(linkWorkflows('repo/main', definitions, { tools })).toMatchObject({ success: false, error: expect.stringContaining('advanced') })
+  const models: (string | undefined)[] = []
+  unwrap(
+    linkWorkflows('repo/main', definitions, {
+      tools,
+      modelTiers: new Set(['advanced']),
+      checkModel: ({ model }) => {
+        models.push(model)
+        return undefined
+      },
+    }),
+  )
+  expect(models).toEqual(['lite', 'advanced', 'advanced'])
+})

@@ -5,6 +5,7 @@ import {
   type ContextEntry,
   currentScope,
   type Effects,
+  type Frame,
   type Invocation,
   perform,
   type Resolved,
@@ -45,6 +46,15 @@ function* selection(context: StepContext, source: Selection<string>): Effects<Se
   return { model, effort: source.effort }
 }
 
+// Async blocks capture this value. Serial loops derive it from their active cursor.
+export function activeSelection(frame: Frame): Selection {
+  let current = frame.selection ?? {}
+  for (const loop of frame.loops) {
+    if (loop.tier) current = applySelection(current, { model: loop.tier, modelRef: loop.items[loop.index] })
+  }
+  return current
+}
+
 export function* defaults(context: StepContext): Effects<Selection> {
   return applySelection(yield* selection(context, context.program), context.frame.selection ?? {})
 }
@@ -70,7 +80,7 @@ export function* operation(context: StepContext, step: Action): Effects<Slot> {
         extra: input,
         context:
           extraContext === null ? (frame.context ?? null) : frame.context === undefined ? extraContext : [frame.context, extraContext],
-        selection: applySelection(frame.selection ?? {}, yield* selection(context, step)),
+        selection: applySelection(activeSelection(frame), yield* selection(context, step)),
         tools,
         skills: step.skills ?? program.skills ?? [],
         output: promptOutput(step, frame.hook ? undefined : program),
@@ -78,14 +88,17 @@ export function* operation(context: StepContext, step: Action): Effects<Slot> {
       return { value: validate(context, step.output, result.value, 'prompt result') }
     }
     case 'call': {
+      const extraContext = step.context === undefined ? undefined : yield* resolve(program, frame, step.context)
+      const active = activeSelection(frame)
+      const override = yield* selection(context, step)
       const invocation: Invocation = {
         name: step.call,
         input,
         policies: frame.policies,
         readonly,
         polling,
-        context: step.context === undefined ? undefined : yield* resolve(program, frame, step.context),
-        selection: yield* selection(context, step),
+        context: extraContext,
+        selection: active.modelRef && !override.model ? applySelection(active, override) : override,
       }
       if (step.async) {
         const tolerate = step.onError === 'continue'

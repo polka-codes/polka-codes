@@ -14,6 +14,7 @@ export { callInput, type NamedContracts, workflowContract } from './contract.js'
 export {
   expression,
   type Instruction,
+  type ModelTier,
   type Program,
   qualifiedName,
   type Selection,

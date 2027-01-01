@@ -1,5 +1,5 @@
 import { callInput, type NamedContracts, workflowContract } from './contract.js'
-import { applySelection, type Instruction, type Program, qualifiedName, type Selection } from './program.js'
+import { applySelection, type Instruction, isModelSource, type ModelTier, type Program, qualifiedName, type Selection } from './program.js'
 import { err, ok, type Result } from './result.js'
 
 export type WorkflowSource = 'system' | 'user' | 'repo' | 'task'
@@ -14,6 +14,7 @@ export type WorkflowBundle = {
 }
 
 export type Catalog = {
+  modelTiers?: ReadonlySet<ModelTier>
   contracts?: NamedContracts
   // These names identify supplied implementations. Permission is checked again at invocation.
   tools?: ReadonlySet<string>
@@ -87,7 +88,7 @@ export async function loadWorkflows(
 
 type Resolve<T> = Generator<string, T, Program | undefined>
 type Access = 'writable' | 'readonly' | 'polling'
-type Visit = { hook?: string; event?: string; inherited?: Access; override?: Selection<string> }
+type Visit = { hook?: string; event?: string; inherited?: Access; override?: Selection<string>; bound?: boolean }
 
 // Build time supplies an in-memory map. At runtime the same traversal requests
 // only reachable programs, leaving durable reads and interruption with the host.
@@ -96,7 +97,7 @@ function* resolveBundle(entry: string, catalog: Catalog, policies: readonly stri
   const contracts = catalog.contracts ?? new Map()
   const pinned = new Map<string, Program>()
   const specialists = new Map<string, Program>()
-  const stack = new Map<string, Selection<string>>()
+  const stack = new Map<string, { selection: Selection<string>; bound: boolean }>()
   const checked = new Set<string>()
   let location = entry
 
@@ -122,12 +123,14 @@ function* resolveBundle(entry: string, catalog: Catalog, policies: readonly stri
     if (stack.has(key)) throw new Error(`Recursive workflow: ${[...stack.keys(), key].join(' → ')}`)
     const scope = program.hooks && !parents.includes(name) ? [...parents, name] : parents
     // A hook runs with its owner's selection even if a child emitted it.
-    const selection = (hook ? stack.get(name) : undefined) ?? applySelection(program, override)
-    const scopeKey = JSON.stringify([key, event, inherited, selection, scope.map((owner) => [owner, stack.get(owner)])])
+    const owner = hook ? stack.get(name) : undefined
+    const selection = owner?.selection ?? applySelection(program, override)
+    const inheritedBinding = owner?.bound ?? options.bound ?? false
+    const scopeKey = JSON.stringify([key, event, inherited, selection, inheritedBinding, scope.map((owner) => [owner, stack.get(owner)])])
     if (checked.has(scopeKey)) return
     const caller = location
     location = key
-    stack.set(key, selection)
+    stack.set(key, { selection, bound: inheritedBinding })
     const allowed = agentTools(program.tools, catalog)
     if (program.input !== undefined) workflowContract(program.input, contracts)
     validateWorkflowOutput(program, contracts)
@@ -143,6 +146,7 @@ function* resolveBundle(entry: string, catalog: Catalog, policies: readonly stri
       for (const binding of catalog.hooks?.get(operation) ?? []) yield* visitHook(binding)
     }
     const steps: Instruction[] = hook ? (program.hooks?.[hook] ?? []) : program.steps
+    const modelLoops: { end: number; selection: Selection<string> }[] = []
     let pollEnd = inherited === 'polling' ? steps.length : 0
     let readonlyEnd = inherited === 'readonly' || program.permissions?.includes('readonly') ? steps.length : 0
     for (const [index, step] of steps.entries()) {
@@ -155,17 +159,29 @@ function* resolveBundle(entry: string, catalog: Catalog, policies: readonly stri
       if (step.op === 'waitUntil') pollEnd = Math.max(pollEnd, step.end)
       const issue = catalog.checkStep?.(step, program, event, access !== 'writable')
       if (issue) throw new Error(issue)
+      if (modelLoops.at(-1)?.end === index) modelLoops.pop()
+      const loop = modelLoops.at(-1)
+      const active = loop?.selection ?? selection
       switch (step.op) {
+        case 'each':
+          if (isModelSource(step.each)) {
+            const { models } = step.each
+            if (!catalog.modelTiers?.has(models)) throw new Error(`This host does not support model iteration for tier "${models}".`)
+            modelLoops.push({ end: step.end - 1, selection: applySelection(active, { model: models }) })
+          }
+          break
         case 'call': {
+          const bound = (!!loop || inheritedBinding) && step.model === undefined
+          const override = bound ? applySelection(active, step) : step
           const target = catalog.native?.get(step.call)
           if (target !== undefined) {
             if (target) {
-              checkModel(step)
+              checkModel(override)
               specialists.set(step.call, target)
             }
             yield* visitOperation(step.call)
           } else {
-            yield* visit(step.call, scope, { event, inherited: access, override: step })
+            yield* visit(step.call, scope, { event, inherited: access, override, bound })
             const input = pinned.get(step.call)?.input
             if (input !== undefined && !workflowContract(input, contracts, true).safeParse(callInput(input, step.input)).success)
               throw new Error(`Invalid input for ${step.call}`)
@@ -180,7 +196,7 @@ function* resolveBundle(entry: string, catalog: Catalog, policies: readonly stri
           for (const skill of step.skills ?? program.skills ?? []) {
             if (!catalog.skills?.has(skill)) throw new Error(`Unknown skill ${skill}`)
           }
-          checkModel(applySelection(selection, step))
+          checkModel(applySelection(active, step))
           for (const tool of promptAgentTools(step, allowed, catalog)) yield* visitOperation(tool)
           if (step.output !== undefined) workflowContract(step.output, contracts)
           break

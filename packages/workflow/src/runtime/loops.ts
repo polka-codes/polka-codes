@@ -1,10 +1,13 @@
-import type { Instruction, LoopInstruction, Value } from '../program.js'
+import { z } from 'zod'
+import { type EachSource, type Instruction, isModelSource, type LoopInstruction, type Value } from '../program.js'
 import type { Result } from '../result.js'
 import {
   continued,
   currentScope,
+  type EachItems,
   type Effects,
   type Frame,
+  hookOwners,
   type Invocation,
   type Loop,
   type Observation,
@@ -15,7 +18,7 @@ import {
   type Slot,
   type StepContext,
 } from './execution.js'
-import { launch, milliseconds, validateOutput } from './operations.js'
+import { activeSelection, launch, milliseconds, validateOutput } from './operations.js'
 import { condition, label, namedScope, observationOf, readSlot, resolve, visibleNames } from './values.js'
 
 export function iterationLimit(runtime: Runtime, step: Instruction) {
@@ -31,7 +34,7 @@ export function finish(frame: Frame, id: string | undefined, result: Slot, next 
 
 function capture(context: StepContext, start: number, end: number): Invocation {
   const { frame, readonly, polling } = context
-  const { name, hook, input, policies, selection } = frame
+  const { name, hook, input, policies } = frame
   // Captures contain data and handles only. Retaining earlier retry recipes here
   // would chain the entire history of a polling loop into every new checkpoint.
   const data = (slot: Slot): Slot => {
@@ -44,8 +47,8 @@ function capture(context: StepContext, start: number, end: number): Invocation {
     hook,
     input,
     policies,
-    selection,
-    owners: frame.owners,
+    selection: activeSelection(frame),
+    owners: hookOwners(context),
     readonly,
     polling,
     context: frame.context,
@@ -72,25 +75,40 @@ function* now(): Effects<number> {
 
 function* startItem(context: StepContext, step: LoopInstruction, loop: Loop, items: Value[]): Effects<void> {
   const { frame, program } = context
-  loop.scope.names = { $item: { value: items[loop.index] }, $index: { value: loop.index } }
+  loop.scope.names = { $item: { value: loop.tier ? loop.index : items[loop.index] }, $index: { value: loop.index } }
   if (step.label) {
     const child = { ...frame, loops: [...frame.loops, loop] }
     loop.label = yield* label(program, child, step.label)
   }
 }
 
+const modelRefs = z.array(z.string().regex(/\S/)).min(1)
+
+function* eachItems({ program, frame }: StepContext, source: EachSource): Effects<EachItems> {
+  if (!isModelSource(source)) {
+    const items = yield* resolve(program, frame, source)
+    if (!Array.isArray(items)) throw new Error('Expected a list for each')
+    return { items }
+  }
+  const { models: tier, limit } = source
+  const { value } = yield* perform({ op: 'selectModels', tier, limit })
+  const refs = modelRefs.safeParse(value)
+  if (!refs.success || refs.data.length > limit || new Set(refs.data).size !== refs.data.length)
+    throw new Error(`Expected 1 to ${limit} distinct model references for tier "${tier}".`)
+  return { tier, items: refs.data }
+}
+
 export function* enterLoop(context: StepContext, step: LoopInstruction): Effects<void> {
   const { frame, program, runtime } = context
   const last = currentScope(frame).last
-  const loop: Loop = { start: frame.pc, scope: { last, names: {} }, index: 0, label: frame.label }
+  let loop: Loop = { start: frame.pc, scope: { last, names: {} }, index: 0, label: frame.label }
   if (step.op === 'each') {
-    const items = yield* resolve(program, frame, step.each)
-    if (!Array.isArray(items)) throw new Error('Expected a list for each')
-    if (items.length === 0) return finish(frame, step.id, { value: [] }, step.end)
-    loop.items = items
+    const source = yield* eachItems(context, step.each)
+    if (source.items.length === 0) return finish(frame, step.id, { value: [] }, step.end)
+    loop = { ...loop, ...source }
     if (step.async) loop.handles = []
     else loop.results = []
-    yield* startItem(context, step, loop, items)
+    yield* startItem(context, step, loop, source.items)
   } else if (step.op === 'while' && !(yield* condition(program, frame, step.while))) {
     return yield* finishLoop(frame, step, last)
   } else if (step.op === 'waitUntil') {

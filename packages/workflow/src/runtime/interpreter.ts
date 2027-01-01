@@ -8,6 +8,7 @@ import {
   currentScope,
   type Effects,
   type Frame,
+  hookOwners,
   type Invocation,
   type Operation,
   OperationFailure,
@@ -351,10 +352,7 @@ export function advance(runtime: Runtime, checkpoint: Checkpoint, budget: Pick<C
         const effect = progress.value
         // A captured block already has its original hook owners.
         if ('invocation' in effect && !effect.invocation.block) {
-          effect.invocation.owners =
-            program.hooks && !frame.hook
-              ? { ...frame.owners, [frame.name]: { state: frame.state, selection: frame.selection } }
-              : frame.owners
+          effect.invocation.owners = hookOwners(context)
         }
         if (effect.op === 'call' && runtime.bundle.programs[effect.invocation.name]) {
           checkpoint.frames.push(createFrame(runtime, nextId(), effect.invocation))

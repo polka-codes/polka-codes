@@ -1,10 +1,15 @@
 import { expect, it } from 'bun:test'
 import { compileWorkflow, linkWorkflows } from '../index.js'
+import type { Selection } from '../program.js'
 import { err, ok } from '../result.js'
 import { unwrap } from '../unwrap.test.js'
 import { type Request, WorkflowRun } from './index.js'
 
-const catalog = { tools: new Set(['read', 'write']), native: new Map([['system/task', null]]) }
+const catalog = {
+  modelTiers: new Set(['advanced', 'lite'] as const),
+  tools: new Set(['read', 'write']),
+  native: new Map([['system/task', null]]),
+}
 function setup(...sources: string[]) {
   const definitions = sources.map((source) => ({ source: 'repo' as const, program: unwrap(compileWorkflow(source)) }))
   return { bundle: unwrap(linkWorkflows('repo/main', definitions, catalog)), pollTimeoutMs: 60000, catalog }
@@ -186,4 +191,160 @@ it('pins tool groups and requires the host hook handler on resume', () => {
   groups.set('files', ['write'])
   expect(() => WorkflowRun.resume(run.snapshot())).toThrow('hook handler')
   expect(visits(WorkflowRun.resume(run.snapshot(), host))[0].request.operation).toMatchObject({ tools: ['read'] })
+})
+
+const review = `name: main
+steps:
+  - each: { models: advanced, limit: 3 }
+    async: true
+    id: reviews
+    do:
+      - prompt: Review
+        input: { item: $item, index: $index }
+  - prompt: Summarize
+    input: $reviews`
+
+it('pins model choices across reconciliation, capacity-limited dispatch and reverse completion', () => {
+  let run = WorkflowRun.start(setup(review), 'review', null)
+  const [selection] = visits(run)
+  expect(selection.request.operation).toEqual({ op: 'selectModels', tier: 'advanced', limit: 3 })
+  run = restart(run)
+  expect(visits(run)).toEqual([{ status: 'reconcile', request: selection.request }])
+  const refs = ['private-a', 'private-b', 'private-c']
+  run.settle(selection.request.id, ok(refs))
+  const first = visits(run, 2)
+  expect(first).toHaveLength(2)
+  run.settle(first[1].request.id, ok('second'))
+  run = restart(run)
+  expect(visits(run)).toEqual([{ status: 'reconcile', request: first[0].request }])
+  run.settle(first[0].request.id, ok('first'))
+  const [last] = visits(run, 2)
+  for (const [i, { request }] of [...first, last].entries()) {
+    expect(request.operation).toMatchObject({
+      op: 'prompt',
+      extra: { item: i, index: i },
+      selection: { model: 'advanced', modelRef: refs[i] },
+    })
+    expect(JSON.stringify(request.progress)).not.toContain('private-')
+  }
+  run.settle(last.request.id, ok('third'))
+  const [summary] = visits(run)
+  expect(summary.request.operation).toMatchObject({ op: 'prompt', extra: ['first', 'second', 'third'], selection: { model: 'default' } })
+  expect(JSON.stringify(summary)).not.toContain('private-')
+})
+
+it('does not dispatch reviewers for invalid host choices', () => {
+  const runtime = setup(review)
+  for (const reply of [[], ['private-a', 'private-a'], [' '], [1], ['a', 'b', 'c', 'd']]) {
+    const run = WorkflowRun.start(runtime, 'review', null)
+    run.settle(visits(run)[0].request.id, ok(reply))
+    const result = run.next()
+    expect(result).toMatchObject({ success: false, error: expect.stringContaining('advanced') })
+    expect(JSON.stringify(result)).not.toContain('private-a')
+  }
+})
+
+it('scopes serial choices across nested workflows, overrides and ordinary loops', () => {
+  const run = WorkflowRun.start(
+    setup(
+      `name: main
+model: standard
+steps:
+  - each: {models: advanced, limit: 2}
+    do:
+      - each: [x]
+        do: [repo/child]
+      - each: {models: lite, limit: 1}
+        do: [system/task]
+      - prompt: Override
+        model: advanced
+      - prompt: Restore
+        effort: high
+  - repo/child`,
+      'name: child\nmodel: lite\nsteps: [repo/leaf]',
+      'name: leaf\nmodel: vision\nprompt: Inspect',
+    ),
+    'run',
+    null,
+  )
+  const selections = []
+  for (;;) {
+    const batch = run.next()
+    if (!Array.isArray(batch)) {
+      expect(batch).toEqual(ok('done'))
+      break
+    }
+    const { id, operation: op } = batch[0].request
+    if (op.op === 'selectModels') run.settle(id, ok(op.tier === 'advanced' ? ['a', 'b'] : ['inner']))
+    else {
+      if (op.op === 'prompt') selections.push(op.selection)
+      else if (op.op === 'native') selections.push(op.invocation.selection)
+      else throw new Error(op.op)
+      run.settle(id, ok('done'))
+    }
+  }
+  expect(selections).toEqual([
+    ...['a', 'b'].flatMap<Selection>((modelRef) => [
+      { model: 'advanced', modelRef },
+      { model: 'lite', modelRef: 'inner' },
+      { model: 'advanced' },
+      { model: 'advanced', modelRef, effort: 'high' },
+    ]),
+    { model: 'vision' },
+  ])
+})
+
+it('never synthesizes a required failed or cancelled review', () => {
+  const runtime = setup(review)
+  for (const cancel of [true, false]) {
+    const run = WorkflowRun.start(runtime, 'review', null)
+    run.settle(visits(run)[0].request.id, ok(['one', 'two']))
+    const [first] = visits(run)
+    if (cancel) run.cancel('cancelled')
+    else run.settle(first.request.id, err('route unavailable'))
+    expect(restart(run).next()).toMatchObject({
+      success: false,
+      error: expect.stringContaining(cancel ? 'cancelled' : 'route unavailable'),
+    })
+  }
+})
+
+it('selects only at executed literal model sources', () => {
+  const run = WorkflowRun.start(
+    setup(`name: main
+steps:
+  - each: {models: advanced, limit: 1}
+    if: false
+    do: [system/task]
+  - each: [{models: advanced, limit: 2}]
+    do: [{prompt: Inspect, input: $item}]
+  - each: $input
+    do: [system/task]`),
+    'run',
+    { models: 'advanced', limit: 1 },
+  )
+  const [{ request }] = visits(run)
+  expect(request.operation).toMatchObject({ op: 'prompt', extra: { models: 'advanced', limit: 2 } })
+  run.settle(request.id, ok(null))
+  expect(run.next()).toMatchObject({ success: false, error: expect.stringContaining('Expected a list') })
+})
+
+it('keeps hook execution on its owner model across an async model loop', () => {
+  const run = WorkflowRun.start(
+    setup(`name: main
+model: lite
+hooks:
+  inspect: [{prompt: Check}]
+steps:
+  - each: {models: advanced, limit: 1}
+    async: true
+    do: [{hook: inspect}]`),
+    'run',
+    null,
+  )
+  run.settle(visits(run)[0].request.id, ok(['private-a']))
+  const [hook] = visits(run)
+  expect(hook.request.operation.op).toBe('hook')
+  run.settle(hook.request.id, ok(1))
+  expect(visits(run)[0].request.operation).toMatchObject({ op: 'prompt', selection: { model: 'lite' } })
 })
