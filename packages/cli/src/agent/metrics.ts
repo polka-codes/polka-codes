@@ -1,6 +1,8 @@
-import type { AgentMetrics } from './types'
+import type { AgentState, Task } from './types'
 
-export function createEmptyMetrics(): AgentMetrics {
+export type AgentMetrics = ReturnType<typeof createEmptyMetrics>
+
+export function createEmptyMetrics() {
   return {
     tasksCompleted: 0,
     tasksFailed: 0,
@@ -8,6 +10,12 @@ export function createEmptyMetrics(): AgentMetrics {
     totalExecutionTime: 0,
     averageTaskTime: 0,
     successRate: 0,
+    resources: {
+      peakMemoryMB: 0,
+      averageCpuPercent: 0,
+      totalApiCalls: 0,
+      totalTokensUsed: 0,
+    },
     git: {
       totalCommits: 0,
       totalFilesChanged: 0,
@@ -32,37 +40,22 @@ export function createEmptyMetrics(): AgentMetrics {
   }
 }
 
-export class MetricsCollector {
-  readonly #startTime = Date.now()
-  #totalTasks = 0
-  #completed = 0
-  #failed = 0
-  #totalTaskTime = 0
+function addDuration(total: number, task: Task) {
+  if (task.startedAt === undefined || task.completedAt === undefined) return total
+  return total + (task.completedAt - task.startedAt)
+}
 
-  async measureTask(run: () => Promise<boolean>): Promise<boolean> {
-    const start = Date.now()
-    this.#totalTasks++
-    let success = false
-    try {
-      success = await run()
-      return success
-    } finally {
-      this.#totalTaskTime += Date.now() - start
-      if (success) this.#completed++
-      else this.#failed++
-    }
-  }
-
-  getMetrics(): AgentMetrics {
-    const finished = this.#completed + this.#failed
-    return {
-      ...createEmptyMetrics(),
-      totalTasks: this.#totalTasks,
-      tasksCompleted: this.#completed,
-      tasksFailed: this.#failed,
-      successRate: finished ? (this.#completed / finished) * 100 : 0,
-      averageTaskTime: finished ? this.#totalTaskTime / 60_000 / finished : 0,
-      totalExecutionTime: Date.now() - this.#startTime,
-    }
+export function summarizeTasks(state: AgentState, now: number): AgentMetrics {
+  const { completedTasks, failedTasks, taskQueue } = state
+  const finished = completedTasks.length + failedTasks.length
+  const elapsed = completedTasks.reduce(addDuration, 0) + failedTasks.reduce(addDuration, 0)
+  return {
+    ...state.metrics,
+    tasksCompleted: completedTasks.length,
+    tasksFailed: failedTasks.length,
+    totalTasks: finished + state.cancelledTasks.length + taskQueue.filter((task) => task.status === 'in-progress').length,
+    totalExecutionTime: now - state.timestamps.startTime,
+    averageTaskTime: finished ? elapsed / 60_000 / finished : 0,
+    successRate: finished ? (completedTasks.length / finished) * 100 : 0,
   }
 }

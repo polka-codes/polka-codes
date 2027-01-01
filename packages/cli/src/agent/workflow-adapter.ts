@@ -1,5 +1,3 @@
-import type { StepFn, StepOptions } from '@polka-codes/core'
-import type { CliToolRegistry } from '../workflow-tools'
 import type { BaseWorkflowInput } from '../workflows'
 import type { CodeWorkflowInput } from '../workflows/code.workflow'
 import type { CommitWorkflowInput } from '../workflows/commit.workflow'
@@ -7,25 +5,12 @@ import type { FixWorkflowInput } from '../workflows/fix.workflow'
 import type { PlanWorkflowInput } from '../workflows/plan.workflow'
 import type { ReviewWorkflowInput } from '../workflows/review.workflow'
 import { WorkflowInvocationError } from './errors'
-import type { CliWorkflowContext, ToolRegistry, WorkflowExecutionResult } from './types'
+import type { CliWorkflowContext, WorkflowExecutionResult, WorkflowInput } from './types'
 
-function withCancellation<TTools extends ToolRegistry>(
-  context: CliWorkflowContext<TTools>,
-  signal: AbortSignal,
-): CliWorkflowContext<TTools> {
-  const step: StepFn = async <T>(name: string, ...args: [() => Promise<T>] | [StepOptions, () => Promise<T>]) => {
-    signal.throwIfAborted()
-    const run = args.length === 1 ? args[0] : args[1]
-    const checked = async () => {
-      signal.throwIfAborted()
-      const result = await run()
-      signal.throwIfAborted()
-      return result
-    }
-    const result = args.length === 1 ? await context.step(name, checked) : await context.step(name, args[0], checked)
-    signal.throwIfAborted()
-    return result
-  }
+function withCancellableTools(context: CliWorkflowContext): CliWorkflowContext {
+  const { signal } = context
+  if (!signal) return context
+  signal.throwIfAborted()
   const tools = new Proxy(context.tools, {
     get(target, name, receiver) {
       const tool: unknown = Reflect.get(target, name, receiver)
@@ -40,19 +25,16 @@ function withCancellation<TTools extends ToolRegistry>(
       }
     },
   })
-  return { ...context, signal, step, tools }
+  return { ...context, tools }
 }
 
-export async function invokeWorkflow<TTools extends ToolRegistry = CliToolRegistry>(
+export async function invokeWorkflow(
   workflowName: string,
-  input: unknown,
-  context: CliWorkflowContext<TTools>,
-  signal?: AbortSignal,
+  input: WorkflowInput,
+  context: CliWorkflowContext,
 ): Promise<WorkflowExecutionResult> {
-  signal?.throwIfAborted()
-  const cancellation = signal && context.signal ? AbortSignal.any([signal, context.signal]) : (signal ?? context.signal)
-  const cliContext = (cancellation ? withCancellation(context, cancellation) : context) as CliWorkflowContext<CliToolRegistry>
-  const workflowInput = { ...context.workflowInput, ...(input as Record<string, unknown>) }
+  const cliContext = withCancellableTools(context)
+  const workflowInput = { ...context.workflowInput, ...input }
 
   try {
     // Load workflows lazily to avoid circular imports.
@@ -61,13 +43,13 @@ export async function invokeWorkflow<TTools extends ToolRegistry = CliToolRegist
         const { codeWorkflow } = await import('../workflows/code.workflow')
         const result = await codeWorkflow(workflowInput as CodeWorkflowInput & BaseWorkflowInput, cliContext)
         if (!result.success) return { success: false, error: new Error(result.reason || 'Code workflow failed') }
-        return { success: true, output: result.summaries.join('\n') || JSON.stringify(result, null, 2) }
+        return { success: true, output: result.summaries.join('\n') }
       }
       case 'fix': {
         const { fixWorkflow } = await import('../workflows/fix.workflow')
         const result = await fixWorkflow(workflowInput as FixWorkflowInput & BaseWorkflowInput, cliContext)
         if (!result.success) return { success: false, error: new Error(result.reason || 'Fix workflow failed') }
-        return { success: true, output: result.summaries.join('\n') || 'Fix applied' }
+        return { success: true, output: result.summaries.join('\n') || 'Check passed' }
       }
       case 'plan': {
         const { planWorkflow } = await import('../workflows/plan.workflow')
@@ -85,8 +67,7 @@ export async function invokeWorkflow<TTools extends ToolRegistry = CliToolRegist
       case 'commit': {
         const { commitWorkflow } = await import('../workflows/commit.workflow')
         const result = await commitWorkflow(workflowInput as CommitWorkflowInput & BaseWorkflowInput, cliContext)
-        if (typeof result === 'string') return { success: true, output: `Committed: ${result}` }
-        return { success: true, output: 'Commit workflow completed' }
+        return { success: true, output: `Committed: ${result}` }
       }
     }
   } catch (error) {

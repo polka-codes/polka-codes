@@ -42,18 +42,15 @@ export class ApprovalManager {
       return { approved: false, reason: 'Non-interactive environment (no TTY)' }
     }
 
-    this.#logger.info(`\n${'═'.repeat(60)}`)
-    this.#logger.info(`🤖 Approval Required: ${task.title}`)
-    this.#logger.info('═'.repeat(60))
+    this.#logger.info(`\n🤖 Approval Required: ${task.title}`)
     this.#logger.info(`📝 Description: ${task.description}`)
     this.#logger.info(`🏷️  Type: ${task.type}`)
     this.#logger.info(`⚖️  Complexity: ${task.complexity}`)
     this.#logger.info(`📊 Priority: ${Priority[task.priority]} (${task.priority})`)
-    this.#logger.info(`⏱️  Estimated Time: ${task.estimatedTime} minutes`)
+    this.#logger.info(`⏱️  Estimated Time: ${task.estimatedTime} min`)
     if (task.files.length > 0) {
       this.#logger.info(`📁 Files: ${task.files.join(', ')}`)
     }
-    this.#logger.info('═'.repeat(60))
 
     const approved = await confirm('Approve this task? (yes/no): ')
     if (approved) return { approved: true }
@@ -61,32 +58,28 @@ export class ApprovalManager {
   }
 
   async requestPlanApproval(plan: Plan): Promise<ApprovalDecision> {
-    if (!plan.tasks.some((task) => this.requiresApproval(task))) return { approved: true }
+    const tasks = plan.phases.flat()
+    if (!tasks.some((task) => this.requiresApproval(task))) return { approved: true }
     if (!process.stdin.isTTY) {
       this.#logger.warn(`⚠️  Not running in an interactive terminal - auto-rejecting plan: ${plan.goal}`)
       return { approved: false, reason: 'Non-interactive environment (no TTY)' }
     }
 
-    this.#logger.info(`\n${'═'.repeat(60)}`)
-    this.#logger.info(`📋 Plan Approval Required`)
-    this.#logger.info('═'.repeat(60))
+    this.#logger.info('\n📋 Plan Approval Required')
 
     this.#logger.info(`\n🎯 Goal: ${plan.goal}`)
 
-    this.#logger.info(`\n📝 Tasks: ${plan.tasks.length} tasks in ${plan.executionOrder.length} phase(s)`)
-    for (const [i, phase] of plan.executionOrder.entries()) {
-      this.#logger.info(`   Phase ${i + 1}: ${phase.length} task(s)`)
-    }
-
-    this.#logger.info(`\n📋 Task List:`)
-    for (const [i, task] of plan.tasks.entries()) {
-      const priorityLabel = Priority[task.priority] || task.priority
-      this.#logger.info(`   ${i + 1}. [${priorityLabel}] ${task.title}`)
-      this.#logger.info(`      ${task.description}`)
+    this.#logger.info(`\n📝 Tasks: ${tasks.length}`)
+    for (const [i, phase] of plan.phases.entries()) {
+      this.#logger.info(`\n   Phase ${i + 1}/${plan.phases.length}`)
+      for (const task of phase) {
+        this.#logger.info(`   • [${Priority[task.priority]}] ${task.title}`)
+        this.#logger.info(`     ${task.description}`)
+      }
     }
 
     const timeInMinutes = Math.round(plan.estimatedTime)
-    this.#logger.info(`\n⏱️  Estimated Time: ${timeInMinutes} minutes`)
+    this.#logger.info(`\n⏱️  Estimated Time: ${timeInMinutes} min`)
 
     if (plan.risks.length > 0) {
       this.#logger.info(`\n⚠️  Risks:`)
@@ -95,13 +88,8 @@ export class ApprovalManager {
       }
     }
 
-    this.#logger.info(`\n${'═'.repeat(60)}`)
-
-    if (await confirm('Do you want to proceed with this plan? (yes/no): ')) {
-      this.#logger.info('✅ Plan approved - proceeding with execution\n')
-      return { approved: true }
-    }
-    this.#logger.info('❌ Plan rejected - stopping execution\n')
-    return { approved: false, reason: 'User rejected the plan' }
+    const approved = await confirm('Do you want to proceed with this plan? (yes/no): ')
+    if (approved) return { approved: true }
+    return { approved: false, reason: approved === undefined ? 'No response' : 'User rejected the plan' }
   }
 }

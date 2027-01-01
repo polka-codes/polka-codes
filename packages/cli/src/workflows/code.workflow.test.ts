@@ -22,6 +22,16 @@ describe('codeWorkflow', () => {
     expect(logger.info).not.toHaveBeenCalledWith(expect.stringContaining('Phase 2:'))
   })
 
+  test('a blank implementation summary cannot report success or enter the fix phase', async () => {
+    const { context, tools } = createWorkflowTestContext()
+    tools.generateText.mockResolvedValue(jsonModelRound({ summary: '  ' }))
+    tools.executeCommand.mockResolvedValue({ exitCode: 0, stdout: '', stderr: '' })
+    const result = await codeWorkflow({ ...direct, task: 'Change output', fixCommand: 'bun test' }, context)
+    expect(result.success).toBe(false)
+    expect(tools.executeCommand).not.toHaveBeenCalled()
+    expect(tools.updateMemory).not.toHaveBeenCalled()
+  })
+
   test('direct mode calls the implementation agent without planning', async () => {
     const task = 'Replace the generated test scaffold.'
     const { context, tools, logger } = createWorkflowTestContext()

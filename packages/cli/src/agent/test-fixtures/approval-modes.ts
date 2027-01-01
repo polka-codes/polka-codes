@@ -7,8 +7,9 @@ import { resolveAgentConfig } from '../config'
 import { AutonomousAgent } from '../orchestrator'
 import type { CliWorkflowContext } from '../types'
 
-const [mode, level, terminal] = process.argv.slice(2)
-if (terminal === 'tty') Object.defineProperty(process.stdin, 'isTTY', { value: true })
+const [mode, decision] = process.argv.slice(2)
+const level = decision === 'none' || decision === 'interrupt' ? 'none' : 'all'
+if (decision !== 'noninteractive') Object.defineProperty(process.stdin, 'isTTY', { value: true })
 const config = resolveAgentConfig({ approval: { level }, stateDir: join(process.cwd(), '.polka/state') })
 let taskCalls = 0
 let modelCalls = 0
@@ -38,6 +39,10 @@ const tools = createContext<CliToolRegistry>(
       if (!decomposition) {
         taskCalls++
         console.log('TASK_WORKFLOW_STARTED')
+        if (decision === 'interrupt') {
+          process.kill(process.pid, 'SIGINT')
+          await Bun.sleep(1000)
+        }
       }
       return {
         requestMessages: messages,

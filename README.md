@@ -150,7 +150,7 @@ scripts:
   inspect:
     workflow: examples/planner.yml
     input:
-      goal: Inspect the project setup
+      task: Inspect the project setup
 ```
 
 ### Running Scripts
@@ -168,6 +168,37 @@ polka run deploy -- --production --force
 # Quick execution - runs script directly
 polka test  # Runs the 'test' script
 ```
+
+### Running YAML workflows
+
+Run a named definition from a file. The positional argument sets `input.task` and overrides the configured task when running a script.
+
+```bash
+polka workflow -f examples/planner.yml "Add user authentication"
+polka run inspect -- "Check the build configuration"
+```
+
+Each file contains one named definition. If you have a legacy `workflows:` map, split its entries into separate files, rewrite their steps using the syntax below and select a file with `-f`. The `-w` selector and the legacy dynamic workflow exports from `@polka-codes/core` have been removed.
+
+Save this example as `inspect.yml` and run `polka workflow -f inspect.yml "Find the CLI entry point"`.
+
+```yaml
+name: inspect
+input: { task: string }
+tools: [listFiles, searchFiles, readFile]
+steps:
+  - prompt: Locate the code requested in input.task. Report the file path and explain the relevant behavior.
+    output: { path: string, explanation: string }
+return: $
+```
+
+- Prompts start with the workflow's tool list, empty by default. A prompt can narrow that list. Direct `tool` steps invoke registered CLI tools separately. Review workflow files before running them, especially with `--yes`.
+- Pass values explicitly. The agent receives workflow arguments as `input`, step input as `extra` and additional context as `context`. Use `return` to print a final value.
+- Call `repo/check` to load a sibling file named `check` with the same extension and declared name. Native calls are `system/plan`, `system/fix`, `system/review`, `system/commit` and `system/create-pr`.
+- The CLI runs one operation at a time. Expressions support property reads, strict equality, numeric comparisons, addition, subtraction and logical operators. Scripts, arbitrary JavaScript, hooks, skill or model overrides, and standalone `command`, `context` and `approve` steps are unsupported.
+- The CLI uses your configured provider. Run without `--yes` for interactive questions or to decide whether to extend a loop at its limit.
+
+See the [workflow language](packages/workflow/README.md) and [examples](examples/).
 
 ### Creating TypeScript Scripts
 
@@ -224,7 +255,7 @@ The following command names are reserved and cannot be used for custom scripts:
 
 ## Agent State
 
-The experimental `polka agent` command writes its current session, task queue, history, and metrics to `.polka/agent-state/agent-state.json` in the project directory.
+The experimental `polka agent` command saves the latest session, task queue, and metrics in `.polka/agent-state/agent-state.json`. Metrics count tasks that started execution and exclude blocked tasks. Stopping the agent records running tasks as cancelled and keeps pending tasks in the queue. Only completed and failed tasks contribute to success rate and average duration. Successful task history is stored separately in `.polka/agent-state/task-history.json`.
 
 ## MCP Integration
 

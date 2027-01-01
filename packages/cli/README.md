@@ -134,11 +134,11 @@ polka pr --context "Implements user authentication"
 
 #### `workflow`
 
-Run custom workflow files.
+Run one named YAML workflow per file. The optional task sets `input.task`.
 
 ```bash
-polka workflow -f my-workflow.workflow
-polka workflow -f custom.workflow -w customWorkflow
+polka workflow -f examples/task-discovery.yml
+polka workflow -f examples/planner.yml "Add user authentication"
 ```
 
 ### Utility Commands

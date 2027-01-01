@@ -123,7 +123,7 @@ scripts:
     workflow: "examples/planner.yml"
     description: "Create an implementation plan"
     input:
-      goal: "Update the project setup instructions"
+      task: "Update the project setup instructions"
 
 #============================================================================
 # Command-Specific Overrides

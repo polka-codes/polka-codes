@@ -1,0 +1,29 @@
+# Usage: polka workflow -f examples/execute-plan.yml plans/active/feature.md
+name: execute-plan
+input: { task: string }
+tools: [executeCommand, readFile, writeToFile, replaceInFile, searchFiles]
+state: { remaining: [], completed: true, result: null }
+steps:
+  - label: Read plan
+    prompt: Read the file at input.task and list unfinished tasks in dependency order, including blocked tasks.
+    tools: [readFile]
+    output: string[]
+  - set: { remaining: $ }
+  - while: $state.remaining.length > 0 && $state.completed
+    do:
+      - label: Execute task
+        prompt: Complete the first ready task in extra, verify it and update input.task. Report completed false on failure or blockage.
+        input: $state.remaining
+        output: { completed: boolean, details: string }
+      - set: { completed: $.completed, result: $ }
+      - label: Refresh plan
+        if: $state.completed
+        prompt: Reread input.task and list unfinished tasks, including blocked tasks.
+        tools: [readFile]
+        output: string[]
+      - if: $state.completed
+        set: { remaining: $ }
+  - label: Summary
+    prompt: Summarize the last result and remaining work in extra.
+    input: $state
+    tools: []

@@ -7,6 +7,7 @@ import type { CliToolRegistry } from '../workflow-tools'
 import type { BaseWorkflowInput } from '../workflows/workflow.utils'
 import type { AgentConfig } from './config'
 import type { WORKFLOW_MAPPING } from './constants'
+import type { AgentMetrics } from './metrics'
 
 export type { AgentConfig }
 
@@ -49,7 +50,7 @@ export type TaskType = keyof typeof WORKFLOW_MAPPING
 /**
  * Task execution status
  */
-export type TaskStatus = 'pending' | 'in-progress' | 'completed' | 'failed' | 'blocked' | 'skipped'
+export type TaskStatus = 'pending' | 'in-progress' | 'completed' | 'failed' | 'blocked' | 'cancelled' | 'skipped'
 
 /**
  * Workflow names (mapped to existing workflows)
@@ -107,11 +108,11 @@ export interface AgentState {
   /** Failed tasks */
   failedTasks: Task[]
 
+  /** Tasks interrupted during execution */
+  cancelledTasks: Task[]
+
   /** Blocked tasks */
   blockedTasks: Task[]
-
-  /** Execution history */
-  executionHistory: ExecutionRecord[]
 
   /** Metrics */
   metrics: AgentMetrics
@@ -274,98 +275,6 @@ export interface ExecutionRecord {
 }
 
 /**
- * Agent metrics
- */
-export interface AgentMetrics {
-  /** Total tasks completed */
-  tasksCompleted: number
-
-  /** Total tasks failed */
-  tasksFailed: number
-
-  /** Total tasks attempted */
-  totalTasks: number
-
-  /** Total execution time (ms) */
-  totalExecutionTime: number
-
-  /** Average task time (minutes) */
-  averageTaskTime: number
-
-  /** Success rate (%) */
-  successRate: number
-
-  /** Git metrics */
-  git: GitMetrics
-
-  /** Test metrics */
-  tests: TestMetrics
-
-  /** Improvement metrics */
-  improvements: ImprovementMetrics
-}
-
-/**
- * Git-related metrics
- */
-export interface GitMetrics {
-  /** Total commits made */
-  totalCommits: number
-
-  /** Total files changed */
-  totalFilesChanged: number
-
-  /** Total insertions */
-  totalInsertions: number
-
-  /** Total deletions */
-  totalDeletions: number
-
-  /** Branches created */
-  branchesCreated: number
-}
-
-/**
- * Test-related metrics
- */
-export interface TestMetrics {
-  /** Total tests run */
-  totalTestsRun: number
-
-  /** Tests passed */
-  testsPassed: number
-
-  /** Tests failed */
-  testsFailed: number
-
-  /** Current coverage percentage */
-  currentCoverage: number
-
-  /** Tests added */
-  testsAdded: number
-}
-
-/**
- * Improvement metrics
- */
-export interface ImprovementMetrics {
-  /** Bugs fixed */
-  bugsFixed: number
-
-  /** Tests added */
-  testsAdded: number
-
-  /** Refactorings completed */
-  refactoringsCompleted: number
-
-  /** Documentation additions */
-  documentationAdded: number
-
-  /** Code quality improvements */
-  qualityImprovements: number
-}
-
-/**
  * Timestamp tracking
  */
 export interface Timestamps {
@@ -514,11 +423,8 @@ export interface Plan {
   /** High-level plan description */
   highLevelPlan: string
 
-  /** Tasks in the plan */
-  tasks: Task[]
-
-  /** Execution order (phases of task IDs) */
-  executionOrder: string[][]
+  /** Tasks grouped in dependency order. */
+  phases: Task[][]
 
   /** Estimated total time (minutes) */
   estimatedTime: number

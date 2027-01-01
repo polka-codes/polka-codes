@@ -1,99 +1,70 @@
-# Execute a plan and archive it only when every task is verified complete.
 # Usage: polka workflow -f examples/worker.yml plans/active/feature.md
-workflows:
-  main:
-    task: Execute tasks from a plan file
-    inputs:
-      - id: planFile
-        description: Path to the plan Markdown file
-      - id: autoCommit
-        default: true
-    steps:
-      - id: read-plan
-        task: Read input.planFile. Return whether unfinished tasks remain, plus the plan details including task status, dependencies, and acceptance criteria.
-        tools: [readFile]
-        output: plan
-        outputSchema: &plan
-          type: object
-          properties:
-            hasIncompleteTasks: { type: boolean }
-            details: { type: string }
-          required: [hasIncompleteTasks, details]
-      - id: validate
-        task: Validate state.plan for parseable task checkboxes, acceptance criteria, and acyclic dependencies. Return valid and a reason.
+name: worker
+input: { task: string, "autoCommit?": boolean }
+tools: [executeCommand, readFile, writeToFile, replaceInFile, searchFiles, renameFile]
+state: { plan: null, ready: true, nextTask: null, verification: null }
+steps:
+  - label: Read plan
+    prompt: Read the plan file at input.task. Include task status, dependencies and acceptance criteria.
+    tools: [readFile]
+    output: { hasIncompleteTasks: boolean, details: string }
+  - set: { plan: $ }
+  - label: Validate
+    id: validation
+    prompt: Check the plan in extra for parseable checkboxes, acceptance criteria and acyclic dependencies.
+    input: $state.plan
+    tools: []
+    output: { valid: boolean, reason: string }
+  - while: $validation.valid && $state.ready && $state.plan.hasIncompleteTasks
+    do:
+      - label: Find next task
+        id: nextTask
+        prompt: Select the highest-priority unfinished task in extra whose prerequisites are complete. Include acceptance criteria or report found false if blocked.
+        input: $state.plan
         tools: []
-        output: validation
-        outputSchema:
-          type: object
-          properties:
-            valid: { type: boolean }
-            reason: { type: string }
-          required: [valid, reason]
-      - id: execution-loop
-        while:
-          condition: state.validation.valid && state.plan.hasIncompleteTasks
-          steps:
-            - id: find-next-task
-              task: Select the highest-priority unfinished task in state.plan whose prerequisites are complete. Return found false if all remaining tasks are blocked; otherwise describe the selected task and its acceptance criteria.
-              tools: []
-              output: nextTask
-              outputSchema:
-                type: object
-                properties:
-                  found: { type: boolean }
-                  description: { type: string }
-                required: [found, description]
-            - id: stop-if-blocked
-              if:
-                condition: state.nextTask.found === false
-                thenBranch:
-                  - break: true
-            - id: execute-task
-              task: Implement state.nextTask.description. Inspect relevant files, apply focused changes, and run its verification steps.
-              tools: [executeCommand, readFile, writeToFile, replaceInFile, searchFiles]
-              output: result
-            - id: verify-task
-              task: Independently check whether state.nextTask meets its acceptance criteria. Run the relevant checks and return passed with evidence or failure reasons.
-              tools: [executeCommand, readFile]
-              output: verification
-              outputSchema:
-                type: object
-                properties:
-                  passed: { type: boolean }
-                  details: { type: string }
-                required: [passed, details]
-            - id: handle-verification
-              if:
-                condition: state.verification.passed
-                thenBranch:
-                  - id: mark-completed
-                    task: Mark state.nextTask complete in input.planFile. Re-read the updated plan and return its current hasIncompleteTasks and details.
-                    tools: [readFile, writeToFile]
-                    output: plan
-                    outputSchema: *plan
-                  - id: commit-work
-                    if:
-                      condition: input.autoCommit === true
-                      thenBranch:
-                        - id: do-commit
-                          task: Commit only the changes for the completed task and its plan update. Preserve unrelated work and report the commit.
-                          tools: [executeCommand]
-                elseBranch:
-                  - id: record-failure
-                    task: Record state.verification.details in input.planFile, keeping the task unfinished. Do not archive the plan.
-                    tools: [readFile, writeToFile]
-                  - break: true
-      - id: finish-plan
-        if:
-          condition: state.validation.valid && state.plan.hasIncompleteTasks === false
-          thenBranch:
-            - id: archive-plan
-              task: Ensure plans/completed exists using executeCommand, then move input.planFile there using renameFile. Preserve any existing destination file and report a conflict instead of overwriting it. Report the saved path.
-              tools: [executeCommand, renameFile]
-          elseBranch:
-            - id: report-incomplete
-              task: Report why the plan remains unfinished or invalid using state.validation, state.nextTask, and state.verification when present. Keep the plan in its current location.
-              tools: []
-      - id: summary
-        task: Summarize verified completions, remaining tasks, any failure or blocker, and whether the plan was archived.
-        tools: []
+        output: { found: boolean, description: string }
+      - set: { ready: $nextTask.found, nextTask: $nextTask }
+      - label: Execute task
+        if: $state.ready
+        prompt: Implement the selected task in extra and run its verification steps.
+        input: $nextTask
+        tools: [executeCommand, readFile, writeToFile, replaceInFile, searchFiles]
+      - label: Verify task
+        if: $state.ready
+        prompt: Independently check the task in extra against its acceptance criteria. Report evidence or failure reasons.
+        input: $nextTask
+        tools: [executeCommand, readFile]
+        output: { passed: boolean, details: string }
+      - if: $state.ready
+        set: { verification: $, ready: $.passed }
+      - label: Record failure
+        if: $nextTask.found && $state.ready === false
+        prompt: Record the failure in input.task and keep the task unfinished.
+        input: { task: $nextTask, verification: $state.verification }
+        tools: [readFile, writeToFile]
+      - label: Mark completed
+        if: $state.ready
+        prompt: Mark the verified task in extra complete in input.task. Reread the plan and report its current status and details.
+        input: { task: $nextTask, verification: $state.verification }
+        tools: [readFile, writeToFile]
+        output: { hasIncompleteTasks: boolean, details: string }
+      - if: $state.ready
+        set: { plan: $ }
+      - label: Do commit
+        if: $state.ready && $input.autoCommit !== false
+        prompt: Commit only this task and its plan update. Preserve unrelated work and report the commit.
+        input: $nextTask
+        tools: [executeCommand]
+  - label: Archive plan
+    if: $validation.valid && $state.plan.hasIncompleteTasks === false
+    prompt: Ensure plans/completed exists and move input.task there. Preserve any existing destination file and report conflicts.
+    tools: [executeCommand, renameFile]
+  - label: Report incomplete
+    if: $validation.valid === false || $state.plan.hasIncompleteTasks
+    prompt: Explain the validation failure or remaining work from extra. Keep the plan in place.
+    input: { validation: $validation, status: $state }
+    tools: []
+  - label: Summary
+    prompt: Summarize verified completions, remaining tasks, blockers and the actual archive outcome from extra.
+    input: { status: $state, outcome: $ }
+    tools: []

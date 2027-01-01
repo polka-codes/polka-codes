@@ -73,9 +73,7 @@ test('decomposed dependencies are accepted by the real planner and analysis rema
   ])
   const result = await new GoalDecomposer(context).decompose('Add session validation')
   const plan = createPlan(result.goal, result.tasks, context.logger)
-  expect(plan.executionOrder).toEqual([[result.tasks[0].id], [result.tasks[1].id]])
-  expect(plan.tasks[0].workflow).toBe('plan')
-  expect(plan.tasks[1].workflow).toBe('code')
+  expect(plan.phases).toMatchObject([[{ workflow: 'plan' }], [{ workflow: 'code', dependencies: [result.tasks[0].id] }]])
   expect(formatModelRequest(requests[0][0])).toMatchSnapshot()
 })
 

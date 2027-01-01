@@ -18,10 +18,10 @@ export type FixWorkflowInput = {
   stateless?: boolean
 }
 
-const FixIterationSummarySchema = z
+export const changeSummarySchema = z
   .object({
-    summary: z.string().nullish(),
-    bailReason: z.string().nullish(),
+    summary: z.string().trim().min(1).nullish().describe('Concise summary of changes and any checks performed.'),
+    bailReason: z.string().trim().min(1).nullish().describe('Specific blocker that prevented completion.'),
   })
   .refine((data) => (data.summary != null) !== (data.bailReason != null), {
     message: 'Either summary or bailReason must be provided, but not both',
@@ -49,7 +49,7 @@ export const fixWorkflow: WorkflowFn<
   let formatCommand: string | undefined
   const emitProgress = createWorkflowProgressEmitter(input.onWorkflowProgress, logger)
 
-  if (!command) {
+  if (command === undefined) {
     const scriptCommand = (name: 'check' | 'test' | 'format'): string | undefined => {
       const script = input.config?.scripts?.[name]
       if (script === undefined || typeof script === 'string') return script
@@ -58,33 +58,19 @@ export const fixWorkflow: WorkflowFn<
       logger.warn('Workflow scripts are not yet supported in fix workflow')
     }
 
-    const defaultCommand = [scriptCommand('check'), scriptCommand('test')].filter(Boolean).join(' && ') || undefined
+    const defaultCommand = [scriptCommand('check'), scriptCommand('test')].filter((part) => part?.trim()).join(' && ') || undefined
     formatCommand = scriptCommand('format')
 
-    if (interactive) {
-      command = await tools.input({
-        message: 'Please enter the command to run to identify issues:',
-        default: defaultCommand,
-      })
-
-      if (!command) {
-        throw new Error('No command provided. Aborting.')
-      }
-    } else {
-      command = defaultCommand
-    }
-
-    if (!command) {
-      logger.info('No command to run.')
-      return { success: true, summaries }
-    }
+    command = interactive
+      ? await tools.input({ message: 'Please enter the command to run to identify issues:', default: defaultCommand })
+      : defaultCommand
   }
+  if (!command?.trim()) throw new Error('No command provided. Pass a command or configure scripts.check or scripts.test.')
 
   await emitProgress({ kind: 'fix-started', command })
 
   for (let i = 0; ; i++) {
-    const attempt = i + 1
-    logger.info(`Running command (attempt ${attempt}/${MAX_FIX_ATTEMPTS}): ${command}`)
+    logger.info(i === 0 ? `Running command: ${command}` : `Verifying fix ${i}/${MAX_FIX_ATTEMPTS}: ${command}`)
     if (formatCommand) {
       await tools.executeCommand({ command: formatCommand, shell: true, pipe: true })
     }
@@ -95,6 +81,19 @@ export const fixWorkflow: WorkflowFn<
       return { success: true, summaries }
     }
 
+    const fail = async (reason: string) => {
+      const outputExcerpt = buildCommandOutputExcerpt(stdout, stderr)
+      await emitProgress({ kind: 'fix-failed', command, exitCode, ...(outputExcerpt ? { outputExcerpt } : {}) })
+      return { success: false as const, summaries, reason }
+    }
+
+    if (i === MAX_FIX_ATTEMPTS) {
+      const reason = 'Failed to fix the issue after maximum attempts.'
+      logger.error(reason)
+      return fail(reason)
+    }
+
+    const attempt = i + 1
     logger.info(`Command failed with exit code ${exitCode}. Asking agent to fix it...`)
 
     const result = await step(`fix-${i}`, async () => {
@@ -109,17 +108,11 @@ export const fixWorkflow: WorkflowFn<
           systemPrompt: getFixSystemPrompt(projectInstructions),
           userMessage: [{ role: 'user', content: text }],
           tools: [...codingTools, ...getAdditionalTools(additionalTools)],
-          ...buildStructuredOutput(FixIterationSummarySchema),
+          ...buildStructuredOutput(changeSummarySchema),
         },
         context,
       )
     })
-
-    const fail = async (reason: string) => {
-      const outputExcerpt = buildCommandOutputExcerpt(stdout, stderr)
-      await emitProgress({ kind: 'fix-failed', command, exitCode, ...(outputExcerpt ? { outputExcerpt } : {}) })
-      return { success: false as const, summaries, reason }
-    }
 
     if (result.type !== 'Exit') {
       const reason = `Fix agent failed: ${result.error.message}`
@@ -140,12 +133,6 @@ export const fixWorkflow: WorkflowFn<
         )
       }
       logger.info(`Summary of changes: ${summary}`)
-    }
-
-    if (attempt === MAX_FIX_ATTEMPTS) {
-      const reason = 'Failed to fix the issue after maximum attempts.'
-      logger.error(reason)
-      return fail(reason)
     }
   }
 }

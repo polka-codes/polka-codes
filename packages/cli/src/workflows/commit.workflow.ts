@@ -13,10 +13,7 @@ export type CommitWorkflowInput = {
   context?: string
 }
 
-export const commitWorkflow: WorkflowFn<CommitWorkflowInput & BaseWorkflowInput, string | void, CliToolRegistry> = async (
-  input,
-  context,
-) => {
+export const commitWorkflow: WorkflowFn<CommitWorkflowInput & BaseWorkflowInput, string, CliToolRegistry> = async (input, context) => {
   const { step, tools, logger } = context
   const { stagedFiles, unstagedFiles } = await tools.printChangeFile()
 
@@ -57,7 +54,7 @@ export const commitWorkflow: WorkflowFn<CommitWorkflowInput & BaseWorkflowInput,
     .join('\n\n')
 
   const commitMessageSchema = z.object({
-    commitMessage: z.string(),
+    commitMessage: z.string().trim().min(1),
   })
 
   const result = await step('generate-commit-message', async () => {
@@ -81,10 +78,6 @@ export const commitWorkflow: WorkflowFn<CommitWorkflowInput & BaseWorkflowInput,
     throw new Error(`Failed to generate commit message: ${result.error.message}`)
   }
   const { commitMessage } = result.object
-  if (!commitMessage) {
-    throw new Error('Failed to generate commit message: the agent returned no commit message.')
-  }
-
   logger.info(`\nCommit message:\n${commitMessage}`)
   await tools.createCommit({ message: commitMessage })
   return commitMessage

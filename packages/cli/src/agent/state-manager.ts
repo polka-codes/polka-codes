@@ -3,8 +3,9 @@ import * as path from 'node:path'
 import { FileLock, hasErrorCode } from '@polka-codes/cli-shared'
 import { z } from 'zod'
 import { taskTypeSchema } from './constants'
-import { createEmptyMetrics } from './metrics'
+import { createEmptyMetrics, summarizeTasks } from './metrics'
 import type { AgentConfig, AgentState, ExecutionRecord } from './types'
+import { writeAtomic } from './write-atomic'
 
 const historySchema = z.array(
   z.looseObject({
@@ -28,17 +29,12 @@ async function readHistory(file: string): Promise<ExecutionRecord[]> {
   }
 }
 
-async function writeJson(file: string, data: unknown): Promise<void> {
-  const temporary = `${file}.tmp`
-  await fs.writeFile(temporary, JSON.stringify(data, null, 2))
-  await fs.rename(temporary, file)
-}
-
 /**
  * Manages agent state persistence with immutable updates
  */
 export class AgentStateManager {
   #state: AgentState | null = null
+  #pendingSave = Promise.resolve()
   readonly #stateDir: string
   readonly #sessionId: string
 
@@ -47,34 +43,23 @@ export class AgentStateManager {
     this.#stateDir = stateDir
   }
 
-  /**
-   * Initialize a new agent state
-   */
   async initialize(config: AgentConfig): Promise<AgentState> {
-    const metrics = {
-      ...createEmptyMetrics(),
-      resources: {
-        peakMemoryMB: 0,
-        averageCpuPercent: 0,
-        totalApiCalls: 0,
-        totalTokensUsed: 0,
-      },
-    }
-    this.#state = {
+    const now = Date.now()
+    return this.#saveState({
       sessionId: this.#sessionId,
       currentMode: 'idle',
       config,
       taskQueue: [],
       completedTasks: [],
       failedTasks: [],
+      cancelledTasks: [],
       blockedTasks: [],
-      executionHistory: [],
-      metrics,
+      metrics: createEmptyMetrics(),
       timestamps: {
-        startTime: Date.now(),
-        lastActivity: Date.now(),
-        lastSaveTime: 0,
-        lastMetricsUpdate: 0,
+        startTime: now,
+        lastActivity: now,
+        lastSaveTime: now,
+        lastMetricsUpdate: now,
         modeTransitions: [],
       },
       session: {
@@ -83,52 +68,37 @@ export class AgentStateManager {
         parentPid: process.ppid,
         pid: process.pid,
       },
-    }
-
-    await this.#saveState()
-    return this.#state
+    })
   }
 
-  /**
-   * Get current state (readonly)
-   */
   getState(): AgentState | null {
     return this.#state
   }
 
-  /**
-   * Update state with immutable merge
-   */
-  async updateState(updates: Partial<AgentState>): Promise<void> {
-    if (!this.#state) {
-      throw new Error('No state loaded. Call initialize() first.')
-    }
+  async updateState(updates: Partial<Omit<AgentState, 'metrics' | 'timestamps'>>): Promise<void> {
+    if (!this.#state) throw new Error('No state loaded. Call initialize() first.')
 
-    // Create new state with updates (immutable)
-    this.#state = {
-      ...this.#state,
-      ...updates,
-      timestamps: {
-        ...this.#state.timestamps,
-        lastActivity: Date.now(),
-      },
-    }
-
-    // Automatically persist
-    await this.#saveState()
+    const now = Date.now()
+    const state = { ...this.#state, ...updates }
+    await this.#saveState({
+      ...state,
+      metrics: summarizeTasks(state, now),
+      timestamps: { ...state.timestamps, lastActivity: now, lastSaveTime: now, lastMetricsUpdate: now },
+    })
   }
 
-  async setTaskStatus(taskId: string, status: 'in-progress' | 'completed' | 'failed' | 'blocked'): Promise<void> {
+  async setTaskStatus(taskId: string, status: 'in-progress' | 'completed' | 'failed' | 'blocked', at = Date.now()): Promise<void> {
     const state = this.#state
     if (!state) throw new Error('No state loaded')
 
     const queued = state.taskQueue.find((task) => task.id === taskId)
     if (!queued) throw new Error(`Task ${taskId} not found in queue`)
 
-    const task = { ...queued, status }
     if (status === 'in-progress') {
+      const task = { ...queued, status, startedAt: at }
       await this.updateState({ taskQueue: state.taskQueue.map((entry) => (entry.id === taskId ? task : entry)) })
     } else {
+      const task = { ...queued, status, completedAt: at }
       const destination = `${status}Tasks` as const
       await this.updateState({
         taskQueue: state.taskQueue.filter((entry) => entry.id !== taskId),
@@ -137,18 +107,32 @@ export class AgentStateManager {
     }
   }
 
-  /**
-   * Save state to disk
-   */
-  async #saveState(): Promise<void> {
-    if (!this.#state) {
-      throw new Error('No state to save')
+  async stop(): Promise<void> {
+    const state = this.#state
+    if (!state) throw new Error('No state loaded')
+    if (state.currentMode === 'stopped') return this.#pendingSave
+
+    const completedAt = Date.now()
+    const cancelledTasks = state.taskQueue
+      .filter((task) => task.status === 'in-progress')
+      .map((task) => ({ ...task, status: 'cancelled' as const, completedAt }))
+    await this.updateState({
+      currentMode: 'stopped',
+      taskQueue: state.taskQueue.filter((task) => task.status !== 'in-progress'),
+      cancelledTasks,
+    })
+  }
+
+  async #saveState(state: AgentState): Promise<AgentState> {
+    this.#state = state
+    const save = async () => {
+      await fs.mkdir(this.#stateDir, { recursive: true })
+      await writeAtomic(path.join(this.#stateDir, 'agent-state.json'), JSON.stringify(state, null, 2))
     }
-
-    this.#state.timestamps.lastSaveTime = Date.now()
-
-    await fs.mkdir(this.#stateDir, { recursive: true })
-    await writeJson(path.join(this.#stateDir, 'agent-state.json'), this.#state)
+    // Each caller observes its own write failure. Later snapshots can still be saved.
+    this.#pendingSave = this.#pendingSave.then(save, save)
+    await this.#pendingSave
+    return state
   }
 
   async appendHistory(record: ExecutionRecord): Promise<void> {
@@ -158,6 +142,6 @@ export class AgentStateManager {
     await lock.acquire()
     const history = await readHistory(file)
     history.push(record)
-    await writeJson(file, history)
+    await writeAtomic(file, JSON.stringify(history, null, 2))
   }
 }

@@ -6,7 +6,7 @@ type Agent = Pick<AutonomousAgent, 'stop' | 'cleanup'>
 export class InterruptHandler {
   readonly #logger: Logger
   readonly #agent: Agent
-  reason?: string
+  shutdown?: Promise<void>
 
   constructor(logger: Logger, agent: Agent) {
     this.#logger = logger
@@ -26,29 +26,29 @@ export class InterruptHandler {
 
   #onException = (error: Error) => {
     this.#logger.error('UncaughtException', error)
-    this.reason = `Uncaught exception: ${error.message}`
+    return this.#shutdown('Uncaught exception', 1)
   }
 
   #onRejection = (reason: unknown) => {
     this.#logger.error('UnhandledRejection', reason)
-    this.reason = `Unhandled rejection: ${reason}`
+    return this.#shutdown('Unhandled rejection', 1)
   }
 
-  #onSigint = () => this.#handleInterrupt('SIGINT')
-  #onSigterm = () => this.#handleInterrupt('SIGTERM')
+  #onSigint = () => this.#shutdown('Received SIGINT', 0)
+  #onSigterm = () => this.#shutdown('Received SIGTERM', 0)
 
-  async #handleInterrupt(signal: string): Promise<void> {
-    if (this.reason) {
+  async #shutdown(reason: string, exitCode: number): Promise<void> {
+    if (this.shutdown) {
       this.#logger.warn('[Interrupt] Already interrupted, forcing exit')
       process.exit(1)
     }
 
-    this.reason = `Received ${signal}`
-    this.#logger.info(`\n[Interrupt] Received ${signal}, shutting down gracefully...`)
+    this.#logger.info(`\n[Interrupt] ${reason}, shutting down...`)
     try {
-      await this.#agent.stop().finally(() => this.#agent.cleanup())
+      this.shutdown = this.#agent.stop().finally(() => this.#agent.cleanup())
+      await this.shutdown
       this.#logger.info('[Interrupt] Shutdown complete')
-      process.exit(0)
+      process.exit(exitCode)
     } catch (error) {
       this.#logger.error('[Interrupt] Error during shutdown', error)
       process.exit(1)

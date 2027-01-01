@@ -11,9 +11,7 @@ type PackageExport = {
 type PackageJson = {
   name: string
   bin?: Record<string, string>
-  exports?: {
-    '.': PackageExport
-  }
+  exports?: Record<string, PackageExport>
 }
 
 type PackFile = {
@@ -177,9 +175,11 @@ function validateCli(packageDirectory: string, packageJson: PackageJson): void {
   }
 }
 
-function validateRuntimeEntries(packageDirectory: string, packageJson: PackageJson, importPath: string): void {
-  const importUrl = pathToFileURL(join(packageDirectory, importPath)).href
-  runNode(packageJson.name, ['--input-type=module', '--eval', `await import(${JSON.stringify(importUrl)})`], 'root import failed')
+function validateRuntimeEntries(packageDirectory: string, packageJson: PackageJson): void {
+  for (const [path, entry] of Object.entries(packageJson.exports ?? {})) {
+    const importUrl = pathToFileURL(join(packageDirectory, entry.import)).href
+    runNode(packageJson.name, ['--input-type=module', '--eval', `await import(${JSON.stringify(importUrl)})`], `${path} import failed`)
+  }
 
   for (const [binName, binPath] of Object.entries(packageJson.bin ?? {})) {
     runNode(packageJson.name, [join(packageDirectory, binPath), '--help'], `binary ${binName} --help failed`)
@@ -188,22 +188,21 @@ function validateRuntimeEntries(packageDirectory: string, packageJson: PackageJs
 
 async function validatePackage(packageDirectory: string): Promise<void> {
   const packageJson = (await Bun.file(join(packageDirectory, 'package.json')).json()) as PackageJson
-  const rootExport = packageJson.exports?.['.']
-  assert(rootExport !== undefined, `${packageJson.name} is missing its root export`)
-  assert(Object.keys(rootExport)[0] === 'types', `${packageJson.name} must list its types export first`)
-
-  const { import: importPath, types: typesPath } = rootExport
-  assert(typesPath.endsWith('.d.ts'), `${packageJson.name} types export must reference a declaration file`)
-
-  const expectedFiles = [typesPath, importPath, ...Object.values(packageJson.bin ?? {}), ...expectedRuntimeAssets(packageJson.name)].map(
-    (path) => path.replace(/^\.\//, ''),
+  assert(packageJson.exports?.['.'] !== undefined, `${packageJson.name} is missing its root export`)
+  const entries = Object.entries(packageJson.exports).flatMap(([path, entry]) => {
+    assert(Object.keys(entry)[0] === 'types', `${packageJson.name} ${path} must list its types export first`)
+    assert(entry.types.endsWith('.d.ts'), `${packageJson.name} ${path} must reference a declaration file`)
+    return [entry.types, entry.import]
+  })
+  const expectedFiles = [...entries, ...Object.values(packageJson.bin ?? {}), ...expectedRuntimeAssets(packageJson.name)].map((path) =>
+    path.replace(/^\.\//, ''),
   )
 
   for (const expectedFile of expectedFiles) {
     assert(existsSync(join(packageDirectory, expectedFile)), `${packageJson.name} is missing ${expectedFile}`)
   }
 
-  validateRuntimeEntries(packageDirectory, packageJson, importPath)
+  validateRuntimeEntries(packageDirectory, packageJson)
 
   const declarationCount = await validateDeclarations(packageDirectory)
   assert(declarationCount > 0, `${packageJson.name} contains no declaration files`)

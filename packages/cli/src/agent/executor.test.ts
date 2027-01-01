@@ -169,7 +169,7 @@ for (const response of [{ reason: 'Requirements are missing' }, { plan: '   ' }]
       const result = await executor.execute({ ...task(), workflow: 'plan', workflowInput: { task: 'Analyze login', stateless: true } })
       expect(result).toMatchObject({
         success: false,
-        error: { message: 'reason' in response ? response.reason : 'The planner returned no plan' },
+        error: { message: 'reason' in response ? response.reason : 'Planning produced no implementation plan.' },
       })
     }, false)
   })

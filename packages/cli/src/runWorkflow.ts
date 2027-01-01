@@ -34,6 +34,7 @@ import {
   ProviderError,
   QuotaExceededError,
   ToolExecutionError,
+  UsageLimitExceededError,
   UserCancelledError,
 } from './errors'
 import { AiProvider, DEFAULT_OPENAI_COMPATIBLE_NAME, getModel } from './getModel'
@@ -341,6 +342,7 @@ export async function runWorkflow<TInput, TOutput, TTools extends ToolRegistry>(
       mcpManager,
     }
 
+    const controller = new AbortController()
     let workflowContext: BaseWorkflowContext<TTools>
 
     // Create a tools proxy with dynamic dispatch.
@@ -373,6 +375,8 @@ export async function runWorkflow<TInput, TOutput, TTools extends ToolRegistry>(
               workflowContext: workflowContext,
             } as ToolCallContext)
           } catch (error) {
+            // Agent results serialize errors. Preserve terminal failures across nested workflows.
+            if (error instanceof UsageLimitExceededError || error instanceof UserCancelledError) controller.abort(error)
             if (error instanceof ConfigurationError) throw error
             if (error instanceof UserCancelledError || error instanceof ProviderError || error instanceof McpError) {
               throw error
@@ -385,7 +389,8 @@ export async function runWorkflow<TInput, TOutput, TTools extends ToolRegistry>(
 
     workflowContext = {
       cwd,
-      step: makeStepFn(),
+      signal: controller.signal,
+      step: makeStepFn(controller.signal),
       logger,
       tools,
     }

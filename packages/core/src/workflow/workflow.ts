@@ -66,33 +66,39 @@ export function createContext<TTools extends ToolRegistry>(
   return { step, logger, tools }
 }
 
-export const makeStepFn = (): StepFn => {
+async function runStep<T>(args: StepArguments<T>, signal?: AbortSignal): Promise<T> {
+  const run = args.length === 1 ? args[0] : args[1]
+  const retries = args.length === 1 ? 0 : (args[0].retry ?? 0)
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await run()
+    } catch (error) {
+      signal?.throwIfAborted()
+      if (!(attempt < retries)) throw error
+    }
+  }
+}
+
+export const makeStepFn = (signal?: AbortSignal): StepFn => {
   const results = new Map<string, Promise<unknown>>()
   const ancestry = new AsyncLocalStorage<readonly string[]>()
 
   return async <T>(name: string, ...args: StepArguments<T>): Promise<T> => {
+    signal?.throwIfAborted()
     const path = [...(ancestry.getStore() ?? []), name]
     const key = JSON.stringify(path)
-    const cached = results.get(key)
-    if (cached) return cached as Promise<T>
-
-    const run = args.length === 1 ? args[0] : args[1]
-    const retries = args.length === 1 ? 0 : (args[0].retry ?? 0)
-    const result = ancestry.run(path, async () => {
-      for (let attempt = 0; ; attempt++) {
-        try {
-          return await run()
-        } catch (error) {
-          if (!(attempt < retries)) throw error
-        }
-      }
-    })
-    results.set(key, result)
-    try {
-      return await result
-    } catch (error) {
-      results.delete(key)
-      throw error
+    let result = results.get(key) as Promise<T> | undefined
+    if (!result) {
+      result = ancestry
+        .run(path, () => runStep(args, signal))
+        .catch((error) => {
+          results.delete(key)
+          throw error
+        })
+      results.set(key, result)
     }
+    const value = await result
+    signal?.throwIfAborted()
+    return value
   }
 }

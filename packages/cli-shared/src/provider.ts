@@ -52,17 +52,18 @@ function createMemoryProvider(store?: MemoryStore): MemoryProvider {
     }
   }
 
-  const topics: Record<string, string | undefined> = Object.create(null)
+  const topics = new Map<string, string>()
   return {
-    readMemory: async (topic = defaultTopic) => topics[topic],
-    listMemoryTopics: async () => Object.keys(topics),
+    readMemory: async (topic = defaultTopic) => topics.get(topic),
+    listMemoryTopics: async () => [...topics.keys()],
     updateMemory: async (operation, topic = defaultTopic, content) => {
       if (operation === 'remove') {
-        delete topics[topic]
+        topics.delete(topic)
         return
       }
-      if (content === undefined) throw new Error(`Content is required for ${operation} operation.`)
-      topics[topic] = operation === 'append' ? `${topics[topic] ?? ''}\n${content}` : content
+      if (!content) throw new Error(`Content is required for ${operation} operation.`)
+      const previous = topics.get(topic)
+      topics.set(topic, operation === 'append' && previous !== undefined ? `${previous}\n${content}` : content)
     },
   }
 }
@@ -85,7 +86,8 @@ function createTodoProvider(): TodoProvider {
     async listTodoItems(id, status) {
       if (id) getItem(id)
       const siblings = children(id)
-      return status ? siblings.filter((item) => item.status === status) : siblings
+      const matches = status ? siblings.filter((item) => item.status === status) : siblings
+      return matches.map((item) => ({ ...item }))
     },
     async getTodoItem(id) {
       const item = getItem(id)

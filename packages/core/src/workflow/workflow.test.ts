@@ -258,3 +258,28 @@ test('a failed step can run again and reuse its completed child', async () => {
   expect(await step('parent', child)).toBe(1)
   expect(children).toBe(1)
 })
+
+test('cancellation stops retries and prevents reuse of cached results', async () => {
+  const controller = new AbortController()
+  const step = makeStepFn(controller.signal)
+  await step('cached', async () => 'ready')
+  let attempts = 0
+  const pending = step('read', { retry: 2 }, async () => {
+    attempts++
+    controller.abort(new Error('Stopped'))
+    throw new Error('Read failed')
+  })
+  await expect(pending).rejects.toThrow('Stopped')
+  expect(attempts).toBe(1)
+  await expect(step('cached', async () => 'other')).rejects.toThrow('Stopped')
+})
+
+test('a cancelled step cannot return a late success', async () => {
+  const controller = new AbortController()
+  const step = makeStepFn(controller.signal)
+  const pending = step('read', async () => {
+    controller.abort(new Error('Stopped'))
+    return 'late'
+  })
+  await expect(pending).rejects.toThrow('Stopped')
+})

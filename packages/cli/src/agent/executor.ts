@@ -1,7 +1,7 @@
 import { makeStepFn } from '@polka-codes/core'
-import type { CliToolRegistry } from '../workflow-tools'
+import { UserCancelledError } from '../errors'
 import { TaskExecutionError } from './errors'
-import type { CliWorkflowContext, Task, ToolRegistry, WorkflowExecutionResult } from './types'
+import type { CliWorkflowContext, Task, WorkflowExecutionResult } from './types'
 import { invokeWorkflow } from './workflow-adapter'
 
 /**
@@ -12,11 +12,11 @@ import { invokeWorkflow } from './workflow-adapter'
  * - Proper workflow cancellation on timeout
  * - Manual task cancellation support
  */
-export class TaskExecutor<TTools extends ToolRegistry = CliToolRegistry> {
+export class TaskExecutor {
   #abortControllers: Map<string, AbortController> = new Map()
-  #context: CliWorkflowContext<TTools>
+  #context: CliWorkflowContext
 
-  constructor(context: CliWorkflowContext<TTools>) {
+  constructor(context: CliWorkflowContext) {
     this.#context = context
   }
 
@@ -35,6 +35,7 @@ export class TaskExecutor<TTools extends ToolRegistry = CliToolRegistry> {
       return result
     } catch (error) {
       const failure = error instanceof Error ? error : new Error(String(error))
+      if (failure instanceof UserCancelledError) return { success: false, error: failure }
       if (failure instanceof TaskExecutionError) {
         logger.error(`[Executor] ${failure.message}`)
       } else {
@@ -56,7 +57,7 @@ export class TaskExecutor<TTools extends ToolRegistry = CliToolRegistry> {
     const timer = setTimeout(() => controller.abort(new TaskExecutionError(task.id, `Task timed out after ${timeoutMs}ms`)), timeoutMs)
     try {
       const result = await Promise.race([
-        invokeWorkflow(task.workflow, task.workflowInput, { ...this.#context, step: makeStepFn() }, signal),
+        invokeWorkflow(task.workflow, task.workflowInput, { ...this.#context, step: makeStepFn(signal), signal }),
         cancelled.promise,
       ])
       signal.throwIfAborted()
@@ -71,7 +72,7 @@ export class TaskExecutor<TTools extends ToolRegistry = CliToolRegistry> {
   cancel(taskId: string): boolean {
     const controller = this.#abortControllers.get(taskId)
     if (!controller || controller.signal.aborted) return false
-    controller.abort(new TaskExecutionError(taskId, 'Task cancelled manually'))
+    controller.abort(new UserCancelledError('Task cancelled'))
     this.#context.logger.info(`[Executor] Task ${taskId} cancelled`)
     return true
   }
