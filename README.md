@@ -195,10 +195,32 @@ return: $
 - Prompts start with the workflow's tool list, empty by default. A prompt can narrow that list. Direct `tool` steps invoke registered CLI tools separately. Review workflow files before running them, especially with `--yes`.
 - Pass values explicitly. The agent receives workflow arguments as `input`, step input as `extra` and additional context as `context`. Use `return` to print a final value.
 - Call `repo/check` to load a sibling file named `check` with the same extension and declared name. Native calls are `system/plan`, `system/fix`, `system/review`, `system/commit` and `system/create-pr`.
-- The CLI runs one operation at a time. Expressions support property reads, strict equality, numeric comparisons, addition, subtraction and logical operators. Scripts, arbitrary JavaScript, hooks, skill or model overrides, and standalone `command`, `context` and `approve` steps are unsupported.
+- The CLI runs one operation at a time. Expressions support property reads, strict equality, numeric comparisons, addition, subtraction and logical operators. Scripts, arbitrary JavaScript, hooks, skill, model or effort overrides, and standalone `command`, `context` and `approve` steps are unsupported.
 - The CLI uses your configured provider. Run without `--yes` for interactive questions or to decide whether to extend a loop at its limit.
 
 See the [workflow language](packages/workflow/README.md) and [examples](examples/).
+
+#### Review a diff with multiple models
+
+Add an ordered list to `.polkacodes.yml` alongside your usual command model. Use model IDs available through your providers. Each entry takes a required `model`, an optional `provider` (defaults to `defaultProvider`) and optional `parameters`. Keep credentials in provider configuration or environment variables.
+
+```yaml
+modelTiers:
+  advanced:
+    - { provider: openai, model: gpt-5 }
+    - { provider: anthropic, model: claude-sonnet-4-20250514 }
+    - { provider: google, model: gemini-2.5-pro }
+```
+
+Run the [collaborative review example](examples/collaborative-review.yml) on staged changes. Check the diff first because every selected provider and the synthesis model receive it.
+
+```bash
+polka workflow -f examples/collaborative-review.yml "$(git diff --cached)"
+```
+
+The CLI runs up to three independent reviews one at a time, keeping the first occurrence of each provider and model pair. One or two reviewers also work. The ordinary workflow model then checks the ordered reports against the diff. All calls share the run's usage limits. A missing or empty tier fails with the configuration key to set.
+
+Workflows can request `lite`, `standard`, `advanced` or `vision` with `each: { models: advanced, limit: 3 }`. Child workflows and native calls inherit the selected model inside the loop.
 
 ### Creating TypeScript Scripts
 

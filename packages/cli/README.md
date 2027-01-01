@@ -141,6 +141,8 @@ polka workflow -f examples/task-discovery.yml
 polka workflow -f examples/planner.yml "Add user authentication"
 ```
 
+For [multi-model review](https://github.com/polka-codes/polka-codes#review-a-diff-with-multiple-models), configure `modelTiers.advanced` and run `polka workflow -f examples/collaborative-review.yml "$(git diff --cached)"`.
+
 ### Utility Commands
 
 #### `init`

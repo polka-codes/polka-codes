@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { providerConfigSchema as baseProviderConfigSchema } from './config/base.js'
+import { baseModelConfigSchema, providerConfigSchema as baseProviderConfigSchema, modelTierSchema, tierModelSchema } from './config/base.js'
 import { DEFAULT_MEMORY_CONFIG, type MemoryConfig, memoryConfigSchema, resolveHomePath } from './config/memory.js'
 
 // Re-export base configuration patterns
@@ -10,6 +10,7 @@ export {
   baseModelConfigSchema,
   type ModelConfig,
   modelConfigSchema,
+  modelTierSchema,
   type ProviderConfig,
   providerConfigSchema,
   type ToolConfig,
@@ -34,10 +35,7 @@ export const ruleSchema = z.union([
 ])
 
 // Legacy alias for backward compatibility
-export const providerModelSchema = z.object({
-  provider: z.string().optional(),
-  model: z.string().optional(),
-  parameters: z.record(z.string(), z.unknown()).optional(),
+export const providerModelSchema = baseModelConfigSchema.extend({
   budget: z.number().nonnegative().optional(),
   rules: z.array(ruleSchema).optional().or(z.string()).optional(),
 })
@@ -195,6 +193,7 @@ export const configSchema = z
       )
       .optional(),
     providers: z.record(z.string(), baseProviderConfigSchema).optional(),
+    modelTiers: z.partialRecord(modelTierSchema, z.array(tierModelSchema)).optional(),
     defaultProvider: z.string().optional(),
     defaultModel: z.string().optional(),
     defaultParameters: z.record(z.string(), z.unknown()).optional(),

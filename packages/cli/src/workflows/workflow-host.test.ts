@@ -2,7 +2,9 @@ import { expect, test } from 'bun:test'
 import { makeStepFn } from '@polka-codes/core'
 import { compileWorkflow, linkWorkflows } from '@polka-codes/workflow'
 import { UserCancelledError } from '../errors'
+import type { CliWorkflowContext } from '../runWorkflow'
 import { createWorkflowTestContext, jsonModelRound } from '../test/workflow-fixtures'
+import type { CliToolRegistry } from '../workflow-tools'
 import { compileExpressions } from './workflow-expression'
 import { catalog, executeWorkflow } from './workflow-host'
 
@@ -21,8 +23,9 @@ function setup(steps: string, interactive = false, child?: string) {
     catalog,
   )
   if (!result.success) throw new Error(result.error)
-  const { context, tools } = createWorkflowTestContext()
-  context.step = makeStepFn()
+  const fixture = createWorkflowTestContext()
+  const { tools } = fixture
+  const context: CliWorkflowContext<CliToolRegistry> = { ...fixture.context, step: makeStepFn() }
   const expressions = compileExpressions(result.data)
   const execute = () => executeWorkflow({ bundle: result.data, expressions }, {}, { interactive, additionalTools: {} }, context)
   return { execute, tools, context }
@@ -107,4 +110,39 @@ test('an explicit fix must run a check before dependent steps', async () => {
   configured.tools.executeCommand.mockResolvedValue({ exitCode: 0, stdout: '', stderr: '' })
   expect(await configured.execute()).toMatchObject({ success: true })
   expect(configured.tools.executeCommand).toHaveBeenCalledTimes(1)
+})
+
+test('cancelling a reviewer stops the remaining branches and synthesis', async () => {
+  const { execute, context, tools } = setup(
+    '[{each: {models: advanced, limit: 2}, async: true, id: reports, do: [{confirm: Continue}, {prompt: Inspect}]}, {prompt: Summarize, input: $reports}]',
+    true,
+  )
+  context.selectModels = () => [context, context]
+  tools.confirm.mockResolvedValue(false)
+  await expect(execute()).rejects.toThrow(UserCancelledError)
+  expect(tools.confirm).toHaveBeenCalledTimes(1)
+  expect(tools.generateText).not.toHaveBeenCalled()
+})
+
+test('nested selections of the same tier preserve the outer reviewer across step replay', async () => {
+  const { execute, context, tools } = setup(
+    `
+  - each: {models: advanced, limit: 1}
+    do:
+      - prompt: First
+      - each: {models: advanced, limit: 1}
+        do: [{prompt: Second}]
+      - confirm: Continue
+      - prompt: Third`,
+    true,
+  )
+  const reviewers = ['outer', 'inner'].map((name) => {
+    const reviewer = createWorkflowTestContext()
+    reviewer.tools.generateText.mockResolvedValue(jsonModelRound({ name }))
+    return reviewer.context
+  })
+  context.selectModels = () => reviewers.splice(0, 1)
+  tools.confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+  await expect(execute()).rejects.toThrow(UserCancelledError)
+  expect(await execute()).toEqual(['{"name":"outer"}'])
 })

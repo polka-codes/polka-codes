@@ -19,6 +19,14 @@ export const baseModelConfigSchema = z.object({
   parameters: z.record(z.string(), z.unknown()).optional(),
 })
 
+export const modelTierSchema = z.enum(['lite', 'standard', 'advanced', 'vision'])
+export const tierModelSchema = baseModelConfigSchema
+  .extend({
+    provider: z.string().trim().min(1).optional(),
+    model: z.string().trim().min(1),
+  })
+  .strict()
+
 export type BaseModelConfig = z.infer<typeof baseModelConfigSchema>
 
 /**

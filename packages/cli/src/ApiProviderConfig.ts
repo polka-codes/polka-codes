@@ -1,5 +1,7 @@
 import type { Config } from '@polka-codes/cli-shared'
-import type { ConfigRule, ProviderConfig } from '@polka-codes/core'
+import type { BaseModelConfig, ConfigRule, ProviderConfig } from '@polka-codes/core'
+import type { ModelTier } from '@polka-codes/workflow'
+import { ConfigurationError } from './errors'
 import { AiProvider } from './getModel'
 
 export const DEFAULT_MODELS = {
@@ -12,15 +14,13 @@ export const DEFAULT_MODELS = {
   [AiProvider.Google]: 'gemini-2.5-pro',
 } as const satisfies Record<AiProvider, string>
 
-export type ModelOverride = {
-  provider?: string
-  model?: string
-  parameters?: Record<string, unknown>
-}
+export type ModelOverride = BaseModelConfig
+export type ResolvedModel = NonNullable<ReturnType<ApiProviderConfig['resolveModelConfig']>>
 
 export class ApiProviderConfig {
   readonly defaultProvider?: AiProvider
   readonly providers: Readonly<Partial<Record<AiProvider, ProviderConfig>>>
+  readonly #modelTiers?: Config['modelTiers']
   readonly commands?: Config['commands']
   readonly defaultParameters: Record<string, unknown>
 
@@ -28,6 +28,7 @@ export class ApiProviderConfig {
     this.defaultProvider = config.defaultProvider as AiProvider | undefined
     this.defaultParameters = config.defaultParameters ?? {}
     this.providers = config.providers ?? {}
+    this.#modelTiers = config.modelTiers
     this.commands = config.commands
   }
 
@@ -47,13 +48,21 @@ export class ApiProviderConfig {
     })
   }
 
-  resolveModelConfig(config: {
-    provider?: string
-    model?: string
-    parameters?: Record<string, unknown>
-    budget?: number
-    rules?: ConfigRule[] | string
-  }) {
+  selectModels(tier: ModelTier, limit: number) {
+    const models: ResolvedModel[] = []
+    for (const entry of this.#modelTiers?.[tier] ?? []) {
+      const target = this.resolveModelConfig(entry)
+      if (!target || !Object.hasOwn(DEFAULT_MODELS, target.provider))
+        throw new ConfigurationError(`Set a supported provider for ${entry.model} in modelTiers.${tier}.`)
+      if (models.some(({ provider, model }) => provider === target.provider && model === target.model)) continue
+      models.push(target)
+      if (models.length === limit) break
+    }
+    if (!models.length) throw new ConfigurationError(`Configure at least one model in modelTiers.${tier} in .polkacodes.yml.`)
+    return models
+  }
+
+  resolveModelConfig(config: ModelOverride & { budget?: number; rules?: ConfigRule[] | string }) {
     const { provider, model, parameters, budget, rules } = config
     const finalProvider = (provider as AiProvider) ?? this.defaultProvider
     if (!finalProvider) {

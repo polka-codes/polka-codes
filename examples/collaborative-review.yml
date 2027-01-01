@@ -1,0 +1,12 @@
+name: collaborative-review
+input: { task: string }
+steps:
+  - each: { models: advanced, limit: 3 }
+    async: true
+    id: reviews
+    do:
+      - prompt: Review the supplied diff independently. Cite evidence for each defect.
+        input: $input.task
+  - prompt: Verify the reports against the diff, resolve disagreements and remove duplicates.
+    input: { diff: $input.task, reviews: $reviews }
+return: $

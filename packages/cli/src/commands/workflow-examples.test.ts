@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { makeStepFn } from '@polka-codes/core'
@@ -155,3 +155,50 @@ test('every documented example command runs through the real CLI with controlled
     },
   )
 }, 30000)
+
+test('collaborative review selects distinct models in order and synthesizes once on the command model', () =>
+  withWorkflowCli(
+    async ({ dir, file, run, requests }) => {
+      await writeFile(file, await readFile(join(root, 'examples/collaborative-review.yml')))
+      const diff = 'diff --git a/main.ts b/main.ts\n+const value = 1'
+      const args = ['workflow', '-f', file, diff]
+      const missing = await run(args)
+      expect(missing.code).not.toBe(0)
+      expect(missing.output).toContain('modelTiers.advanced')
+      expect(requests).toHaveLength(0)
+      await appendFile(
+        join(dir, '.polkacodes.yml'),
+        'budget: 0\nmodelTiers:\n  advanced: [{model: a}, {provider: openai-compatible, model: a}, {model: b}, {model: c}, {model: d}]\n',
+      )
+      const result = await run(args)
+      expect(result.code, result.output).toBe(0)
+      expect(requests.map((r) => r.model)).toEqual(['a', 'b', 'c', 'test'])
+      for (const { messages } of requests) {
+        const content = messages.find((m) => m.role === 'user')?.content
+        expect(content).toContain('diff --git')
+        expect(content).toContain('+const value = 1')
+      }
+      expect(JSON.stringify(requests.slice(0, 3))).not.toContain('report-')
+      expect(requests[3].messages.find((m) => m.role === 'user')?.content).toContain('"reviews":["report-a","report-b","report-c"]')
+      expect(result.output).toContain('report-test')
+    },
+    ({ model }) => `report-${model}`,
+  ))
+
+test('review failure and shared usage limits stop synthesis', () =>
+  withWorkflowCli(
+    async ({ dir, file, run, requests }) => {
+      await writeFile(file, await readFile(join(root, 'examples/collaborative-review.yml')))
+      await appendFile(join(dir, '.polkacodes.yml'), 'budget: 0\nmodelTiers:\n  advanced: [{model: a}, {model: b}]\n')
+      const args = ['workflow', '-f', file, 'diff']
+      const limited = await run(['--max-messages', '1', ...args])
+      expect(limited.code).not.toBe(0)
+      expect(limited.output).toContain('usage limit')
+      expect(requests.map((r) => r.model)).toEqual(['a'])
+      requests.length = 0
+      const failed = await run(args)
+      expect(failed.code).not.toBe(0)
+      expect(requests.map((r) => r.model)).toEqual(['a', 'b'])
+    },
+    ({ model }) => (model === 'b' ? new Response('Review failed', { status: 400 }) : 'OK'),
+  ))

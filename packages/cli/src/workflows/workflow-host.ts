@@ -1,9 +1,10 @@
 import { setTimeout as delay } from 'node:timers/promises'
-import { agentWorkflow, type BaseWorkflowContext, buildStructuredOutput, type WorkflowFn } from '@polka-codes/core'
+import { agentWorkflow, buildStructuredOutput, modelTierSchema, type WorkflowFn } from '@polka-codes/core'
 import { type Catalog, expression, type Result, type Value, type WorkflowBundle, workflowContract } from '@polka-codes/workflow'
 import { type Request, WorkflowRun } from '@polka-codes/workflow/runtime'
 import { z } from 'zod'
 import { UsageLimitExceededError, UserCancelledError } from '../errors'
+import type { CliWorkflowContext } from '../runWorkflow'
 import { toolHandlers } from '../tool-implementations'
 import type { CliToolRegistry } from '../workflow-tools'
 import { commitWorkflow } from './commit.workflow'
@@ -14,7 +15,7 @@ import { reviewWorkflow } from './review.workflow'
 import type { BaseWorkflowInput } from './workflow.utils'
 import type { compileExpressions } from './workflow-expression'
 
-type Context = BaseWorkflowContext<CliToolRegistry>
+type Context = CliWorkflowContext<CliToolRegistry>
 type Loaded = { bundle: WorkflowBundle; expressions: ReturnType<typeof compileExpressions> }
 const ok = (data: Value): Result<Value> => ({ success: true, data })
 
@@ -84,6 +85,7 @@ function getTool(name: string) {
 }
 
 export const catalog: Catalog = {
+  modelTiers: new Set(modelTierSchema.options),
   tools: new Set(toolHandlers.keys()),
   native: new Map([...native.keys()].map((name) => [name, null])),
   canPoll(step) {
@@ -126,10 +128,25 @@ export const catalog: Catalog = {
   },
 }
 
-async function dispatch(request: Request, loaded: Loaded, base: BaseWorkflowInput, ctx: Context): Promise<Result<Value>> {
+async function dispatch(
+  request: Request,
+  loaded: Loaded,
+  base: BaseWorkflowInput,
+  ctx: Context,
+  models: ReadonlyMap<string, Context>,
+): Promise<Result<Value> | { models: Context[] }> {
   const { operation: op, id, workflow, label } = request
   const { tools, signal } = ctx
+  function selected(ref?: string) {
+    if (ref === undefined) return ctx
+    const model = models.get(ref)
+    if (!model) throw new Error('The selected workflow model is unavailable.')
+    return model
+  }
   switch (op.op) {
+    case 'selectModels':
+      if (!ctx.selectModels) throw new Error('Model selection is unavailable in this context.')
+      return { models: ctx.selectModels(op.tier, op.limit) }
     case 'prompt': {
       const result = await agentWorkflow(
         {
@@ -143,7 +160,7 @@ async function dispatch(request: Request, loaded: Loaded, base: BaseWorkflowInpu
           ],
           ...(op.output !== undefined ? buildStructuredOutput(workflowContract(op.output, new Map())) : {}),
         },
-        ctx,
+        selected(op.selection.modelRef),
       )
       if (result.type === 'Error') return { success: false, error: result.error.message }
       return ok(result.object === undefined ? result.message : z.json().parse(result.object))
@@ -162,7 +179,7 @@ async function dispatch(request: Request, loaded: Loaded, base: BaseWorkflowInpu
       if (!handler) throw new Error(`Unknown workflow ${op.invocation.name}`)
       let result: unknown
       try {
-        result = await handler.invoke(op.invocation.input ?? {}, base, ctx)
+        result = await handler.invoke(op.invocation.input ?? {}, base, selected(op.invocation.selection?.modelRef))
       } catch (error) {
         if (error instanceof UserCancelledError || error instanceof UsageLimitExceededError || !(error instanceof Error)) throw error
         return { success: false, error: error instanceof z.ZodError ? z.prettifyError(error) : error.message }
@@ -205,6 +222,7 @@ async function dispatch(request: Request, loaded: Loaded, base: BaseWorkflowInpu
 }
 
 export async function executeWorkflow(loaded: Loaded, input: Value, base: BaseWorkflowInput, ctx: Context): Promise<Value> {
+  const models = new Map<string, Context>()
   const run = WorkflowRun.start({ bundle: loaded.bundle, catalog, pollTimeoutMs: 15 * 60_000 }, loaded.bundle.entry, input)
   for (;;) {
     ctx.signal?.throwIfAborted()
@@ -216,11 +234,18 @@ export async function executeWorkflow(loaded: Loaded, input: Value, base: BaseWo
     const [{ status, request }] = batch
     if (status !== 'ready') throw new Error(`Unresolved workflow request ${request.id}`)
     if (request.label) ctx.logger.info(request.label)
-    const response = await ctx.step(request.id, () => dispatch(request, loaded, base, ctx))
+    const result = await ctx.step(request.id, () => dispatch(request, loaded, base, ctx, models))
     ctx.signal?.throwIfAborted()
-    run.settle(
-      request.id,
-      response.success ? response : { success: false, error: `${request.workflow} line ${request.line}: ${response.error}` },
-    )
+    // Rebuild private bindings even when the selection came from the step cache.
+    if ('models' in result) {
+      const refs = result.models.map((model, index) => {
+        const ref = `${request.id}:${index}`
+        models.set(ref, model)
+        return ref
+      })
+      run.settle(request.id, ok(refs))
+      continue
+    }
+    run.settle(request.id, result.success ? result : { success: false, error: `${request.workflow} line ${request.line}: ${result.error}` })
   }
 }

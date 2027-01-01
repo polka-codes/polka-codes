@@ -75,7 +75,7 @@ Prompts and calls inherit the iteration's choice, including through ordinary loo
 
 ### Host contract
 
-1. Declare supported tiers at link time, for example `catalog.modelTiers = new Set(['advanced'])`. Hosts without this capability, including the current CLI, reject model loops before execution.
+1. Declare supported tiers at link time, for example `catalog.modelTiers = new Set(['advanced'])`. Hosts without this capability reject model loops before execution. The CLI supports all four tiers through [local configuration](../../README.md#review-a-diff-with-multiple-models).
 2. Handle the new `selectModels` operation in the request switch. Once per loop entry, filter eligible routes, deduplicate by underlying model and take up to `operation.limit` in priority order for `operation.tier`. Settle with an ordered array of distinct, nonblank, opaque references. If none qualify, return an actionable error. The engine rejects empty, malformed or oversized lists.
 3. Honor `operation.selection.modelRef` for prompts and `operation.invocation.selection?.modelRef` for native calls. Keep the mapping private and stable across resume. Reconcile an outstanding selection by request ID like other operations. If a pinned model becomes unavailable or unauthorized, fail explicitly. Keep references and credentials out of logs, public results and error messages.
 

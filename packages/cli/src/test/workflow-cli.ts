@@ -6,11 +6,12 @@ import { z } from 'zod'
 
 const cli = fileURLToPath(new URL('../bin.ts', import.meta.url))
 const requestSchema = z.object({
+  model: z.string(),
   messages: z.array(z.object({ role: z.string(), content: z.unknown() })),
   tools: z.array(z.object({ function: z.object({ name: z.string() }) })).default([]),
 })
 type ModelRequest = z.infer<typeof requestSchema>
-type Reply = string | { name: string; arguments: string }[]
+type Reply = Response | string | { name: string; arguments: string }[]
 
 export async function runCli(dir: string, args: string[]) {
   const child = Bun.spawn([process.execPath, cli, ...args], {
@@ -41,11 +42,12 @@ export async function withWorkflowCli(
       const body = requestSchema.parse(await request.json())
       requests.push(body)
       const result = reply(body, requests.length - 1)
+      if (result instanceof Response) return result
       const delta =
         typeof result === 'string'
           ? { role: 'assistant', content: result }
           : { role: 'assistant', tool_calls: result.map((fn, index) => ({ index, id: `call-${index}`, type: 'function', function: fn })) }
-      const base = { id: 'test', object: 'chat.completion.chunk', created: 1, model: 'test' }
+      const base = { id: 'test', object: 'chat.completion.chunk', created: 1, model: body.model }
       const chunks = [
         { ...base, choices: [{ index: 0, delta, finish_reason: null }] },
         { ...base, choices: [{ index: 0, delta: {}, finish_reason: typeof result === 'string' ? 'stop' : 'tool_calls' }] },

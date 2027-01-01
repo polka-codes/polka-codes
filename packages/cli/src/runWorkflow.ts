@@ -24,8 +24,9 @@ import {
   type WorkflowFn,
   type WorkflowTools,
 } from '@polka-codes/core'
+import type { ModelTier } from '@polka-codes/workflow'
 import { merge } from 'lodash-es'
-import type { ModelOverride } from './ApiProviderConfig'
+import type { ModelOverride, ResolvedModel } from './ApiProviderConfig'
 import {
   AuthenticationError,
   ConfigurationError,
@@ -68,6 +69,10 @@ import { createWritePathGuardedProvider } from './write-path-guard'
  */
 export interface ExecutionContext extends CliOptions {
   // All CLI options are inherited from CliOptions
+}
+
+export type CliWorkflowContext<T extends ToolRegistry> = BaseWorkflowContext<T> & {
+  selectModels?: (tier: ModelTier, limit: number) => BaseWorkflowContext<T>[]
 }
 
 type RunWorkflowOptions = {
@@ -222,9 +227,10 @@ export async function runWorkflow<TInput, TOutput, TTools extends ToolRegistry>(
 
   const configuredPrices = config.prices ?? {}
   let modelPrices = configuredPrices
-  const pricingProvider = commandConfig?.provider === AiProvider.OpenAICompatible ? AiProvider.OpenAICompatible : undefined
-  if (pricingProvider) {
-    const gatewayName = commandConfig?.name
+  const gateway = providerConfig.providers[AiProvider.OpenAICompatible]
+  if (gateway || commandConfig?.provider === AiProvider.OpenAICompatible) {
+    const pricingProvider = AiProvider.OpenAICompatible
+    const gatewayName = gateway?.name
     const previousPriceKey = gatewayName?.split('.')[0] || DEFAULT_OPENAI_COMPATIBLE_NAME
     const gatewayPrices = merge(
       {},
@@ -322,77 +328,69 @@ export async function runWorkflow<TInput, TOutput, TTools extends ToolRegistry>(
       toolProvider = await createWritePathGuardedProvider(toolProvider, allowedWritePaths, cwd, emitProgress, logger)
     }
 
-    const providerOptions = getProviderOptions({
-      provider: commandConfig.provider,
-      modelId: commandConfig.model,
-      parameters: commandConfig.parameters,
-    })
-
-    // Initialize skill context for Agent Skills support
     const skillContext = await initializeSkillContext(cwd)
+    const controller = new AbortController()
+    const step = makeStepFn(controller.signal)
 
-    const parameters: AgentContextParameters = {
-      providerOptions,
-      pricingProvider,
-      scripts: config.scripts,
-      retryCount: config.retryCount,
-      requestTimeoutSeconds: config.requestTimeoutSeconds,
-      usageMeter: usage,
-      skillContext,
-      mcpManager,
+    const createContext = (target: ResolvedModel, model = getModel(target, false, cwd)) => {
+      const parameters: AgentContextParameters = {
+        providerOptions: getProviderOptions({ provider: target.provider, modelId: target.model, parameters: target.parameters }),
+        pricingProvider: target.provider === AiProvider.OpenAICompatible ? target.provider : undefined,
+        scripts: config.scripts,
+        retryCount: config.retryCount,
+        requestTimeoutSeconds: config.requestTimeoutSeconds,
+        usageMeter: usage,
+        skillContext,
+        mcpManager,
+      }
+      // Nested agents use this same model-bound context through the tool proxy.
+      const tools = new Proxy({} as WorkflowTools<TTools>, {
+        get: (_target, prop) => {
+          if (typeof prop !== 'string' || prop === 'then' || prop === 'toJSON') {
+            return undefined
+          }
+          if (!toolHandlers.has(prop) && !localToolNames.includes(prop) && !mcpManager.hasTool(prop)) {
+            return undefined
+          }
+          return (async (input: unknown) => {
+            logger.debug(`Running tool: ${prop}`)
+            try {
+              return await toolCall({ tool: prop as never, input: input as never }, {
+                parameters,
+                model,
+                agentCallback: taskEventCallback,
+                toolProvider,
+                yes: context.yes,
+                silent: context.silent,
+                workflowContext,
+              } as ToolCallContext)
+            } catch (error) {
+              // Agent results serialize errors. Preserve terminal failures across nested workflows.
+              if (error instanceof UsageLimitExceededError || error instanceof UserCancelledError) controller.abort(error)
+              if (error instanceof ConfigurationError) throw error
+              if (error instanceof UserCancelledError || error instanceof ProviderError || error instanceof McpError) {
+                throw error
+              }
+              throw new ToolExecutionError(prop, error)
+            }
+          }) as WorkflowTools<TTools>[keyof TTools]
+        },
+      })
+
+      const workflowContext: BaseWorkflowContext<TTools> = {
+        cwd,
+        signal: controller.signal,
+        step,
+        logger,
+        tools,
+      }
+
+      return workflowContext
     }
 
-    const controller = new AbortController()
-    let workflowContext: BaseWorkflowContext<TTools>
-
-    // Create a tools proxy with dynamic dispatch.
-    // Note: We cast to WorkflowTools<TTools> even though the actual return type is Promise<ToolResponse>.
-    // This is safe because ToolResponse is a union of all TTools[K]['output'] types, so at runtime
-    // the returned value is always compatible with the expected type for the called tool.
-    const tools = new Proxy({} as WorkflowTools<TTools>, {
-      get: (_target, prop) => {
-        // Return undefined for non-string properties (symbols, etc.)
-        // and standard properties like 'then', 'toJSON' to avoid interfering
-        // with JavaScript operations like Promise.then or JSON.stringify
-        if (typeof prop !== 'string' || prop === 'then' || prop === 'toJSON') {
-          return undefined
-        }
-        // Return undefined for unknown tools to support existence checks
-        // Only return a function for known tools (including local tools and MCP tools)
-        if (!toolHandlers.has(prop) && !localToolNames.includes(prop) && !mcpManager.hasTool(prop)) {
-          return undefined
-        }
-        return (async (input: unknown) => {
-          logger.debug(`Running tool: ${prop}`)
-          try {
-            return await toolCall({ tool: prop as never, input: input as never }, {
-              parameters,
-              model,
-              agentCallback: taskEventCallback,
-              toolProvider,
-              yes: context.yes,
-              silent: context.silent,
-              workflowContext: workflowContext,
-            } as ToolCallContext)
-          } catch (error) {
-            // Agent results serialize errors. Preserve terminal failures across nested workflows.
-            if (error instanceof UsageLimitExceededError || error instanceof UserCancelledError) controller.abort(error)
-            if (error instanceof ConfigurationError) throw error
-            if (error instanceof UserCancelledError || error instanceof ProviderError || error instanceof McpError) {
-              throw error
-            }
-            throw new ToolExecutionError(prop, error)
-          }
-        }) as WorkflowTools<TTools>[keyof TTools]
-      },
-    })
-
-    workflowContext = {
-      cwd,
-      signal: controller.signal,
-      step: makeStepFn(controller.signal),
-      logger,
-      tools,
+    const workflowContext: CliWorkflowContext<TTools> = {
+      ...createContext(commandConfig, model),
+      selectModels: (tier, limit) => providerConfig.selectModels(tier, limit).map((target) => createContext(target)),
     }
 
     // Connect to MCP servers inside the try block to ensure cleanup

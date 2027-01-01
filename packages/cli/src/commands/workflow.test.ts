@@ -128,3 +128,19 @@ steps:
       expect(await Bun.file(join(dir, 'unexpected')).exists()).toBe(false)
     }
   }))
+
+test('a short tier binds child prompts and native workflows, then restores the default', () =>
+  withWorkflowCli(
+    async ({ dir, file, run, requests }) => {
+      await appendFile(
+        join(dir, '.polkacodes.yml'),
+        'modelTiers:\n  advanced: [{model: reviewer}]\nprices:\n  openai-compatible:\n    reviewer: {inputPrice: 0, outputPrice: 0}\n',
+      )
+      await writeFile(file, 'name: main\nsteps: [{each: {models: advanced, limit: 3}, do: [repo/inspect]}, {prompt: Summarize}]')
+      await writeFile(join(dir, 'inspect.yml'), 'name: inspect\nsteps: [{prompt: Inspect}, {system/plan: {task: Plan}}]')
+      const result = await run()
+      expect(result.code, result.output).toBe(0)
+      expect(requests.map((r) => r.model)).toEqual(['reviewer', 'reviewer', 'test'])
+    },
+    (_, i) => (i === 1 ? JSON.stringify({ plan: 'Update the tests', files: [] }) : 'Done'),
+  ))
