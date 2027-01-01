@@ -1,8 +1,12 @@
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import type { Logger } from '@polka-codes/core'
+import { z } from 'zod'
+import { taskTypeSchema, WORKFLOW_MAPPING } from './constants'
 import type { Plan, Task } from './types'
 import { writeAtomic } from './write-atomic'
+
+const workflowSchema = z.enum(Object.values(WORKFLOW_MAPPING))
 
 /**
  * Working Space Manager
@@ -74,20 +78,10 @@ export class WorkingSpace {
   async discoverPendingTasks(): Promise<Task[]> {
     const tasks: Task[] = []
 
-    try {
-      const files = await fs.readdir(this.#pendingTasksDir)
-      for (const file of files) {
-        if (!file.endsWith('.md')) continue
-
-        const filepath = path.join(this.#pendingTasksDir, file)
-        const content = await fs.readFile(filepath, 'utf-8')
-        const task = this.#markdownToTask(content, file)
-        if (task && task.status === 'pending') {
-          tasks.push(task)
-        }
-      }
-    } catch (_error) {
-      this.#logger.warn('[WorkingSpace] No pending tasks found')
+    for (const file of await markdownFiles(this.#pendingTasksDir)) {
+      const content = await fs.readFile(path.join(this.#pendingTasksDir, file), 'utf8')
+      const task = this.#pendingTask(content, file)
+      if (task) tasks.push(task)
     }
 
     this.#logger.info(`[WorkingSpace] Discovered ${tasks.length} pending tasks`)
@@ -198,114 +192,47 @@ ${task.files.length > 0 ? task.files.map((f) => `- \`${f}\``).join('\n') : 'None
     return md.trim()
   }
 
-  /**
-   * Parse markdown to task (simplified version)
-   */
-  #markdownToTask(content: string, filename: string): Task | null {
-    try {
-      // Extract title from header - more lenient pattern accepts different header levels and spacing
-      const titleMatch = content.match(/^#{1,6}\s*[Tt]ask:\s*(.+)$/m)
-      const title = titleMatch?.[1]?.trim() || filename.replace('.md', '')
+  #pendingTask(content: string, filename: string): Task | undefined {
+    const name = path.basename(filename, '.md')
+    const field = (key: string) => {
+      const value = content.match(new RegExp(`^\\*\\*${key}:\\*\\*[ \\t]*(.+)$`, 'im'))?.[1].trim()
+      return value?.replace(/^`(.+)`$/, '$1')
+    }
+    const status = field('Status')
+    if (status && status !== 'pending') return
 
-      // Helper to extract field value
-      const extractField = (fieldName: string): string | undefined => {
-        const patterns = [
-          new RegExp(`\\*\\*${fieldName}:\\*\\*\\s*\`(.+?)\``, 'i'), // **Field:** `value`
-          new RegExp(`\\*\\*${fieldName}:\\*\\*\\s*(.+)`, 'i'), // **Field:** value
-        ]
-        for (const pattern of patterns) {
-          const match = content.match(pattern)
-          if (match?.[1]) {
-            return match[1].trim()
-          }
-        }
-        return undefined
-      }
-
-      // Extract basic fields
-      const id = extractField('ID') || filename.replace('.md', '')
-      const type = (extractField('Type') || 'task') as Task['type']
-      const priorityStr = extractField('Priority') || '600'
-      const priority = parseInt(priorityStr, 10)
-      const status = (extractField('Status') || 'pending') as Task['status']
-      const estimatedTimeStr = extractField('Estimated Time') || '10'
-      const estimatedTime = parseInt(estimatedTimeStr, 10)
-
-      // Extract workflow from section
-      let workflow = 'code' as Task['workflow']
-      const workflowSection = content.match(/^##\s*Workflow\s*$/im)
-      if (workflowSection) {
-        const workflowStart = content.indexOf(workflowSection[0]) + workflowSection[0].length
-        const nextHeader = content.indexOf('##', workflowStart)
-        const workflowContent = content.slice(workflowStart, nextHeader > 0 ? nextHeader : content.length)
-        const workflowValue = workflowContent.trim()
-        if (workflowValue && workflowValue !== 'None') {
-          workflow = workflowValue as Task['workflow']
-        }
-      }
-
-      // Extract description (after Description header until next section)
-      const descSection = content.match(/^##\s*Description\s*$/im)
-      let description = 'Loaded from working directory'
-      if (descSection) {
-        const descStart = content.indexOf(descSection[0]) + descSection[0].length
-        const nextHeader = content.indexOf('##', descStart)
-        const descContent = content.slice(descStart, nextHeader > 0 ? nextHeader : content.length)
-        description = descContent.trim() || description
-      }
-
-      // Extract dependencies (list items)
-      const depsSection = content.match(/^##\s*Dependencies\s*$/im)
-      const dependencies: string[] = []
-      if (depsSection) {
-        const depsStart = content.indexOf(depsSection[0]) + depsSection[0].length
-        const nextHeader = content.indexOf('##', depsStart)
-        const depsContent = content.slice(depsStart, nextHeader > 0 ? nextHeader : content.length)
-        const depItems = depsContent.match(/^-\s*`(.+?)`/gm) || []
-        dependencies.push(...depItems.map((d) => d.replace(/^-\s*`\s*|\s*`$/g, '').trim()))
-      }
-
-      // Extract files (list items)
-      const filesSection = content.match(/^##\s*Files\s*$/im)
-      const files: string[] = []
-      if (filesSection) {
-        const filesStart = content.indexOf(filesSection[0]) + filesSection[0].length
-        const nextHeader = content.indexOf('##', filesStart)
-        const filesContent = content.slice(filesStart, nextHeader > 0 ? nextHeader : content.length)
-        const fileItems = filesContent.match(/^-\s*`(.+?)`/gm) || []
-        files.push(...fileItems.map((f) => f.replace(/^-\s*`\s*|\s*`$/g, '').trim()))
-      }
-
-      // Extract timestamps
-      const createdAtMatch = content.match(/\*Created:\s*(.+?)\*/)
-      const createdAt = createdAtMatch?.[1] ? new Date(createdAtMatch[1]).getTime() : Date.now()
-
-      const completedAtMatch = content.match(/\*Completed:\s*(.+?)\*/)
-      const completedAt = completedAtMatch?.[1] ? new Date(completedAtMatch[1]).getTime() : undefined
-
-      return {
-        id,
-        title,
-        type,
-        description,
-        priority,
-        complexity: 'medium',
-        dependencies,
-        estimatedTime,
-        status,
-        files,
-        workflow,
-        workflowInput: {},
-        retryCount: 0,
-        createdAt,
-        completedAt,
-      }
-    } catch {
-      return null
+    const section = (key: string) => {
+      const heading = new RegExp(`^##[ \\t]*${key}[ \\t]*$`, 'im').exec(content)
+      if (!heading) return ''
+      return content
+        .slice(heading.index + heading[0].length)
+        .split(/^##[ \t]+/m, 1)[0]
+        .trim()
+    }
+    const list = (key: string) => Array.from(section(key).matchAll(/^-[ \t]*`(.+?)`/gm), (match) => match[1].trim())
+    const workflow = section('Workflow')
+    const created = content.match(/\*Created:\s*(.+?)\*/)?.[1]
+    const completed = content.match(/\*Completed:\s*(.+?)\*/)?.[1]
+    return {
+      id: field('ID') || name,
+      title: content.match(/^#{1,6}\s*Task:\s*(.+)$/im)?.[1].trim() || name,
+      type: taskTypeSchema.parse(field('Type') || 'task'),
+      description: section('Description') || 'Loaded from working directory',
+      priority: Number.parseInt(field('Priority') || '600', 10),
+      complexity: 'medium',
+      dependencies: list('Dependencies'),
+      estimatedTime: Number.parseInt(field('Estimated Time') || '10', 10),
+      status: 'pending',
+      files: list('Files'),
+      workflow: workflowSchema.parse(workflow && workflow !== 'None' ? workflow : 'code'),
+      workflowInput: {},
+      retryCount: 0,
+      createdAt: created ? Date.parse(created) : Date.now(),
+      completedAt: completed ? Date.parse(completed) : undefined,
     }
   }
 
-  #taskFilename(task: Task): string {
+  #taskFilename(task: Pick<Task, 'id' | 'title'>): string {
     return `${this.#sanitizeFilename(`${task.id}-${task.title.slice(0, 30)}`)}.md`
   }
 
@@ -341,47 +268,35 @@ ${task.files.length > 0 ? task.files.map((f) => `- \`${f}\``).join('\n') : 'None
   /**
    * Clean up old completed tasks (keep last N)
    */
-  async cleanupOldCompletedTasks(keepCount: number = 100): Promise<void> {
-    try {
-      const files = await fs.readdir(this.#completedTasksDir)
-      if (files.length <= keepCount) return
+  async cleanupOldCompletedTasks(keepCount = 100): Promise<void> {
+    if (!Number.isSafeInteger(keepCount) || keepCount < 0) throw new Error('Expected a non-negative task count')
+    const files = await markdownFiles(this.#completedTasksDir)
+    if (files.length <= keepCount) return
 
-      // Sort by modification time and delete oldest
-      const fileStats = await Promise.all(
-        files.map(async (file) => ({
-          file,
-          path: path.join(this.#completedTasksDir, file),
-          mtime: (await fs.stat(path.join(this.#completedTasksDir, file))).mtimeMs,
-        })),
-      )
-
-      fileStats.sort((a, b) => b.mtime - a.mtime)
-      const toDelete = fileStats.slice(keepCount)
-
-      for (const { path: filepath } of toDelete) {
-        await fs.unlink(filepath)
-      }
-
-      this.#logger.info(`[WorkingSpace] Cleaned up ${toDelete.length} old completed tasks`)
-    } catch (error) {
-      this.#logger.warn('[WorkingSpace] Error cleaning up old tasks', error as Error)
+    const tasks = []
+    for (const file of files) {
+      const filepath = path.join(this.#completedTasksDir, file)
+      const content = await fs.readFile(filepath, 'utf8')
+      const header = content.match(/^# Task: (.+)\n\n\*\*ID:\*\* `(.+)`\n/)
+      if (!header || !content.includes('\n**Status:** completed\n')) continue
+      if (this.#taskFilename({ id: header[2], title: header[1] }) !== file) continue
+      tasks.push({ filepath, mtime: (await fs.stat(filepath)).mtimeMs })
     }
+    tasks.sort((a, b) => b.mtime - a.mtime)
+    for (const { filepath } of tasks.slice(keepCount)) await fs.unlink(filepath)
   }
 
-  /**
-   * Get statistics about the working space
-   */
   async getStats() {
-    const [planCount, pendingTaskCount, completedTaskCount] = await Promise.all([
-      countMarkdownFiles(this.#plansDir),
-      countMarkdownFiles(this.#pendingTasksDir),
-      countMarkdownFiles(this.#completedTasksDir),
+    const [plans, pending, completed] = await Promise.all([
+      markdownFiles(this.#plansDir),
+      markdownFiles(this.#pendingTasksDir),
+      markdownFiles(this.#completedTasksDir),
     ])
-    return { planCount, pendingTaskCount, completedTaskCount }
+    return { planCount: plans.length, pendingTaskCount: pending.length, completedTaskCount: completed.length }
   }
 }
 
-async function countMarkdownFiles(directory: string) {
+async function markdownFiles(directory: string) {
   const entries = await fs.readdir(directory, { withFileTypes: true })
-  return entries.filter((entry) => entry.isFile() && entry.name.endsWith('.md')).length
+  return entries.filter((entry) => entry.isFile() && entry.name.endsWith('.md')).map((entry) => entry.name)
 }

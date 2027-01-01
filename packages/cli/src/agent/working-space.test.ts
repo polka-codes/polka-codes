@@ -145,7 +145,7 @@ describe('WorkingSpace', () => {
       const task = createTask({
         id: 'task-parse-test',
         title: 'Parse Test Task',
-        description: 'This is a detailed description for testing parsing',
+        description: 'Keep ## literals in a detailed description for testing parsing',
         priority: Priority.CRITICAL,
         dependencies: ['task-1', 'task-2'],
         files: ['src/file1.ts', 'src/file2.ts'],
@@ -169,6 +169,11 @@ describe('WorkingSpace', () => {
       expect(parsed.dependencies).toEqual(['task-1', 'task-2'])
       expect(parsed.files).toContain('src/file1.ts')
       expect(parsed.files).toContain('src/file2.ts')
+    })
+
+    it('rejects unsupported workflow names in pending tasks', async () => {
+      await fs.writeFile(path.join(testDir, 'tasks/pending/task.md'), '# Task: Example\n## Workflow\nunknown')
+      await expect(workingSpace.discoverPendingTasks()).rejects.toThrow('Invalid option')
     })
 
     it('should ignore non-markdown files', async () => {
@@ -239,36 +244,24 @@ describe('WorkingSpace', () => {
   })
 
   describe('cleanupOldCompletedTasks', () => {
-    it('should keep specified number of tasks', async () => {
-      // Create 5 completed tasks
-      for (let i = 0; i < 5; i++) {
-        const task = createTask({ id: `task-${i}`, type: 'feature', title: `Task ${i}` })
-        await workingSpace.createPendingTask(task)
-        await workingSpace.documentCompletedTask(task, 'Done')
+    it('keeps the newest task without counting or deleting unrelated entries', async () => {
+      const dir = path.join(testDir, 'tasks', 'completed')
+      const notes = path.join(dir, 'notes.txt')
+      await fs.writeFile(notes, 'retain')
+      await fs.utimes(notes, 1, 1)
+      await fs.writeFile(path.join(dir, 'notes.md'), 'Also retain')
+      for (const id of ['older', 'newer']) {
+        await workingSpace.documentCompletedTask(createTask({ id, title: 'Test' }), 'Done')
       }
-
-      await workingSpace.cleanupOldCompletedTasks(3)
-
-      const stats = await workingSpace.getStats()
-      expect(stats.completedTaskCount).toBeLessThanOrEqual(3)
+      await fs.utimes(path.join(dir, 'older-test.md'), 2, 2)
+      await workingSpace.cleanupOldCompletedTasks(1)
+      expect((await fs.readdir(dir)).sort()).toEqual(['newer-test.md', 'notes.md', 'notes.txt'])
     })
 
-    it('should not delete any if under limit', async () => {
-      const task = createTask({ id: 'task-1', type: 'feature', title: 'Task 1' })
-
-      await workingSpace.createPendingTask(task)
-      await workingSpace.documentCompletedTask(task, 'Done')
-
-      // Verify file exists
-      const completedDir = path.join(testDir, 'tasks', 'completed')
-      const completedFiles = await fs.readdir(completedDir)
-      expect(completedFiles.length).toBeGreaterThanOrEqual(1)
-
-      await workingSpace.cleanupOldCompletedTasks(10)
-
-      // File should still exist after cleanup
-      const filesAfter = await fs.readdir(completedDir)
-      expect(filesAfter.length).toBeGreaterThanOrEqual(1)
+    it('rejects invalid retention counts without removing documents', async () => {
+      await workingSpace.documentCompletedTask(createTask(), 'Done')
+      await expect(workingSpace.cleanupOldCompletedTasks(Number.NaN)).rejects.toThrow('count')
+      expect((await workingSpace.getStats()).completedTaskCount).toBe(1)
     })
   })
 
