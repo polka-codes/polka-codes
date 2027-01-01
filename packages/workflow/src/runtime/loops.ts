@@ -107,7 +107,6 @@ export function* enterLoop(context: StepContext, step: LoopInstruction): Effects
     if (source.items.length === 0) return finish(frame, step.id, { value: [] }, step.end)
     loop = { ...loop, ...source }
     if (step.async) loop.handles = []
-    else loop.results = []
     yield* startItem(context, step, loop)
   } else if (step.op === 'while' && !(yield* condition(program, frame, step.while))) {
     return yield* finishLoop(frame, step, last)
@@ -125,24 +124,28 @@ export function* enterLoop(context: StepContext, step: LoopInstruction): Effects
 
 function* nextItem(context: StepContext, step: LoopInstruction, loop: Loop & EachItems, parent: Frame): Effects<void> {
   const { frame } = context
-  const next: Loop = { ...loop, index: loop.index + 1, scope: { last: currentScope(parent).last, names: {} }, failure: undefined }
   const tolerate = step.onError === 'continue'
+  let output: Slot
+  // The next label can suspend. Replay must replace the same entry in either mode.
   if (loop.handles) {
     const invocation = capture(context, loop.start + 1, step.end - 1)
-    const handle = yield* launch(invocation, tolerate)
-    // The next label may suspend before the new iteration is installed.
-    // Replaying this instruction writes the same handle to the same position.
-    loop.handles[loop.index] = handle
+    loop.handles[loop.index] = yield* launch(invocation, tolerate)
+    output = { handles: loop.handles, list: true, tolerate }
   } else {
-    const value = loop.failure === undefined ? yield* readSlot(loop.scope.last) : null
-    const item = !tolerate ? value : loop.failure === undefined ? { ok: true, value } : { ok: false, error: loop.failure }
-    next.results = [...(loop.results ?? []), item]
+    loop.results ??= []
+    if (loop.failure !== undefined) loop.results[loop.index] = { ok: false, error: loop.failure }
+    else {
+      const value = yield* readSlot(loop.scope.last)
+      loop.results[loop.index] = tolerate ? { ok: true, value } : value
+    }
+    output = { value: loop.results }
   }
-  if (next.index === loop.items.length) {
+  const index = loop.index + 1
+  if (index === loop.items.length) {
     frame.loops.pop()
-    const slot = next.handles ? { handles: next.handles, list: true, tolerate } : { value: next.results ?? [] }
-    return finish(frame, step.id, slot, step.end)
+    return finish(frame, step.id, output, step.end)
   }
+  const next: Loop = { ...loop, index, scope: { last: currentScope(parent).last, names: {} }, failure: undefined }
   yield* startItem({ ...context, frame: parent }, step, next)
   frame.loops[frame.loops.length - 1] = next
   frame.pc = loop.handles ? step.end - 1 : loop.start + 1

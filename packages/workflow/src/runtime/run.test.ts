@@ -244,6 +244,26 @@ it('does not dispatch reviewers for invalid host choices', () => {
   }
 })
 
+it('resumes serial model results in order when the next label suspends', () => {
+  const runtime = setup(`name: main
+steps:
+  - each: { models: advanced, limit: 2 }
+    label: $index + " reviewer"
+    do: [{prompt: Review}]`)
+  let run = WorkflowRun.start(runtime, 'run', null)
+  run.settle(visits(run)[0].request.id, ok(['a', 'b']))
+  for (const [index, ref] of ['a', 'b'].entries()) {
+    const [{ request }] = visits(run)
+    expect(request.operation).toMatchObject({ op: 'evaluate', bindings: { $index: index } })
+    run = restart(run)
+    run.settle(request.id, ok(String(index)))
+    const [reviewer] = visits(run)
+    expect(reviewer.request.operation).toMatchObject({ op: 'prompt', selection: { modelRef: ref } })
+    run.settle(reviewer.request.id, ok(index))
+  }
+  expect(run.next()).toEqual(ok([0, 1]))
+})
+
 it('scopes serial choices across nested workflows, overrides and ordinary loops', () => {
   const run = WorkflowRun.start(
     setup(

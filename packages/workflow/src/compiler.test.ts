@@ -290,7 +290,13 @@ steps:
   - tool: write
   - repo/child
   - each: { models: advanced, limit: 3 }
-    do: [repo/child, system/review]
+    do:
+      - repo/child
+      - each: [x]
+        do:
+          - each: { models: lite, limit: 1 }
+            do: [system/review]
+      - system/review
   - prompt: Summarize`,
     // The child uses the same tier both times, but only the bound visit passes it on.
     'name: child\nmodel: advanced\nsteps: [repo/leaf]',
@@ -303,12 +309,12 @@ steps:
     linkWorkflows('repo/main', definitions, {
       tools,
       native: new Map([['system/review', null]]),
-      modelTiers: new Set(['advanced']),
+      modelTiers: new Set(['advanced', 'lite']),
       checkModel: ({ model }) => {
         models.push(model)
         return undefined
       },
     }),
   )
-  expect(models).toEqual(['lite', 'advanced', 'advanced', 'standard'])
+  expect(models).toEqual(['lite', 'advanced', 'lite', 'advanced', 'standard'])
 })
