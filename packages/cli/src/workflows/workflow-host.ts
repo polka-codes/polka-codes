@@ -128,25 +128,10 @@ export const catalog: Catalog = {
   },
 }
 
-async function dispatch(
-  request: Request,
-  loaded: Loaded,
-  base: BaseWorkflowInput,
-  ctx: Context,
-  models: ReadonlyMap<string, Context>,
-): Promise<Result<Value> | { models: Context[] }> {
+async function dispatch(request: Request, loaded: Loaded, base: BaseWorkflowInput, ctx: Context): Promise<Result<Value>> {
   const { operation: op, id, workflow, label } = request
   const { tools, signal } = ctx
-  function selected(ref?: string) {
-    if (ref === undefined) return ctx
-    const model = models.get(ref)
-    if (!model) throw new Error('The selected workflow model is unavailable.')
-    return model
-  }
   switch (op.op) {
-    case 'selectModels':
-      if (!ctx.selectModels) throw new Error('Model selection is unavailable in this context.')
-      return { models: ctx.selectModels(op.tier, op.limit) }
     case 'prompt': {
       const result = await agentWorkflow(
         {
@@ -160,7 +145,7 @@ async function dispatch(
           ],
           ...(op.output !== undefined ? buildStructuredOutput(workflowContract(op.output, new Map())) : {}),
         },
-        selected(op.selection.modelRef),
+        ctx,
       )
       if (result.type === 'Error') return { success: false, error: result.error.message }
       return ok(result.object === undefined ? result.message : z.json().parse(result.object))
@@ -179,7 +164,7 @@ async function dispatch(
       if (!handler) throw new Error(`Unknown workflow ${op.invocation.name}`)
       let result: unknown
       try {
-        result = await handler.invoke(op.invocation.input ?? {}, base, selected(op.invocation.selection?.modelRef))
+        result = await handler.invoke(op.invocation.input ?? {}, base, ctx)
       } catch (error) {
         if (error instanceof UserCancelledError || error instanceof UsageLimitExceededError || !(error instanceof Error)) throw error
         return { success: false, error: error instanceof z.ZodError ? z.prettifyError(error) : error.message }
@@ -234,11 +219,15 @@ export async function executeWorkflow(loaded: Loaded, input: Value, base: BaseWo
     const [{ status, request }] = batch
     if (status !== 'ready') throw new Error(`Unresolved workflow request ${request.id}`)
     if (request.label) ctx.logger.info(request.label)
-    const result = await ctx.step(request.id, () => dispatch(request, loaded, base, ctx, models))
-    ctx.signal?.throwIfAborted()
-    // Rebuild private bindings even when the selection came from the step cache.
-    if ('models' in result) {
-      const refs = result.models.map((model, index) => {
+    const op = request.operation
+    if (op.op === 'selectModels') {
+      const selected = await ctx.step(request.id, async () => {
+        if (!ctx.selectModels) throw new Error('Model selection is unavailable in this context.')
+        return ctx.selectModels(op.tier, op.limit)
+      })
+      ctx.signal?.throwIfAborted()
+      // Rebuild private bindings even when selection came from the step cache.
+      const refs = selected.map((model, index) => {
         const ref = `${request.id}:${index}`
         models.set(ref, model)
         return ref
@@ -246,6 +235,14 @@ export async function executeWorkflow(loaded: Loaded, input: Value, base: BaseWo
       run.settle(request.id, ok(refs))
       continue
     }
+
+    let ref: string | undefined
+    if (op.op === 'prompt') ref = op.selection.modelRef
+    if (op.op === 'native') ref = op.invocation.selection?.modelRef
+    const context = ref === undefined ? ctx : models.get(ref)
+    if (!context) throw new Error('The selected workflow model is unavailable.')
+    const result = await ctx.step(request.id, () => dispatch(request, loaded, base, context))
+    ctx.signal?.throwIfAborted()
     run.settle(request.id, result.success ? result : { success: false, error: `${request.workflow} line ${request.line}: ${result.error}` })
   }
 }

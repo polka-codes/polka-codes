@@ -330,7 +330,7 @@ export async function runWorkflow<TInput, TOutput, TTools extends ToolRegistry>(
 
     const skillContext = await initializeSkillContext(cwd)
     const controller = new AbortController()
-    const step = makeStepFn(controller.signal)
+    const shared = { cwd, signal: controller.signal, step: makeStepFn(controller.signal), logger }
 
     const createContext = (target: ResolvedModel, model = getModel(target, false, cwd)) => {
       const parameters: AgentContextParameters = {
@@ -377,21 +377,12 @@ export async function runWorkflow<TInput, TOutput, TTools extends ToolRegistry>(
         },
       })
 
-      const workflowContext: BaseWorkflowContext<TTools> = {
-        cwd,
-        signal: controller.signal,
-        step,
-        logger,
-        tools,
-      }
-
+      const workflowContext = { ...shared, tools }
       return workflowContext
     }
 
-    const workflowContext: CliWorkflowContext<TTools> = {
-      ...createContext(commandConfig, model),
-      selectModels: (tier, limit) => providerConfig.selectModels(tier, limit).map((target) => createContext(target)),
-    }
+    const workflowContext: CliWorkflowContext<TTools> = createContext(commandConfig, model)
+    workflowContext.selectModels = (tier, limit) => providerConfig.selectModels(tier, limit).map((target) => createContext(target))
 
     // Connect to MCP servers inside the try block to ensure cleanup
     if (config.mcpServers && Object.keys(config.mcpServers).length > 0) {
