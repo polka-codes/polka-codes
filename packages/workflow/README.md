@@ -38,7 +38,7 @@ Change the call to `repo/check: { path: 42 }` to see `repo/main: Line 5: Invalid
 
 ## Validation boundaries
 
-- Compile one named definition per document. Use a top-level `prompt`, a nonempty `steps` list or event `hooks`. The CLI's legacy `workflows:` map and YAML aliases are unsupported. Compilation checks operation syntax, expression bindings and loop structure without consulting the host.
+- Compile one named definition per document. Use a top-level `prompt`, a nonempty `steps` list or event `hooks`. YAML aliases are unsupported. Compilation checks operation syntax, expression bindings and loop structure without consulting the host.
 - Link a qualified entry against definitions in the `repo`, `user`, `task` or `system` namespaces. The linker checks reachable calls, hooks, contracts and host capabilities. Use `loadWorkflows` with an asynchronous reader when the host loads definitions on demand.
 - Supply named Zod schemas through `catalog.contracts`. Use `workflowContract(contract, contracts)` to validate concrete values. Linking checks literals and defers expressions such as `$input.path` to execution. A double dollar escapes a leading dollar in expression-valued fields.
 - Register direct tools in `tools`. Agent tools default to that set unless `agentTools` is supplied. Prompts can narrow the workflow's tool list. A prompt's `skills` replaces the workflow default, including an empty list. Register the selected names in `catalog.skills`.

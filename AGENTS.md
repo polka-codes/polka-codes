@@ -7,6 +7,7 @@ Build a complete, polished product using the simplest clear, correct, maintainab
 Polka Codes is a Bun and TypeScript monorepo for an AI coding-assistant CLI.
 
 - `packages/core`: workflows, agents, tools, skills, and shared types
+- `packages/workflow`: YAML compiler, linker, and runtime
 - `packages/cli`: commands, workflow implementations, MCP server, and git integration
 - `packages/cli-shared`: configuration, providers, memory, and shared utilities
 - `packages/github`: GitHub client integration
@@ -17,7 +18,7 @@ Core workflow contracts live in `packages/core/src/workflow/`:
 - `WorkflowFn<TInput, TOutput, TTools>` defines a workflow.
 - `BaseWorkflowContext<TTools>` exposes `step`, `logger`, and typed `tools`.
 - Wrap workflow work in named `step(...)` calls so retries and caching remain correct.
-- Dynamic workflows are YAML-defined and can call sub-workflows through `runWorkflow`.
+- CLI YAML workflows call sibling definitions with `repo/<name>` and native workflows with `system/<name>`.
 
 ## Commands
 

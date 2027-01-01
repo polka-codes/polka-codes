@@ -3,11 +3,10 @@ import { getBaseWorkflowOptions } from '../utils/command'
 import { runWorkflowFile } from '../workflows/dynamic-file'
 
 export const workflowCommand = new Command('workflow')
-  .description('Run custom workflows.')
-  .argument('[task]', 'The task input for the workflow.')
+  .description('Run a YAML workflow file.')
+  .argument('[task]', 'Set input.task for this run.')
   .option('-f, --file <path>', 'Path to the workflow file')
-  .option('-w, --workflow <name>', 'The name of the workflow to run')
-  .action(async (task: string | undefined, options: { file?: string; workflow?: string }, command: Command) => {
+  .action(async (task: string | undefined, options: { file?: string }, command: Command) => {
     const context = getBaseWorkflowOptions(command)
     // The root --file option collects values before Commander dispatches the subcommand.
     const [fileFromRoot, taskFromRoot, ...extra] = context.file ?? []
@@ -15,7 +14,7 @@ export const workflowCommand = new Command('workflow')
     if (!file) command.error("required option '-f, --file <path>' not specified")
     if (extra.length || (taskFromRoot !== undefined && task !== undefined)) command.error('Provide a single workflow task.')
     try {
-      await runWorkflowFile(file, context, { task: task ?? taskFromRoot, name: options.workflow })
+      await runWorkflowFile(file, context, { task: task ?? taskFromRoot })
     } catch (error) {
       command.error(error instanceof Error ? error.message : String(error))
     }

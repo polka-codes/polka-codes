@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { convertJsonSchemaToZod, type JsonSchema } from './dynamic'
+import { convertJsonSchemaToZod, type JsonSchema } from './json-schema'
 
 describe('JSON Schema to Zod Conversion', () => {
   describe('primitive types', () => {

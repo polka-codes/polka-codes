@@ -1,62 +1,72 @@
 import { readFile } from 'node:fs/promises'
-import { resolve } from 'node:path'
-import {
-  createDynamicWorkflow,
-  type DynamicWorkflowRegistry,
-  type Logger,
-  parseDynamicWorkflowDefinition,
-  type WorkflowFn,
-} from '@polka-codes/core'
+import { dirname, extname, join, resolve } from 'node:path'
+import type { Logger, WorkflowFn } from '@polka-codes/core'
+import { compileWorkflow, loadWorkflows, workflowContract } from '@polka-codes/workflow'
+import { z } from 'zod'
 import type { CliOptions } from '../options'
 import { runWorkflow } from '../runWorkflow'
-import { toolHandlers } from '../tool-implementations'
-import { commitWorkflow } from './commit.workflow'
-import { fixWorkflow } from './fix.workflow'
-import { planWorkflow } from './plan.workflow'
-import { prWorkflow } from './pr.workflow'
-import { reviewWorkflow } from './review.workflow'
+import type { CliToolRegistry } from '../workflow-tools'
 import type { BaseWorkflowInput } from './workflow.utils'
+import { compileExpression } from './workflow-expression'
+import { catalog, executeWorkflow } from './workflow-host'
+
+async function readProgram(path: string) {
+  let content: string
+  try {
+    content = await readFile(path, 'utf8')
+  } catch (cause) {
+    return { success: false, error: `Error reading file '${path}': ${cause instanceof Error ? cause.message : String(cause)}` } as const
+  }
+  const result = compileWorkflow(content)
+  if (!result.success) return { success: false, error: `Failed to parse workflow '${path}': ${result.error}` } as const
+  return result
+}
+
+export async function loadWorkflowFile(path: string) {
+  const root = await readProgram(path)
+  if (!root.success) throw new Error(root.error)
+  const entry = `repo/${root.data.name}`
+  const linked = await loadWorkflows(
+    entry,
+    async (name) => {
+      if (name === entry) return root
+      if (!name.startsWith('repo/')) return { success: false, error: 'Expected a repo/ workflow or a supported system/ operation' }
+      return readProgram(join(dirname(path), name.slice('repo/'.length) + extname(path)))
+    },
+    catalog,
+  )
+  if (!linked.success) throw new Error(linked.error)
+  const expressions = new Map<string, ReturnType<typeof compileExpression>>()
+  for (const program of Object.values(linked.data.programs)) {
+    for (const source of Object.keys(program.bindings)) {
+      try {
+        expressions.set(source, compileExpression(source))
+      } catch (cause) {
+        throw new Error(`${program.name}: ${source}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause })
+      }
+    }
+  }
+  return { bundle: linked.data, expressions }
+}
 
 export async function runWorkflowFile(
   file: string,
   context: CliOptions & { logger: Logger },
-  { name, task, input = {} }: { name?: string; task?: string; input?: Record<string, unknown> } = {},
+  { task, input = {} }: { task?: string; input?: Record<string, unknown> } = {},
 ) {
   const { logger } = context
-  let content: string
-  try {
-    content = await readFile(resolve(context.baseDir ?? process.cwd(), file), 'utf8')
-  } catch (cause) {
-    throw new Error(`Error reading file '${file}': ${cause instanceof Error ? cause.message : String(cause)}`, { cause })
+  const loaded = await loadWorkflowFile(resolve(context.baseDir ?? process.cwd(), file))
+  const program = loaded.bundle.programs[loaded.bundle.entry]
+  const args = z.json().parse(task === undefined ? input : { ...input, task })
+  if (program.input !== undefined) {
+    const parsed = workflowContract(program.input, new Map()).safeParse(args)
+    if (!parsed.success) throw new Error(`Invalid input for ${program.name}: ${z.prettifyError(parsed.error)}`)
   }
-
-  const parsed = parseDynamicWorkflowDefinition(content)
-  if (!parsed.success) throw new Error(`Failed to parse workflow: ${parsed.error}`)
-
-  const { definition } = parsed
-  const names = Object.keys(definition.workflows)
-  if (!names.length) throw new Error('No workflows found in file.')
-  const workflowId = name ?? (names.includes('main') ? 'main' : names.length === 1 ? names[0] : undefined)
-  if (!workflowId) {
-    throw new Error(`Multiple workflows found and no 'main' workflow. Choose one with --workflow <name>: ${names.join(', ')}`)
+  const workflow: WorkflowFn<BaseWorkflowInput, void, CliToolRegistry> = async (base, ctx) => {
+    const output = await executeWorkflow(loaded, args, base, ctx)
+    if (program.return !== undefined) logger.info(typeof output === 'string' ? output : JSON.stringify(output, null, 2))
   }
-  if (!names.includes(workflowId)) {
-    throw new Error(`Workflow '${workflowId}' not found in file. Available workflows: ${names.join(', ')}`)
-  }
-
-  const runner = createDynamicWorkflow(definition, {
-    toolInfo: [...toolHandlers.values()],
-    builtInWorkflows: { plan: planWorkflow, fix: fixWorkflow, review: reviewWorkflow, commit: commitWorkflow, pr: prWorkflow },
-  })
-  const firstInput = definition.workflows[workflowId].inputs?.[0]
-  const workflowInput = task !== undefined && firstInput ? { ...input, [firstInput.id]: task } : input
-  const workflow: WorkflowFn<BaseWorkflowInput, unknown, DynamicWorkflowRegistry> = (builtInInput, workflowContext) =>
-    runner(workflowId, workflowInput, workflowContext, builtInInput)
-
-  logger.info(`Running workflow '${workflowId}' from '${file}'.`)
+  logger.info(`Running workflow '${program.name}' from '${file}'.`)
   const result = await runWorkflow(workflow, {}, { commandName: 'workflow', context, logger, errorResult: 'structured' })
-  if (result && typeof result === 'object' && 'success' in result && result.success === false) {
-    if ('errorType' in result && result.errorType === 'user_cancelled') return
-    throw new Error('reason' in result && typeof result.reason === 'string' ? result.reason : 'Workflow failed.')
-  }
+  if (result && result.errorType !== 'user_cancelled') throw new Error(result.reason)
 }
