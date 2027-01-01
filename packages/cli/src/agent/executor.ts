@@ -1,7 +1,6 @@
 import { makeStepFn } from '@polka-codes/core'
-import type { CliToolRegistry } from '../workflow-tools'
 import { TaskExecutionError } from './errors'
-import type { CliWorkflowContext, Task, ToolRegistry, WorkflowExecutionResult } from './types'
+import type { CliWorkflowContext, Task, WorkflowExecutionResult } from './types'
 import { invokeWorkflow } from './workflow-adapter'
 
 /**
@@ -12,11 +11,11 @@ import { invokeWorkflow } from './workflow-adapter'
  * - Proper workflow cancellation on timeout
  * - Manual task cancellation support
  */
-export class TaskExecutor<TTools extends ToolRegistry = CliToolRegistry> {
+export class TaskExecutor {
   #abortControllers: Map<string, AbortController> = new Map()
-  #context: CliWorkflowContext<TTools>
+  #context: CliWorkflowContext
 
-  constructor(context: CliWorkflowContext<TTools>) {
+  constructor(context: CliWorkflowContext) {
     this.#context = context
   }
 
@@ -56,7 +55,7 @@ export class TaskExecutor<TTools extends ToolRegistry = CliToolRegistry> {
     const timer = setTimeout(() => controller.abort(new TaskExecutionError(task.id, `Task timed out after ${timeoutMs}ms`)), timeoutMs)
     try {
       const result = await Promise.race([
-        invokeWorkflow(task.workflow, task.workflowInput, { ...this.#context, step: makeStepFn() }, signal),
+        invokeWorkflow(task.workflow, task.workflowInput, { ...this.#context, step: makeStepFn(), signal }),
         cancelled.promise,
       ])
       signal.throwIfAborted()

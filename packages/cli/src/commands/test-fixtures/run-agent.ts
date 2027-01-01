@@ -1,4 +1,6 @@
+import type { BaseWorkflowContext } from '@polka-codes/core'
 import { Command } from 'commander'
+import type { CliToolRegistry } from '../../workflow-tools'
 import { runAgent } from '../agent'
 
 const command = new Command().option('--config <path>').option('--yes')
@@ -11,7 +13,7 @@ const { invokeWorkflow } = await import('../../agent/workflow-adapter')
 const { getBaseWorkflowOptions } = await import('../../utils/command')
 const options = getBaseWorkflowOptions(command)
 const result = await runWorkflow(
-  async (input, context) =>
+  async (input, context: BaseWorkflowContext<CliToolRegistry>) =>
     invokeWorkflow(
       'plan',
       { task: 'Inspect the package' },

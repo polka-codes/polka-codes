@@ -1,5 +1,4 @@
 import type { StepFn, StepOptions } from '@polka-codes/core'
-import type { CliToolRegistry } from '../workflow-tools'
 import type { BaseWorkflowInput } from '../workflows'
 import type { CodeWorkflowInput } from '../workflows/code.workflow'
 import type { CommitWorkflowInput } from '../workflows/commit.workflow'
@@ -7,12 +6,9 @@ import type { FixWorkflowInput } from '../workflows/fix.workflow'
 import type { PlanWorkflowInput } from '../workflows/plan.workflow'
 import type { ReviewWorkflowInput } from '../workflows/review.workflow'
 import { WorkflowInvocationError } from './errors'
-import type { CliWorkflowContext, ToolRegistry, WorkflowExecutionResult } from './types'
+import type { CliWorkflowContext, WorkflowExecutionResult, WorkflowInput } from './types'
 
-function withCancellation<TTools extends ToolRegistry>(
-  context: CliWorkflowContext<TTools>,
-  signal: AbortSignal,
-): CliWorkflowContext<TTools> {
+function withCancellation(context: CliWorkflowContext, signal: AbortSignal): CliWorkflowContext {
   const step: StepFn = async <T>(name: string, ...args: [() => Promise<T>] | [StepOptions, () => Promise<T>]) => {
     signal.throwIfAborted()
     const run = args.length === 1 ? args[0] : args[1]
@@ -40,19 +36,17 @@ function withCancellation<TTools extends ToolRegistry>(
       }
     },
   })
-  return { ...context, signal, step, tools }
+  return { ...context, step, tools }
 }
 
-export async function invokeWorkflow<TTools extends ToolRegistry = CliToolRegistry>(
+export async function invokeWorkflow(
   workflowName: string,
-  input: unknown,
-  context: CliWorkflowContext<TTools>,
-  signal?: AbortSignal,
+  input: WorkflowInput,
+  context: CliWorkflowContext,
 ): Promise<WorkflowExecutionResult> {
-  signal?.throwIfAborted()
-  const cancellation = signal && context.signal ? AbortSignal.any([signal, context.signal]) : (signal ?? context.signal)
-  const cliContext = (cancellation ? withCancellation(context, cancellation) : context) as CliWorkflowContext<CliToolRegistry>
-  const workflowInput = { ...context.workflowInput, ...(input as Record<string, unknown>) }
+  context.signal?.throwIfAborted()
+  const cliContext = context.signal ? withCancellation(context, context.signal) : context
+  const workflowInput = { ...context.workflowInput, ...input }
 
   try {
     // Load workflows lazily to avoid circular imports.
