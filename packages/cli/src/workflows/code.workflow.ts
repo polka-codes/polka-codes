@@ -128,7 +128,8 @@ export const codeWorkflow: WorkflowFn<
     }
   }
 
-  if (skipFix) {
+  const scripts = input.config?.scripts
+  if (skipFix || (fixCommand === undefined && !scripts?.check && !scripts?.test)) {
     return { success: true, summaries }
   }
 

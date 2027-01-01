@@ -120,7 +120,7 @@ describe('fixWorkflow', () => {
 
     const promise = fixWorkflow({ ...defaultInput, interactive: true }, context)
 
-    await expect(promise).rejects.toThrow('No command provided. Aborting.')
+    await expect(promise).rejects.toThrow('No command provided.')
   })
 
   test('should succeed after agent fixes the issue', async () => {

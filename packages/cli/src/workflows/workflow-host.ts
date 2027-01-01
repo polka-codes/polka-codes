@@ -60,11 +60,14 @@ const native = new Map([
   ],
   [
     'system/fix',
-    nativeWorkflow(z.strictObject({ task: text, command: text, prompt: text }), async (input, ctx) => {
-      const result = await fixWorkflow(input, ctx)
-      if (!result.success) throw new Error(result.reason)
-      return result
-    }),
+    nativeWorkflow(
+      z.strictObject({ task: text, command: z.string().regex(/\S/, 'Expected a non-empty command').optional(), prompt: text }),
+      async (input, ctx) => {
+        const result = await fixWorkflow(input, ctx)
+        if (!result.success) throw new Error(result.reason)
+        return result
+      },
+    ),
   ],
   [
     'system/review',

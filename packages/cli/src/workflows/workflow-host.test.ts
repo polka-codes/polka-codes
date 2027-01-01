@@ -96,3 +96,15 @@ test('an empty native plan stops before reading files, saving memory or running 
   expect(tools.readFile).not.toHaveBeenCalledWith({ path: 'src/example.ts' })
   expect(tools.invokeTool).not.toHaveBeenCalled()
 })
+
+test('an explicit fix must run a check before dependent steps', async () => {
+  expect(() => setup('[{system/fix: {command: "   "}}]')).toThrow('Expected a non-empty command')
+  const missing = setup('[{system/fix: {}}, {tool: writeToFile, input: {path: out, content: done}}]')
+  await expect(missing.execute()).rejects.toThrow('No command provided')
+  expect(missing.tools.invokeTool).not.toHaveBeenCalled()
+
+  const configured = setup('[{system/fix: {command: "bun test"}}]')
+  configured.tools.executeCommand.mockResolvedValue({ exitCode: 0, stdout: '', stderr: '' })
+  expect(await configured.execute()).toMatchObject({ success: true })
+  expect(configured.tools.executeCommand).toHaveBeenCalledTimes(1)
+})

@@ -49,7 +49,7 @@ export const fixWorkflow: WorkflowFn<
   let formatCommand: string | undefined
   const emitProgress = createWorkflowProgressEmitter(input.onWorkflowProgress, logger)
 
-  if (!command) {
+  if (command === undefined) {
     const scriptCommand = (name: 'check' | 'test' | 'format'): string | undefined => {
       const script = input.config?.scripts?.[name]
       if (script === undefined || typeof script === 'string') return script
@@ -58,27 +58,14 @@ export const fixWorkflow: WorkflowFn<
       logger.warn('Workflow scripts are not yet supported in fix workflow')
     }
 
-    const defaultCommand = [scriptCommand('check'), scriptCommand('test')].filter(Boolean).join(' && ') || undefined
+    const defaultCommand = [scriptCommand('check'), scriptCommand('test')].filter((part) => part?.trim()).join(' && ') || undefined
     formatCommand = scriptCommand('format')
 
-    if (interactive) {
-      command = await tools.input({
-        message: 'Please enter the command to run to identify issues:',
-        default: defaultCommand,
-      })
-
-      if (!command) {
-        throw new Error('No command provided. Aborting.')
-      }
-    } else {
-      command = defaultCommand
-    }
-
-    if (!command) {
-      logger.info('No command to run.')
-      return { success: true, summaries }
-    }
+    command = interactive
+      ? await tools.input({ message: 'Please enter the command to run to identify issues:', default: defaultCommand })
+      : defaultCommand
   }
+  if (!command?.trim()) throw new Error('No command provided. Pass a command or configure scripts.check or scripts.test.')
 
   await emitProgress({ kind: 'fix-started', command })
 
