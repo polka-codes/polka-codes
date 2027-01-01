@@ -1,9 +1,10 @@
+import { randomUUID } from 'node:crypto'
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import { FileLock, hasErrorCode } from '@polka-codes/cli-shared'
 import { z } from 'zod'
 import { taskTypeSchema } from './constants'
-import { createEmptyMetrics } from './metrics'
+import { createEmptyMetrics, summarizeTasks } from './metrics'
 import type { AgentConfig, AgentState, ExecutionRecord } from './types'
 
 const historySchema = z.array(
@@ -29,9 +30,14 @@ async function readHistory(file: string): Promise<ExecutionRecord[]> {
 }
 
 async function writeJson(file: string, data: unknown): Promise<void> {
-  const temporary = `${file}.tmp`
-  await fs.writeFile(temporary, JSON.stringify(data, null, 2))
-  await fs.rename(temporary, file)
+  const temporary = `${file}.${randomUUID()}.tmp`
+  try {
+    await fs.writeFile(temporary, JSON.stringify(data, null, 2))
+    await fs.rename(temporary, file)
+  } catch (error) {
+    await fs.rm(temporary, { force: true })
+    throw error
+  }
 }
 
 /**
@@ -68,7 +74,6 @@ export class AgentStateManager {
       completedTasks: [],
       failedTasks: [],
       blockedTasks: [],
-      executionHistory: [],
       metrics,
       timestamps: {
         startTime: Date.now(),
@@ -118,17 +123,18 @@ export class AgentStateManager {
     await this.#saveState()
   }
 
-  async setTaskStatus(taskId: string, status: 'in-progress' | 'completed' | 'failed' | 'blocked'): Promise<void> {
+  async setTaskStatus(taskId: string, status: 'in-progress' | 'completed' | 'failed' | 'blocked', at = Date.now()): Promise<void> {
     const state = this.#state
     if (!state) throw new Error('No state loaded')
 
     const queued = state.taskQueue.find((task) => task.id === taskId)
     if (!queued) throw new Error(`Task ${taskId} not found in queue`)
 
-    const task = { ...queued, status }
     if (status === 'in-progress') {
+      const task = { ...queued, status, startedAt: at }
       await this.updateState({ taskQueue: state.taskQueue.map((entry) => (entry.id === taskId ? task : entry)) })
     } else {
+      const task = { ...queued, status, completedAt: at }
       const destination = `${status}Tasks` as const
       await this.updateState({
         taskQueue: state.taskQueue.filter((entry) => entry.id !== taskId),
@@ -145,7 +151,10 @@ export class AgentStateManager {
       throw new Error('No state to save')
     }
 
-    this.#state.timestamps.lastSaveTime = Date.now()
+    const now = Date.now()
+    this.#state.metrics = summarizeTasks(this.#state, now)
+    this.#state.timestamps.lastMetricsUpdate = now
+    this.#state.timestamps.lastSaveTime = now
 
     await fs.mkdir(this.#stateDir, { recursive: true })
     await writeJson(path.join(this.#stateDir, 'agent-state.json'), this.#state)

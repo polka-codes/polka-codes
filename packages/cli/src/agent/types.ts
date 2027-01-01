@@ -110,9 +110,6 @@ export interface AgentState {
   /** Blocked tasks */
   blockedTasks: Task[]
 
-  /** Execution history */
-  executionHistory: ExecutionRecord[]
-
   /** Metrics */
   metrics: AgentMetrics
 

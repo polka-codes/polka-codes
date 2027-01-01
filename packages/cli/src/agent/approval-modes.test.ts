@@ -62,6 +62,8 @@ for (const mode of ['goal', 'continuous']) {
           completed: executed ? ['completed'] : [],
           blocked: !executed && (mode === 'continuous' || decision === 'reject') ? ['blocked'] : [],
         })
+        const state = await Bun.file(join(dir, '.polka/state/agent-state.json')).json()
+        expect(state.metrics).toMatchObject({ totalTasks: Number(executed), tasksCompleted: Number(executed), tasksFailed: 0 })
         expect(answeredTask).toBe(decision === 'accept' || decision === 'reject' || (mode === 'continuous' && decision === 'closed'))
         expect(answeredPlan).toBe(mode === 'goal' && !['none', 'noninteractive'].includes(decision))
       } finally {

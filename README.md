@@ -255,7 +255,7 @@ The following command names are reserved and cannot be used for custom scripts:
 
 ## Agent State
 
-The experimental `polka agent` command writes its current session, task queue, history, and metrics to `.polka/agent-state/agent-state.json` in the project directory.
+The experimental `polka agent` command saves the latest session, task queue, and metrics in `.polka/agent-state/agent-state.json`. Metrics count tasks that started execution and exclude blocked tasks. Successful task history is stored separately in `.polka/agent-state/task-history.json`.
 
 ## MCP Integration
 

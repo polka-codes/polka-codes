@@ -4,7 +4,6 @@ import type { Logger } from '@polka-codes/core'
 import { TaskExecutor } from './executor'
 import { GoalDecomposer } from './goal-decomposer'
 import { createContinuousImprovementLoop } from './improvement-loop'
-import { MetricsCollector } from './metrics'
 import { createPlan } from './planner'
 import { ApprovalManager } from './safety/approval'
 import { checkTasks } from './safety/checks'
@@ -36,7 +35,6 @@ import { WorkingSpace } from './working-space'
 export class AutonomousAgent {
   #stateManager: AgentStateManager
   #logger: Logger
-  readonly #metrics = new MetricsCollector()
   #approvalManager: ApprovalManager
   #session?: { lock: FileLock; interrupts: InterruptHandler }
   #goalDecomposer: GoalDecomposer
@@ -313,7 +311,8 @@ export class AutonomousAgent {
     this.#logger.info('[Cleanup] Cleaning up...')
     try {
       await session.lock.release()
-      this.#logger.info('[Cleanup] Metrics:', JSON.stringify(this.#metrics.getMetrics(), null, 2))
+      const state = this.#stateManager.getState()
+      if (state) this.#logger.info('[Cleanup] Metrics:', JSON.stringify(state.metrics, null, 2))
       this.#logger.info('[Cleanup] ✅ Cleanup complete')
     } catch (error) {
       this.#logger.error('[Cleanup] Cleanup failed', error)
@@ -345,7 +344,7 @@ export class AutonomousAgent {
           return
         }
 
-        const success = await this.#metrics.measureTask(() => this.#executeTask(task))
+        const success = await this.#executeTask(task)
         if (!success) {
           const error = new Error(`Task "${task.title}" failed, stopping execution to prevent cascading errors`)
           this.#logger.error('[Run]', error)
@@ -372,27 +371,26 @@ export class AutonomousAgent {
         return false
       }
 
-      await this.#stateManager.setTaskStatus(task.id, 'in-progress')
-      // Execute task
       const taskStartTime = Date.now()
+      await this.#stateManager.setTaskStatus(task.id, 'in-progress', taskStartTime)
       const result = await this.#taskExecutor.execute(task)
-      const actualTime = (Date.now() - taskStartTime) / 60000 // Convert to minutes
+      const timestamp = Date.now()
+      const duration = timestamp - taskStartTime
 
       if (!result.success) throw new Error(`Task failed: ${result.error}`, { cause: result.error })
 
       this.#logger.info('[Run] ✅ Task completed')
       await this.#workingSpace?.documentCompletedTask(task, result.output)
-      await this.#stateManager.setTaskStatus(task.id, 'completed')
+      await this.#stateManager.setTaskStatus(task.id, 'completed', timestamp)
 
-      const timestamp = Date.now()
       await this.#stateManager
         .appendHistory({
           taskId: task.id,
           taskType: task.type,
           success: true,
-          duration: timestamp - taskStartTime,
+          duration,
           estimatedTime: task.estimatedTime,
-          actualTime,
+          actualTime: duration / 60_000,
           timestamp,
         })
         .catch((error) => this.#logger.warn('Task completed, but its history record could not be saved.', error))
