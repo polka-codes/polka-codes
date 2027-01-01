@@ -25,8 +25,9 @@ function reader(node: Expression): Read {
     const key = node.property.name
     return (bindings) => {
       const obj = read(bindings)
+      if (obj == null) throw new Error(`Cannot read ${key} from ${obj}`)
       if (key === 'length' && (typeof obj === 'string' || Array.isArray(obj))) return obj.length
-      if (obj && typeof obj === 'object' && !Array.isArray(obj) && Object.hasOwn(obj, key)) return obj[key]
+      if (typeof obj === 'object' && !Array.isArray(obj) && Object.hasOwn(obj, key)) return obj[key]
       return undefined
     }
   }

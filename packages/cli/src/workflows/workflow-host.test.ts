@@ -6,10 +6,20 @@ import { createWorkflowTestContext } from '../test/workflow-fixtures'
 import { compileExpressions } from './workflow-expression'
 import { catalog, executeWorkflow } from './workflow-host'
 
-function setup(steps: string, interactive = false) {
+function setup(steps: string, interactive = false, child?: string) {
   const source = compileWorkflow(`name: main\nsteps: ${steps}`)
   if (!source.success) throw new Error(source.error)
-  const result = linkWorkflows('repo/main', [{ source: 'repo', program: source.data }], catalog)
+  const programs = [source.data]
+  if (child) {
+    const compiled = compileWorkflow(child)
+    if (!compiled.success) throw new Error(compiled.error)
+    programs.push(compiled.data)
+  }
+  const result = linkWorkflows(
+    'repo/main',
+    programs.map((program) => ({ source: 'repo', program })),
+    catalog,
+  )
   if (!result.success) throw new Error(result.error)
   const { context, tools } = createWorkflowTestContext()
   context.step = makeStepFn()
@@ -46,8 +56,33 @@ test('a missing optional label does not prevent a step from running', async () =
   expect(await execute()).toBe('data')
 })
 
-test('native workflow inputs cannot override the CLI interaction mode', async () => {
-  const { execute, tools } = setup('[{system/commit: {interactive: true}}]')
-  await expect(execute()).rejects.toThrow('interactive')
+test('invalid native arguments and unsupported effort fail before execution', () => {
+  expect(() => setup('[{tool: writeToFile}, {system/commit: Save}]')).toThrow('system/commit')
+  expect(() => setup('[{system/commit: {interactive: true}}]')).toThrow('interactive')
+  expect(() => setup('[{prompt: Inspect, effort: high}]')).toThrow('CLI configuration')
+  expect(() => setup('[{system/commit: {}, effort: high}]')).toThrow('CLI configuration')
+})
+
+test('native arguments can reference previous results and are checked after resolution', async () => {
+  const { execute, tools } = setup('[{tool: readFile, input: {path: a}}, {system/commit: {all: $}}]')
+  tools.invokeTool.mockResolvedValue({ success: true, message: { type: 'text', value: 'invalid' } })
+  await expect(execute()).rejects.toThrow('boolean')
   expect(tools.printChangeFile).not.toHaveBeenCalled()
+})
+
+test('polling allows read-only children and rejects mutations in their bodies', async () => {
+  const steps = '[{waitUntil: true, interval: 1s, do: [repo/status]}]'
+  const { execute, tools } = setup(steps, false, 'name: status\nsteps: [{tool: readFile, input: {path: a}}]')
+  tools.invokeTool.mockResolvedValue({ success: true, message: { type: 'text', value: 'ready' } })
+  expect(await execute()).toBe('ready')
+  expect(() => setup(steps, false, 'name: status\nsteps: [{tool: writeToFile}]')).toThrow('repo/status')
+})
+
+test('a missing parent cannot authorize a write through a nested comparison', async () => {
+  const { execute, tools } = setup('[{tool: writeToFile, input: {path: out, content: yes}, if: $input.settings.enabled !== false}]')
+  await expect(execute()).rejects.toThrow('enabled')
+  expect(tools.invokeTool).not.toHaveBeenCalled()
+  const optional = setup('[{tool: readFile, input: {path: a}, if: $input.enabled !== false}]')
+  optional.tools.invokeTool.mockResolvedValue({ success: true, message: { type: 'text', value: 'ready' } })
+  expect(await optional.execute()).toBe('ready')
 })

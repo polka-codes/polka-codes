@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { agentWorkflow, type BaseWorkflowContext, buildStructuredOutput, type WorkflowFn } from '@polka-codes/core'
-import { type Catalog, type Result, type Value, type WorkflowBundle, workflowContract } from '@polka-codes/workflow'
+import { type Catalog, expression, type Result, type Value, type WorkflowBundle, workflowContract } from '@polka-codes/workflow'
 import { type Request, WorkflowRun } from '@polka-codes/workflow/runtime'
 import { z } from 'zod'
 import { UsageLimitExceededError, UserCancelledError } from '../errors'
@@ -30,8 +30,13 @@ const readTools = new Set([
   'listTodoItems',
 ])
 
-function nativeWorkflow<T extends object>(schema: z.ZodType<T>, run: WorkflowFn<BaseWorkflowInput & T, unknown, CliToolRegistry>) {
-  return (input: Value, base: BaseWorkflowInput, ctx: Context) => run({ ...base, ...schema.parse(input) }, ctx)
+function nativeWorkflow<S extends z.ZodObject>(schema: S, run: WorkflowFn<BaseWorkflowInput & z.output<S>, unknown, CliToolRegistry>) {
+  // Native inputs have flat fields. Only expressions need to wait for execution.
+  const fields = Object.entries(schema.shape).map(([name, field]) => [name, field.or(expression)])
+  return {
+    template: z.strictObject(Object.fromEntries(fields)).or(expression),
+    invoke: (input: Value, base: BaseWorkflowInput, ctx: Context) => run({ ...base, ...schema.parse(input) }, ctx),
+  }
 }
 
 const text = z.string().optional()
@@ -70,7 +75,11 @@ function getTool(name: string) {
 export const catalog: Catalog = {
   tools: new Set(toolHandlers.keys()),
   native: new Map([...native.keys()].map((name) => [name, null])),
-  canPoll: (step) => (step.op === 'tool' ? readTools.has(step.tool) : ['set', 'next', 'each', 'await'].includes(step.op)),
+  canPoll(step) {
+    if (step.op === 'tool') return readTools.has(step.tool)
+    if (step.op === 'call') return !native.has(step.call)
+    return ['set', 'next', 'each', 'await'].includes(step.op)
+  },
   checkStep(step, program, _event, readonly) {
     if (program.hooks) return 'The CLI does not support workflow hooks.'
     switch (step.op) {
@@ -80,12 +89,16 @@ export const catalog: Catalog = {
       case 'approve':
       case 'hook':
         return `The CLI does not support ${step.op} steps.`
-      case 'call':
-        if (native.has(step.call)) {
+      case 'call': {
+        const handler = native.get(step.call)
+        if (handler) {
           if (readonly) return `${step.call} requires a writable workflow.`
           if (step.context !== undefined) return 'Pass native workflow arguments under the workflow name.'
+          const parsed = handler.template.safeParse(step.input ?? {})
+          if (!parsed.success) return `Invalid input for ${step.call}: ${z.prettifyError(parsed.error)}`
         }
         break
+      }
       case 'prompt':
         if (readonly) {
           const denied = (step.tools ?? program.tools ?? []).find((name) => !readTools.has(name))
@@ -96,7 +109,8 @@ export const catalog: Catalog = {
         if (readonly && !readTools.has(step.tool)) return `Tool ${step.tool} is unavailable in read-only workflows.`
         break
     }
-    if (('model' in step && (step.model || step.effort)) || program.model || program.effort) return 'Select the model in CLI configuration.'
+    if (((step.op === 'prompt' || step.op === 'call') && (step.model || step.effort)) || program.model || program.effort)
+      return 'Select the model in CLI configuration.'
     return undefined
   },
 }
@@ -137,7 +151,7 @@ async function dispatch(request: Request, loaded: Loaded, base: BaseWorkflowInpu
       if (!handler) throw new Error(`Unknown workflow ${op.invocation.name}`)
       let result: unknown
       try {
-        result = await handler(op.invocation.input ?? {}, base, ctx)
+        result = await handler.invoke(op.invocation.input ?? {}, base, ctx)
       } catch (error) {
         if (error instanceof UserCancelledError || error instanceof UsageLimitExceededError || !(error instanceof Error)) throw error
         return { success: false, error: error instanceof z.ZodError ? z.prettifyError(error) : error.message }

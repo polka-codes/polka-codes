@@ -12,6 +12,7 @@ export {
 export { compileWorkflow } from './compiler.js'
 export { callInput, type NamedContracts, workflowContract } from './contract.js'
 export {
+  expression,
   type Instruction,
   type Program,
   qualifiedName,
