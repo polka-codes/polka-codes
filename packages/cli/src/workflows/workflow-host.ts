@@ -31,10 +31,18 @@ const readTools = new Set([
 ])
 
 function nativeWorkflow<S extends z.ZodObject>(schema: S, run: WorkflowFn<BaseWorkflowInput & z.output<S>, unknown, CliToolRegistry>) {
-  // Native inputs have flat fields. Only expressions need to wait for execution.
-  const fields = Object.entries(schema.shape).map(([name, field]) => [name, field.or(expression)])
   return {
-    template: z.strictObject(Object.fromEntries(fields)).or(expression),
+    validate(input: Value) {
+      if (expression.safeParse(input).success) return
+      const parsed = schema.safeParse(input)
+      if (parsed.success) return
+      // Flat native arguments can reference results that only exist at execution.
+      const issues = parsed.error.issues.filter(({ path: [key] }) => {
+        if (typeof key !== 'string' || !input || typeof input !== 'object' || Array.isArray(input)) return true
+        return !expression.safeParse(input[key]).success
+      })
+      if (issues.length) return z.prettifyError(new z.ZodError(issues))
+    },
     invoke: (input: Value, base: BaseWorkflowInput, ctx: Context) => run({ ...base, ...schema.parse(input) }, ctx),
   }
 }
@@ -94,8 +102,8 @@ export const catalog: Catalog = {
         if (handler) {
           if (readonly) return `${step.call} requires a writable workflow.`
           if (step.context !== undefined) return 'Pass native workflow arguments under the workflow name.'
-          const parsed = handler.template.safeParse(step.input ?? {})
-          if (!parsed.success) return `Invalid input for ${step.call}: ${z.prettifyError(parsed.error)}`
+          const error = handler.validate(step.input ?? {})
+          if (error) return `Invalid input for ${step.call}: ${error}`
         }
         break
       }

@@ -57,7 +57,8 @@ test('a missing optional label does not prevent a step from running', async () =
 })
 
 test('invalid native arguments and unsupported effort fail before execution', () => {
-  expect(() => setup('[{tool: writeToFile}, {system/commit: Save}]')).toThrow('system/commit')
+  expect(() => setup('[{tool: writeToFile}, {system/commit: Save}]')).toThrow('expected object')
+  expect(() => setup('[{system/commit: {files: $input.files, all: yes}}]')).toThrow('expected boolean')
   expect(() => setup('[{system/commit: {interactive: true}}]')).toThrow('interactive')
   expect(() => setup('[{prompt: Inspect, effort: high}]')).toThrow('CLI configuration')
   expect(() => setup('[{system/commit: {}, effort: high}]')).toThrow('CLI configuration')
