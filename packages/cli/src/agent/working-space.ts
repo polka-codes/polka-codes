@@ -1,13 +1,14 @@
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import type { Logger } from '@polka-codes/core'
-import type { CliWorkflowContext, Plan, Task } from './types'
+import type { Plan, Task } from './types'
+import { writeAtomic } from './write-atomic'
 
 /**
  * Working Space Manager
  *
  * Manages a user-specified working directory for:
- * - Storing and loading plans as markdown files
+ * - Storing plans as markdown files
  * - Discovering pending/incomplete tasks
  * - Documenting completed tasks
  *
@@ -27,7 +28,6 @@ import type { CliWorkflowContext, Plan, Task } from './types'
  */
 export class WorkingSpace {
   #plansDir: string
-  #tasksDir: string
   #pendingTasksDir: string
   #completedTasksDir: string
   #logsDir: string
@@ -38,9 +38,8 @@ export class WorkingSpace {
     this.#workingDir = workingDir
     this.#logger = logger
     this.#plansDir = path.join(workingDir, 'plans')
-    this.#tasksDir = path.join(workingDir, 'tasks')
-    this.#pendingTasksDir = path.join(this.#tasksDir, 'pending')
-    this.#completedTasksDir = path.join(this.#tasksDir, 'completed')
+    this.#pendingTasksDir = path.join(workingDir, 'tasks', 'pending')
+    this.#completedTasksDir = path.join(workingDir, 'tasks', 'completed')
     this.#logsDir = path.join(workingDir, 'logs')
   }
 
@@ -60,39 +59,13 @@ export class WorkingSpace {
    * Save a plan to a markdown file
    */
   async savePlan(plan: Plan): Promise<void> {
-    const sanitizedGoal = this.sanitizeFilename(plan.goal.slice(0, 50))
+    const sanitizedGoal = this.#sanitizeFilename(plan.goal.slice(0, 50))
     const filename = `${sanitizedGoal}.md`
     const filepath = path.join(this.#plansDir, filename)
 
-    const markdown = this.planToMarkdown(plan)
-    await fs.writeFile(filepath, markdown, 'utf-8')
+    await writeAtomic(filepath, this.#planToMarkdown(plan))
 
     this.#logger.info(`[WorkingSpace] Saved plan: ${filename}`)
-  }
-
-  /**
-   * Load all plans from the working directory
-   */
-  async loadPlans(): Promise<Plan[]> {
-    const plans: Plan[] = []
-
-    try {
-      const files = await fs.readdir(this.#plansDir)
-      for (const file of files) {
-        if (!file.endsWith('.md')) continue
-
-        const filepath = path.join(this.#plansDir, file)
-        const content = await fs.readFile(filepath, 'utf-8')
-        const plan = this.markdownToPlan(content, file)
-        if (plan) {
-          plans.push(plan)
-        }
-      }
-    } catch (_error) {
-      this.#logger.warn('[WorkingSpace] No plans found or error reading plans')
-    }
-
-    return plans
   }
 
   /**
@@ -108,7 +81,7 @@ export class WorkingSpace {
 
         const filepath = path.join(this.#pendingTasksDir, file)
         const content = await fs.readFile(filepath, 'utf-8')
-        const task = this.markdownToTask(content, file)
+        const task = this.#markdownToTask(content, file)
         if (task && task.status === 'pending') {
           tasks.push(task)
         }
@@ -125,27 +98,13 @@ export class WorkingSpace {
    * Document a completed task
    */
   async documentCompletedTask(task: Task, result: string): Promise<void> {
-    const sanitizedTitle = this.sanitizeFilename(`${task.id}-${task.title.slice(0, 30)}`)
-    const filename = `${sanitizedTitle}.md`
+    const filename = this.#taskFilename(task)
     const sourcePath = path.join(this.#pendingTasksDir, filename)
     const destPath = path.join(this.#completedTasksDir, filename)
 
-    // Update task status and add result
-    const completedTask: Task = {
-      ...task,
-      status: 'completed',
-      completedAt: Date.now(),
-    }
-
-    const markdown = this.taskToMarkdown(completedTask, result)
-
-    // Try to move from pending to completed, otherwise just write to completed
-    try {
-      await fs.rename(sourcePath, destPath)
-      await fs.writeFile(destPath, markdown, 'utf-8')
-    } catch {
-      await fs.writeFile(destPath, markdown, 'utf-8')
-    }
+    const completed: Task = { ...task, status: 'completed', completedAt: Date.now() }
+    await writeAtomic(destPath, this.#taskToMarkdown(completed, result))
+    await fs.rm(sourcePath, { force: true })
 
     this.#logger.info(`[WorkingSpace] Documented completed task: ${task.title}`)
   }
@@ -154,12 +113,10 @@ export class WorkingSpace {
    * Create a pending task file
    */
   async createPendingTask(task: Task): Promise<void> {
-    const sanitizedTitle = this.sanitizeFilename(`${task.id}-${task.title.slice(0, 30)}`)
-    const filename = `${sanitizedTitle}.md`
+    const filename = this.#taskFilename(task)
     const filepath = path.join(this.#pendingTasksDir, filename)
 
-    const markdown = this.taskToMarkdown(task)
-    await fs.writeFile(filepath, markdown, 'utf-8')
+    await writeAtomic(filepath, this.#taskToMarkdown(task))
 
     this.#logger.info(`[WorkingSpace] Created pending task: ${task.title}`)
   }
@@ -167,10 +124,9 @@ export class WorkingSpace {
   /**
    * Convert plan to markdown format
    */
-  private planToMarkdown(plan: Plan): string {
-    const tasksByPhase = plan.executionOrder.map((phase, index) => {
-      const phaseTasks = phase.map((id) => plan.tasks.find((t) => t.id === id)).filter(Boolean) as Task[]
-      return `### Phase ${index + 1}\n\n${phaseTasks.map((t) => `- **${t.title}** (${t.type}, ${t.priority}p): ${t.description}`).join('\n')}`
+  #planToMarkdown(plan: Plan): string {
+    const tasksByPhase = plan.phases.map((phase, index) => {
+      return `### Phase ${index + 1}\n\n${phase.map((t) => `- **${t.title}** (${t.type}, ${t.priority}p): ${t.description}`).join('\n')}`
     })
 
     return `# Plan: ${plan.goal}
@@ -183,7 +139,10 @@ ${tasksByPhase.join('\n\n')}
 
 ## Tasks
 
-${plan.tasks.map((t) => this.taskToMarkdown(t)).join('\n\n---\n\n')}
+${plan.phases
+  .flat()
+  .map((t) => this.#taskToMarkdown(t))
+  .join('\n\n---\n\n')}
 
 ## Risks
 
@@ -199,7 +158,7 @@ ${plan.risks.map((r) => `- ${r}`).join('\n')}
   /**
    * Convert task to markdown format
    */
-  private taskToMarkdown(task: Task, result?: string): string {
+  #taskToMarkdown(task: Task, result?: string): string {
     let md = `# Task: ${task.title}
 
 **ID:** \`${task.id}\`
@@ -240,62 +199,9 @@ ${task.files.length > 0 ? task.files.map((f) => `- \`${f}\``).join('\n') : 'None
   }
 
   /**
-   * Parse markdown to plan (simplified version)
-   */
-  private markdownToPlan(content: string, filename: string): Plan | null {
-    try {
-      // Extract goal from header - more lenient pattern accepts different header levels and spacing
-      const goalMatch = content.match(/^#{1,6}\s*[Pp]lan:\s*(.+)$/m)
-      const goal = goalMatch?.[1]?.trim() || filename.replace('.md', '')
-
-      // Extract high-level plan (content after goal until next section)
-      const lines = content.split('\n')
-      let highLevelPlan = 'Loaded from working directory'
-      const goalLineIndex = lines.findIndex((l) => l.match(/^#\s+Plan:/))
-      if (goalLineIndex >= 0) {
-        const planLines: string[] = []
-        for (let i = goalLineIndex + 1; i < lines.length; i++) {
-          if (lines[i].startsWith('##')) break
-          if (lines[i].trim()) planLines.push(lines[i])
-        }
-        if (planLines.length > 0) {
-          highLevelPlan = planLines.join('\n').trim()
-        }
-      }
-
-      // Extract estimated time (with or without bold formatting)
-      const estimatedTimeMatch = content.match(/(?:\*\*)?Estimated Time:(?:\*\*)?\s*(\d+)\s*minutes?/i)
-      const estimatedTime = estimatedTimeMatch?.[1] ? parseInt(estimatedTimeMatch[1], 10) : 0
-
-      // Extract risks
-      const risksSection = content.match(/^##\s*Risks?\s*$/im)
-      const risks: string[] = []
-      if (risksSection) {
-        const risksStart = content.indexOf(risksSection[0]) + risksSection[0].length
-        const risksEnd = content.indexOf('---', risksStart)
-        const risksContent = content.slice(risksStart, risksEnd > 0 ? risksEnd : content.length)
-        const riskItems = risksContent.match(/^-\s*(.+)$/gm) || []
-        risks.push(...riskItems.map((r) => r.replace(/^-\s*/, '').trim()))
-      }
-
-      // This is a simplified parser - in production you'd want more robust parsing
-      return {
-        goal,
-        highLevelPlan,
-        tasks: [],
-        executionOrder: [],
-        estimatedTime,
-        risks,
-      }
-    } catch {
-      return null
-    }
-  }
-
-  /**
    * Parse markdown to task (simplified version)
    */
-  private markdownToTask(content: string, filename: string): Task | null {
+  #markdownToTask(content: string, filename: string): Task | null {
     try {
       // Extract title from header - more lenient pattern accepts different header levels and spacing
       const titleMatch = content.match(/^#{1,6}\s*[Tt]ask:\s*(.+)$/m)
@@ -399,22 +305,18 @@ ${task.files.length > 0 ? task.files.map((f) => `- \`${f}\``).join('\n') : 'None
     }
   }
 
-  /**
-   * Sanitize filename for safe filesystem usage
-   */
-  private sanitizeFilename(filename: string): string {
-    let sanitized = filename
+  #taskFilename(task: Task): string {
+    return `${this.#sanitizeFilename(`${task.id}-${task.title.slice(0, 30)}`)}.md`
+  }
+
+  #sanitizeFilename(filename: string): string {
+    const sanitized = filename
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-|-$/g, '')
       .slice(0, 100)
 
-    // If result is empty, use a default name
-    if (!sanitized) {
-      sanitized = `plan-${Date.now()}`
-    }
-
-    return sanitized
+    return sanitized || `plan-${Date.now()}`
   }
 
   /**
@@ -469,70 +371,17 @@ ${task.files.length > 0 ? task.files.map((f) => `- \`${f}\``).join('\n') : 'None
   /**
    * Get statistics about the working space
    */
-  async getStats(): Promise<{
-    planCount: number
-    pendingTaskCount: number
-    completedTaskCount: number
-    totalSize: number
-  }> {
-    let planCount = 0
-    let pendingTaskCount = 0
-    let completedTaskCount = 0
-    let totalSize = 0
-
-    try {
-      const [plans, pending, completed] = await Promise.all([
-        fs.readdir(this.#plansDir).catch(() => [] as string[]),
-        fs.readdir(this.#pendingTasksDir).catch(() => [] as string[]),
-        fs.readdir(this.#completedTasksDir).catch(() => [] as string[]),
-      ])
-
-      planCount = plans.filter((f) => f.endsWith('.md')).length
-      pendingTaskCount = pending.filter((f) => f.endsWith('.md')).length
-      completedTaskCount = completed.filter((f) => f.endsWith('.md')).length
-
-      // Calculate total size by iterating through each directory independently
-      // to avoid double-counting when files have the same name in different directories
-      for (const file of plans) {
-        try {
-          const stat = await fs.stat(path.join(this.#plansDir, file))
-          totalSize += stat.size
-        } catch {
-          // File might not exist
-        }
-      }
-      for (const file of pending) {
-        try {
-          const stat = await fs.stat(path.join(this.#pendingTasksDir, file))
-          totalSize += stat.size
-        } catch {
-          // File might not exist
-        }
-      }
-      for (const file of completed) {
-        try {
-          const stat = await fs.stat(path.join(this.#completedTasksDir, file))
-          totalSize += stat.size
-        } catch {
-          // File might not exist
-        }
-      }
-    } catch (error) {
-      this.#logger.warn('[WorkingSpace] Error calculating stats', error as Error)
-    }
-
-    return { planCount, pendingTaskCount, completedTaskCount, totalSize }
+  async getStats() {
+    const [planCount, pendingTaskCount, completedTaskCount] = await Promise.all([
+      countMarkdownFiles(this.#plansDir),
+      countMarkdownFiles(this.#pendingTasksDir),
+      countMarkdownFiles(this.#completedTasksDir),
+    ])
+    return { planCount, pendingTaskCount, completedTaskCount }
   }
 }
 
-/**
- * Create a working space manager and initialize it
- */
-export async function createWorkingSpace(workingDir: string, logger: Logger, _context: CliWorkflowContext): Promise<WorkingSpace> {
-  const space = new WorkingSpace(workingDir, logger)
-
-  // Initialize the working directory structure
-  await space.initialize()
-
-  return space
+async function countMarkdownFiles(directory: string) {
+  const entries = await fs.readdir(directory, { withFileTypes: true })
+  return entries.filter((entry) => entry.isFile() && entry.name.endsWith('.md')).length
 }

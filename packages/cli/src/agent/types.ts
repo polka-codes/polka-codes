@@ -423,11 +423,8 @@ export interface Plan {
   /** High-level plan description */
   highLevelPlan: string
 
-  /** Tasks in the plan */
-  tasks: Task[]
-
-  /** Execution order (phases of task IDs) */
-  executionOrder: string[][]
+  /** Tasks grouped in dependency order. */
+  phases: Task[][]
 
   /** Estimated total time (minutes) */
   estimatedTime: number

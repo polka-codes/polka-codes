@@ -19,8 +19,8 @@ function resolveDependencies(tasks: Task[]): Task[] {
   })
 }
 
-function createExecutionPhases(tasks: Task[]): string[][] {
-  const phases: string[][] = []
+function createExecutionPhases(tasks: Task[]): Task[][] {
+  const phases: Task[][] = []
   const scheduled = new Set<string>()
   while (scheduled.size < tasks.length) {
     const ready = tasks.filter((task) => !scheduled.has(task.id) && task.dependencies.every((id) => scheduled.has(id)))
@@ -31,9 +31,8 @@ function createExecutionPhases(tasks: Task[]): string[][] {
       throw new Error(`Circular dependency detected. Remaining tasks: ${remaining.join(', ')}`)
     }
 
-    const phase = ready.map((task) => task.id)
-    phases.push(phase)
-    for (const id of phase) scheduled.add(id)
+    phases.push(ready)
+    for (const task of ready) scheduled.add(task.id)
   }
   return phases
 }
@@ -69,12 +68,10 @@ function identifyRisks(tasks: Task[]): string[] {
   return risks
 }
 
-function formatPlan(goal: string, tasks: Task[], phases: string[][]): string {
+function formatPlan(goal: string, tasks: Task[], phases: Task[][]): string {
   const counts = new Map<Task['type'], number>()
-  const titles = new Map<string, string>()
   for (const task of tasks) {
     counts.set(task.type, (counts.get(task.type) ?? 0) + 1)
-    titles.set(task.id, task.title)
   }
 
   const lines = [
@@ -90,7 +87,7 @@ function formatPlan(goal: string, tasks: Task[], phases: string[][]): string {
 
   lines.push('', `**Execution:** ${phases.length} phases`)
   for (const [index, phase] of phases.entries()) {
-    lines.push(`- Phase ${index + 1}: ${phase.map((id) => titles.get(id)).join(', ')}`)
+    lines.push(`- Phase ${index + 1}: ${phase.map((task) => task.title).join(', ')}`)
   }
   return lines.join('\n')
 }
@@ -98,13 +95,12 @@ function formatPlan(goal: string, tasks: Task[], phases: string[][]): string {
 export function createPlan(goal: string, tasks: Task[], logger: Logger): Plan {
   logger.info(`[Planner] Creating plan with ${tasks.length} tasks`)
   const resolvedTasks = resolveDependencies(tasks)
-  const executionOrder = createExecutionPhases(resolvedTasks)
+  const phases = createExecutionPhases(resolvedTasks)
 
   return {
     goal,
-    highLevelPlan: formatPlan(goal, resolvedTasks, executionOrder),
-    tasks: resolvedTasks,
-    executionOrder,
+    highLevelPlan: formatPlan(goal, resolvedTasks, phases),
+    phases,
     estimatedTime: resolvedTasks.reduce((sum, task) => sum + task.estimatedTime, 0),
     risks: identifyRisks(resolvedTasks),
   }

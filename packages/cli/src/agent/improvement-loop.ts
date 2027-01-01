@@ -37,28 +37,21 @@ export function createContinuousImprovementLoop<TTools extends ToolRegistry = Cl
 
   async function executePlan(plan: Plan, signal: AbortSignal): Promise<void> {
     logger.info(`[Continuous] Executing plan: ${plan.highLevelPlan}`)
-    await stateManager.updateState({ taskQueue: plan.tasks })
-    const tasks = new Map(plan.tasks.map((task) => [task.id, task]))
+    const taskQueue = plan.phases.flat()
+    await stateManager.updateState({ taskQueue })
     let completedTasks = 0
-    let hasExecuted = false
-
-    for (const phase of plan.executionOrder) {
-      for (const taskId of phase) {
-        const task = tasks.get(taskId)
-        if (!task) throw new Error(`Planned task is missing: ${taskId}`)
-        if (hasExecuted) await wait(sleepTimeBetweenTasks, signal)
-        if (signal.aborted) return
-        hasExecuted = true
-        const success = await executeTask(task)
-        if (signal.aborted) return
-        if (success) {
-          prioritizer.recordSuccess(task)
-          completedTasks++
-        }
+    for (const [index, task] of taskQueue.entries()) {
+      if (index > 0) await wait(sleepTimeBetweenTasks, signal)
+      if (signal.aborted) return
+      const success = await executeTask(task)
+      if (signal.aborted) return
+      if (success) {
+        prioritizer.recordSuccess(task)
+        completedTasks++
       }
     }
 
-    logger.info(`[Continuous] Plan execution complete: ${completedTasks}/${plan.tasks.length} task(s) succeeded`)
+    logger.info(`[Continuous] Plan execution complete: ${completedTasks}/${taskQueue.length} task(s) succeeded`)
   }
 
   async function runCycle(signal: AbortSignal): Promise<boolean> {

@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto'
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import { FileLock, hasErrorCode } from '@polka-codes/cli-shared'
@@ -6,6 +5,7 @@ import { z } from 'zod'
 import { taskTypeSchema } from './constants'
 import { createEmptyMetrics, summarizeTasks } from './metrics'
 import type { AgentConfig, AgentState, ExecutionRecord } from './types'
+import { writeAtomic } from './write-atomic'
 
 const historySchema = z.array(
   z.looseObject({
@@ -25,17 +25,6 @@ async function readHistory(file: string): Promise<ExecutionRecord[]> {
     return historySchema.parse(JSON.parse(await fs.readFile(file, 'utf8')))
   } catch (error) {
     if (hasErrorCode(error, 'ENOENT')) return []
-    throw error
-  }
-}
-
-async function writeJson(file: string, data: unknown): Promise<void> {
-  const temporary = `${file}.${randomUUID()}.tmp`
-  try {
-    await fs.writeFile(temporary, JSON.stringify(data, null, 2))
-    await fs.rename(temporary, file)
-  } catch (error) {
-    await fs.rm(temporary, { force: true })
     throw error
   }
 }
@@ -138,7 +127,7 @@ export class AgentStateManager {
     this.#state = state
     const save = async () => {
       await fs.mkdir(this.#stateDir, { recursive: true })
-      await writeJson(path.join(this.#stateDir, 'agent-state.json'), state)
+      await writeAtomic(path.join(this.#stateDir, 'agent-state.json'), JSON.stringify(state, null, 2))
     }
     // Each caller observes its own write failure. Later snapshots can still be saved.
     this.#pendingSave = this.#pendingSave.then(save, save)
@@ -153,6 +142,6 @@ export class AgentStateManager {
     await lock.acquire()
     const history = await readHistory(file)
     history.push(record)
-    await writeJson(file, history)
+    await writeAtomic(file, JSON.stringify(history, null, 2))
   }
 }

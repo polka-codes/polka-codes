@@ -14,9 +14,8 @@ describe('Planner', () => {
       const plan = createPlan('Test goal', tasks, logger)
 
       expect(plan.goal).toBe('Test goal')
-      expect(plan.tasks).toHaveLength(2)
+      expect(plan.phases).toEqual([tasks])
       expect(plan.estimatedTime).toBe(75)
-      expect(plan.executionOrder).toBeDefined()
     })
 
     it('should calculate total estimated time', () => {
@@ -74,7 +73,7 @@ describe('Planner', () => {
 
       const plan = createPlan('Test', tasks, logger)
 
-      expect(plan.tasks[1].dependencies).toEqual(['task-1'])
+      expect(plan.phases[1][0].dependencies).toEqual(['task-1'])
     })
 
     it('rejects a plan with a missing prerequisite', () => {
@@ -95,16 +94,7 @@ describe('Planner', () => {
 
       expect(() => createPlan('Test', [first, second, verify], logger)).toThrow('Ambiguous prerequisite "Update fixture"')
       const plan = createPlan('Test', [first, second, { ...verify, dependencies: [second.id] }], logger)
-      expect(plan.executionOrder).toEqual([[first.id, second.id], [verify.id]])
-    })
-
-    it('should create phases for tasks with no dependencies', () => {
-      const tasks = [createTask({ id: 'task-1', dependencies: [] }), createTask({ id: 'task-2', dependencies: [] })]
-
-      const plan = createPlan('Test', tasks, logger)
-
-      expect(plan.executionOrder).toHaveLength(1)
-      expect(plan.executionOrder[0]).toHaveLength(2)
+      expect(plan.phases).toEqual([[first, second], [{ ...verify, dependencies: [second.id] }]])
     })
 
     it('should handle task dependencies correctly', () => {
@@ -117,7 +107,7 @@ describe('Planner', () => {
 
       const plan = createPlan('Test', tasks, logger)
 
-      expect(plan.executionOrder).toEqual([['task-1'], ['task-2', 'task-3'], ['task-4']])
+      expect(plan.phases).toEqual([[tasks[0]], [tasks[1], tasks[2]], [tasks[3]]])
       expect(plan.highLevelPlan.split('\n').slice(-3)).toEqual([
         '- Phase 1: Prepare the fixture',
         '- Phase 2: Update the command, Update the docs',

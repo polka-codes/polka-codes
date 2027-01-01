@@ -173,22 +173,19 @@ export class AutonomousAgent {
     this.#logger.info('')
 
     try {
-      // 1. Goal decomposition
-      this.#logger.info('[Run] Phase 1: Decomposing goal...')
+      this.#logger.info('[Run] Decomposing goal...')
 
       const decomposition = await this.#goalDecomposer.decompose(state.currentGoal)
       if (this.#stopped) return
 
       this.#logger.info(`[Run] ✅ Generated ${decomposition.tasks.length} task(s)`)
 
-      // Log the high-level plan
       if (decomposition.highLevelPlan) {
         this.#logger.info('[Run] High-level plan:')
         this.#logger.info(decomposition.highLevelPlan)
       }
 
-      // 2. Safety check
-      this.#logger.info('[Run] Phase 2: Checking safety...')
+      this.#logger.info('[Run] Checking safety...')
 
       const safetyResult = await checkTasks(decomposition.tasks, this.#context.tools.executeCommand)
       if (this.#stopped) return
@@ -201,12 +198,9 @@ export class AutonomousAgent {
 
       this.#logger.info('[Run] ✅ Safety checks passed')
 
-      // 3. Create plan
-      this.#logger.info('[Run] Phase 3: Creating execution plan...')
-
       const plan = createPlan(state.currentGoal, decomposition.tasks, this.#logger)
 
-      this.#logger.info(`[Run] ✅ Plan created: ${plan.executionOrder.length} phase(s)`)
+      this.#logger.info(`[Run] ✅ Plan created: ${plan.phases.length} phase(s)`)
       this.#logger.info(`[Run] Estimated time: ${plan.estimatedTime}min`)
 
       if (plan.risks.length > 0) {
@@ -215,9 +209,6 @@ export class AutonomousAgent {
           this.#logger.warn(`  - ${risk}`)
         }
       }
-
-      // 4. Request approval
-      this.#logger.info('[Run] Phase 4: Requesting approval...')
 
       const decision = await this.#approvalManager.requestPlanApproval(plan)
       if (this.#stopped) return
@@ -230,21 +221,15 @@ export class AutonomousAgent {
 
       this.#logger.info('[Run] ✅ Plan approved')
 
-      // 5. Save plan to working space if configured
       if (this.#workingSpace) {
         this.#logger.info('[Run] Saving plan to working space...')
         await this.#workingSpace.savePlan(plan)
         if (this.#stopped) return
       }
 
-      // 6. Execute plan
-      this.#logger.info('[Run] Phase 6: Executing plan...')
-      this.#logger.info('')
-
       await this.#executePlan(plan)
       if (this.#stopped) return
 
-      // 6. Complete
       this.#logger.info('')
       this.#logger.info('✅ Execution complete')
       this.#logger.info('')
@@ -329,30 +314,22 @@ export class AutonomousAgent {
    * Execute a plan phase by phase
    */
   async #executePlan(plan: Plan): Promise<void> {
-    await this.#stateManager.updateState({ currentMode: 'executing', taskQueue: plan.tasks })
+    const taskQueue = plan.phases.flat()
+    await this.#stateManager.updateState({ currentMode: 'executing', taskQueue })
     if (this.#stopped) return
-    const tasks = new Map(plan.tasks.map((task) => [task.id, task]))
-    let completedTasks = 0
-    for (const [i, phase] of plan.executionOrder.entries()) {
-      this.#logger.info(`[Run] Phase ${i + 1}/${plan.executionOrder.length} (${phase.length} task(s))`)
+    for (const [i, phase] of plan.phases.entries()) {
+      this.#logger.info(`[Run] Phase ${i + 1}/${plan.phases.length} (${phase.length} task(s))`)
 
-      for (const taskId of phase) {
-        const task = tasks.get(taskId)
-        if (!task) {
-          this.#logger.warn(`[Run] Task not found: ${taskId}`)
-          continue
-        }
-
+      for (const task of phase) {
         const success = await this.#executeTask(task)
         if (this.#stopped) return
         if (!success) {
           throw new Error(`Task "${task.title}" failed, stopping execution to prevent cascading errors`)
         }
-        completedTasks++
       }
     }
 
-    this.#logger.info(`[Run] Execution summary: ${completedTasks} succeeded, 0 failed`)
+    this.#logger.info(`[Run] Execution summary: ${taskQueue.length} succeeded, 0 failed`)
   }
 
   /**
