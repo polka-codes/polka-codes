@@ -16,13 +16,17 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./runtime": {
+      "types": "./dist/runtime/index.d.ts",
+      "import": "./dist/runtime/index.js"
     }
   },
   "files": [
     "dist"
   ],
   "scripts": {
-    "build": "rm -rf dist && tsc --build --force && bun build src/index.ts --outdir dist --target node --format esm --packages external"
+    "build": "rm -rf dist && tsc --build --force && bun build src/index.ts src/runtime/index.ts --outdir dist --target node --format esm --packages external"
   },
   "dependencies": {
     "acorn": "8.19.0",

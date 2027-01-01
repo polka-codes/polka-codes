@@ -47,3 +47,62 @@ Change the call to `repo/check: { path: 42 }` to see `repo/main: Line 5: Invalid
 ## Compatibility
 
 YAML is the authoring format. Keep the source and namespace together. A compiled `Program` contains line-numbered instructions, loop jumps and expression bindings. A linked bundle pins the reachable programs for its entry. Treat both as immutable and use them with the same package version. Recompile and relink from source when upgrading or changing catalogs. Serialized programs from other versions are outside this contract.
+
+## Resumable execution
+
+Import `@polka-codes/workflow/runtime` separately. The interpreter and scheduler follow the Polka Codes App implementation in `src/lib/workflows/dynamic/`. The shared runtime leaves storage, credentials, approvals, tools and model calls with the host.
+
+Save this example as `resume.ts` in a consumer and run `bun resume.ts`. It simulates a host restart after a confirmed write and a pause for confirmation.
+
+```ts
+import { compileWorkflow, linkWorkflows } from '@polka-codes/workflow'
+import { WorkflowRun } from '@polka-codes/workflow/runtime'
+
+const source = compileWorkflow(`name: publish
+steps:
+  - tool: save
+    id: draft
+  - confirm: Publish the saved draft
+return: $draft`)
+if (!source.success) throw new Error(source.error)
+const catalog = { tools: new Set(['save']) }
+const linked = linkWorkflows('repo/publish', [{ source: 'repo', program: source.data }], catalog)
+if (!linked.success) throw new Error(linked.error)
+
+let run = WorkflowRun.start({ bundle: linked.data, catalog, pollTimeoutMs: 60000 }, 'example', null)
+const writes = new Map<string, string>()
+for (;;) {
+  const batch = run.next()
+  if (!Array.isArray(batch)) {
+    if (!batch.success) throw new Error(batch.error)
+    console.log(batch.data, writes.size) // draft-1 1
+    break
+  }
+  const [{ status, request }] = batch
+  const { id, operation } = request
+  if (status !== 'ready') throw new Error(`Unresolved request ${id}`)
+  if (operation.op === 'tool' && operation.tool === 'save') {
+    // A durable host saves the pending request before making this write.
+    writes.set(id, 'draft-1')
+    run.settle(id, { success: true, data: 'draft-1' })
+  } else if (operation.op === 'confirm') {
+    run.pause(id)
+    run = WorkflowRun.resume(run.snapshot(), { catalog })
+    run.settle(id, { success: true, data: true }) // simulated approval
+  } else throw new Error(`Unexpected operation ${operation.op}`)
+  run = WorkflowRun.resume(run.snapshot(), { catalog })
+}
+```
+
+### Host responsibilities
+
+- Assign a unique run ID and give one owner control of a run at a time. Call `next(capacity)` with a positive integer (default 1). Only dispatch **ready** requests. Check cancellation, permissions, read-only and polling restrictions before each effect. Use capacity 1 for serial operation. The engine waits for outstanding requests before issuing another batch.
+- Persist `snapshot()` atomically **before dispatch** and after each `settle(id, result)`. Use request IDs for idempotency or durable receipts. An issued request without a recorded outcome returns as **reconcile**. Look up its receipt and settle the result. Use `retry(id)` only when the host knows the operation did not run. If completion is uncertain, leave it unresolved. The engine cannot guarantee exactly-once external writes.
+- Use `pause(id)` for an outstanding decision and save the snapshot. A **paused** request stays paused across restarts. Settle the user's answer or release undispatched work with `retry(id)`. A failed operation takes `{ success: false, error }`. Use `cancel(reason)` for terminal cancellation, including during a local-work `check`. The host must stop or reconcile in-flight effects separately.
+- Run scripts and complex expressions in a sandbox using the supplied bindings. Return JSON values. Supply epoch milliseconds for `now`, honor `sleep` deadlines, return a positive occurrence count for `hook` and settle a successful `check` with null. For `limit`, return true for one more attempt or false to stop. When `canGuide` is true, `{ action: 'retry', instruction: '...' }` gives the next attempt guidance. Only select `iterationBudget: 'host'` when the host enforces its own budget for loops without explicit limits.
+
+### Checkpoint compatibility
+
+Version 1 snapshots are structured-cloneable data. Use trusted storage that preserves the object graph. Shared values can expand considerably if flattened to JSON. Treat snapshots as sensitive internal state and enforce host storage limits. Never load snapshots from YAML, model output or other untrusted sources.
+
+Resume with the same package version and equivalent host contracts and hook callbacks. The snapshot pins the linked programs, tool groups, polling timeout, loop policy and active execution state. Restore with `WorkflowRun.resume(snapshot, host)` without recompiling source. Unsupported versions and inconsistent frame or request identities fail before dispatch. Application session snapshots are a separate format.

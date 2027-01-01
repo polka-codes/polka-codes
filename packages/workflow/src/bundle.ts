@@ -28,7 +28,7 @@ export type Catalog = {
   checkStep?: (step: Instruction, program: Program, event: string | undefined, readonly: boolean) => string | undefined
 }
 
-function agentTools(requested: string[] | undefined, catalog: Catalog) {
+export function agentTools(requested: string[] | undefined, catalog: Catalog) {
   const tools = new Set(requested?.flatMap((tool) => catalog.groups?.get(tool) ?? [tool]))
   for (const tool of tools) {
     if (!(catalog.agentTools ?? catalog.tools)?.has(tool)) throw new Error(`Unknown agent tool ${tool}`)

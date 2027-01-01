@@ -1,11 +1,8 @@
 import { describe, expect, it } from 'bun:test'
 import { z } from 'zod'
-import { compileWorkflow, linkWorkflows, loadWorkflows, type Result, workflowContract } from './index.js'
+import { compileWorkflow, linkWorkflows, loadWorkflows, workflowContract } from './index.js'
 
-function unwrap<T>(result: Result<T>): T {
-  if (!result.success) throw new Error(result.error)
-  return result.data
-}
+import { unwrap } from './unwrap.test.js'
 
 const parse = (yaml: string) => unwrap(compileWorkflow(yaml))
 describe('workflow admission', () => {

@@ -128,3 +128,9 @@ export function applySelection<M extends string>(base: Selection<M>, override: S
   const model = override.model ?? previous
   return { model, effort: override.effort ?? (model === previous ? base.effort : undefined) }
 }
+
+// Only a single prompt returning its result unchanged inherits the workflow
+// contract. A hook always declares its own output.
+export function promptOutput(step: Extract<Instruction, { op: 'prompt' }>, workflow?: Program) {
+  return step.output ?? (workflow?.steps.length === 1 && workflow.return === undefined ? workflow.output : undefined)
+}
