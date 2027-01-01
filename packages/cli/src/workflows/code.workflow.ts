@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { createUserMessageWithFiles, type JsonFilePart, type JsonImagePart } from '../file-attachments'
 import type { CliToolRegistry } from '../workflow-tools'
 import { codingTools, getAdditionalTools } from './agent-tools'
-import { fixWorkflow } from './fix.workflow'
+import { changeSummarySchema, fixWorkflow } from './fix.workflow'
 import { type PlanWorkflowOutput, planWorkflow } from './plan.workflow'
 import { getCoderSystemPrompt, getImplementPrompt } from './prompts'
 import { type BaseWorkflowInput, buildProjectPrompt } from './workflow.utils'
@@ -15,15 +15,7 @@ export type { JsonFilePart, JsonImagePart } from '../file-attachments'
 const ImplementationFailureTypeSchema = z.enum(['needs_context', 'workflow'])
 type ImplementationFailureType = z.infer<typeof ImplementationFailureTypeSchema>
 
-const ImplementOutputSchema = z
-  .object({
-    summary: z.string().nullish().describe('Concise summary of changes and any checks performed.'),
-    bailReason: z.string().nullish().describe('Specific blocker that prevented completion.'),
-    errorType: ImplementationFailureTypeSchema.nullish(),
-  })
-  .refine((data) => (data.summary != null) !== (data.bailReason != null), {
-    message: 'Either summary or bailReason must be provided, but not both',
-  })
+const ImplementOutputSchema = changeSummarySchema.safeExtend({ errorType: ImplementationFailureTypeSchema.nullish() })
 
 export type CodeWorkflowInput = {
   task: string

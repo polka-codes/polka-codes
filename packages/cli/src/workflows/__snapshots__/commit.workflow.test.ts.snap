@@ -10,6 +10,7 @@ Use an imperative subject. Add a body only if it explains a material reason or c
 <output_contract>
 \`\`\`typescript
 type Output = {
+  // Minimum string length: 1.
   commitMessage: string
 }
 \`\`\`

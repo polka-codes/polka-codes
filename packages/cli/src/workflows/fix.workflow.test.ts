@@ -166,11 +166,22 @@ describe('fixWorkflow', () => {
     expect(request).not.toContain('memory content that should not be loaded')
   })
 
+  test('checks the final allowed fix before declaring failure', async () => {
+    const { context, tools } = createWorkflowTestContext()
+    for (let i = 0; i < 10; i++) tools.executeCommand.mockResolvedValueOnce(failure)
+    tools.executeCommand.mockResolvedValueOnce(success)
+    tools.generateText.mockResolvedValue(jsonModelRound({ summary: 'Applied a fix' }))
+
+    const result = await fixWorkflow({ ...defaultInput, command: 'bun test', stateless: true }, context)
+    expect(result.success).toBe(true)
+    expect(tools.generateText).toHaveBeenCalledTimes(10)
+  })
+
   test('should fail after exhausting all retries', async () => {
     const { context, tools } = createWorkflowTestContext()
 
     const events: WorkflowProgressEvent[] = []
-    for (let i = 1; i < 10; i++) tools.executeCommand.mockResolvedValueOnce(failure)
+    for (let i = 0; i < 10; i++) tools.executeCommand.mockResolvedValueOnce(failure)
     tools.executeCommand.mockResolvedValueOnce({ exitCode: 7, stdout: 'x'.repeat(5000), stderr: 'last failure\n' })
     tools.generateText.mockResolvedValue(jsonModelRound({ summary: 'I did a fix' }))
 
@@ -191,7 +202,7 @@ describe('fixWorkflow', () => {
     ])
     const last = events.at(-1)
     expect(last?.kind === 'fix-failed' && last.outputExcerpt?.length).toBe(4000)
-    expect(tools.executeCommand).toHaveBeenCalledTimes(10)
+    expect(tools.executeCommand).toHaveBeenCalledTimes(11)
     expect(tools.generateText).toHaveBeenCalledTimes(10)
     expect(result).toMatchSnapshot()
   })

@@ -43,13 +43,13 @@ export async function invokeWorkflow(
         const { codeWorkflow } = await import('../workflows/code.workflow')
         const result = await codeWorkflow(workflowInput as CodeWorkflowInput & BaseWorkflowInput, cliContext)
         if (!result.success) return { success: false, error: new Error(result.reason || 'Code workflow failed') }
-        return { success: true, output: result.summaries.join('\n') || JSON.stringify(result, null, 2) }
+        return { success: true, output: result.summaries.join('\n') }
       }
       case 'fix': {
         const { fixWorkflow } = await import('../workflows/fix.workflow')
         const result = await fixWorkflow(workflowInput as FixWorkflowInput & BaseWorkflowInput, cliContext)
         if (!result.success) return { success: false, error: new Error(result.reason || 'Fix workflow failed') }
-        return { success: true, output: result.summaries.join('\n') || 'Fix applied' }
+        return { success: true, output: result.summaries.join('\n') || 'Check passed' }
       }
       case 'plan': {
         const { planWorkflow } = await import('../workflows/plan.workflow')
@@ -67,8 +67,7 @@ export async function invokeWorkflow(
       case 'commit': {
         const { commitWorkflow } = await import('../workflows/commit.workflow')
         const result = await commitWorkflow(workflowInput as CommitWorkflowInput & BaseWorkflowInput, cliContext)
-        if (typeof result === 'string') return { success: true, output: `Committed: ${result}` }
-        return { success: true, output: 'Commit workflow completed' }
+        return { success: true, output: `Committed: ${result}` }
       }
     }
   } catch (error) {

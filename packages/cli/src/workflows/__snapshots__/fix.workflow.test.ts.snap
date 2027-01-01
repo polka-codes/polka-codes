@@ -16,7 +16,9 @@ Set exactly one of "summary" or "bailReason". Summarize the change and any check
 <output_contract>
 \`\`\`typescript
 type Output = {
+  // Concise summary of changes and any checks performed.
   summary?: string | null
+  // Specific blocker that prevented completion.
   bailReason?: string | null
 }
 \`\`\`

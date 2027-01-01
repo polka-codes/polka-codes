@@ -136,6 +136,16 @@ describe('commitWorkflow', () => {
     await expect(commitWorkflow({ ...defaultInput }, context)).rejects.toThrow('No files to commit. Aborting.')
   })
 
+  test('rejects a blank generated message before committing', async () => {
+    const { context, tools } = createWorkflowTestContext()
+    tools.printChangeFile.mockResolvedValue({ stagedFiles: [{ path: 'src/file.ts', status: 'M' }], unstagedFiles: [] })
+    tools.executeCommand.mockResolvedValue({ exitCode: 0, stdout: 'M\0src/file.ts\0', stderr: '' })
+    tools.generateText.mockResolvedValue(jsonModelRound({ commitMessage: '   ' }))
+
+    await expect(commitWorkflow(defaultInput, context)).rejects.toThrow('Failed to generate commit message')
+    expect(tools.createCommit).not.toHaveBeenCalled()
+  })
+
   test('should surface commit message generation failures', async () => {
     const { context, tools } = createWorkflowTestContext()
 
