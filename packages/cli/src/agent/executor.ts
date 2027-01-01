@@ -1,4 +1,5 @@
 import { makeStepFn } from '@polka-codes/core'
+import { UserCancelledError } from '../errors'
 import { TaskExecutionError } from './errors'
 import type { CliWorkflowContext, Task, WorkflowExecutionResult } from './types'
 import { invokeWorkflow } from './workflow-adapter'
@@ -34,6 +35,7 @@ export class TaskExecutor {
       return result
     } catch (error) {
       const failure = error instanceof Error ? error : new Error(String(error))
+      if (failure instanceof UserCancelledError) return { success: false, error: failure }
       if (failure instanceof TaskExecutionError) {
         logger.error(`[Executor] ${failure.message}`)
       } else {
@@ -70,7 +72,7 @@ export class TaskExecutor {
   cancel(taskId: string): boolean {
     const controller = this.#abortControllers.get(taskId)
     if (!controller || controller.signal.aborted) return false
-    controller.abort(new TaskExecutionError(taskId, 'Task cancelled manually'))
+    controller.abort(new UserCancelledError('Task cancelled'))
     this.#context.logger.info(`[Executor] Task ${taskId} cancelled`)
     return true
   }

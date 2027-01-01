@@ -7,8 +7,8 @@ import { fileURLToPath } from 'node:url'
 
 const fixture = fileURLToPath(new URL('./test-fixtures/approval-modes.ts', import.meta.url))
 for (const mode of ['goal', 'continuous']) {
-  for (const decision of ['accept', 'reject', 'closed', 'noninteractive', 'none']) {
-    test(`${mode} mode enforces ${decision} approval and records the task outcome`, async () => {
+  for (const decision of ['accept', 'reject', 'closed', 'noninteractive', 'none', 'interrupt']) {
+    test(`${mode} mode records the task outcome for ${decision}`, async () => {
       const dir = await mkdtemp(join(tmpdir(), 'approval-modes-'))
       try {
         await writeFile(
@@ -19,15 +19,12 @@ for (const mode of ['goal', 'continuous']) {
         execFileSync('git', ['init', '-q'], { cwd: dir })
         execFileSync('git', ['add', 'package.json'], { cwd: dir })
         execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'initial'], { cwd: dir })
-        const child = Bun.spawn(
-          [process.execPath, fixture, mode, decision === 'none' ? 'none' : 'all', decision === 'noninteractive' ? 'pipe' : 'tty'],
-          {
-            cwd: dir,
-            stdin: 'pipe',
-            stdout: 'pipe',
-            stderr: 'pipe',
-          },
-        )
+        const child = Bun.spawn([process.execPath, fixture, mode, decision], {
+          cwd: dir,
+          stdin: 'pipe',
+          stdout: 'pipe',
+          stderr: 'pipe',
+        })
         let output = ''
         let answeredPlan = false
         let answeredTask = false
@@ -53,6 +50,21 @@ for (const mode of ['goal', 'continuous']) {
         })()
         const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text(), read])
         expect({ code, stderr }).toEqual({ code: 0, stderr: '' })
+        const state = await Bun.file(join(dir, '.polka/state/agent-state.json')).json()
+        if (decision === 'interrupt') {
+          expect(output).toContain('Shutdown complete')
+          expect(output).not.toContain('failed:')
+          expect(output).not.toContain('Execution failed')
+          expect(output).not.toContain('Plan execution complete')
+          expect(output).not.toContain('Execution complete')
+          expect(state).toMatchObject({
+            currentMode: 'stopped',
+            taskQueue: [],
+            cancelledTasks: [{ status: 'cancelled' }],
+            metrics: { totalTasks: 1, tasksFailed: 0, tasksCompleted: 0 },
+          })
+          return
+        }
         const line = output.split('\n').find((line) => line.startsWith('RESULT:'))
         if (!line) throw new Error(output || 'No child output')
         const executed = decision === 'none' || decision === 'accept'
@@ -62,7 +74,6 @@ for (const mode of ['goal', 'continuous']) {
           completed: executed ? ['completed'] : [],
           blocked: !executed && (mode === 'continuous' || decision === 'reject') ? ['blocked'] : [],
         })
-        const state = await Bun.file(join(dir, '.polka/state/agent-state.json')).json()
         expect(state.metrics).toMatchObject({ totalTasks: Number(executed), tasksCompleted: Number(executed), tasksFailed: 0 })
         expect(answeredTask).toBe(decision === 'accept' || decision === 'reject' || (mode === 'continuous' && decision === 'closed'))
         expect(answeredPlan).toBe(mode === 'goal' && !['none', 'noninteractive'].includes(decision))

@@ -6,7 +6,7 @@ type Agent = Pick<AutonomousAgent, 'stop' | 'cleanup'>
 export class InterruptHandler {
   readonly #logger: Logger
   readonly #agent: Agent
-  reason?: string
+  shutdown?: Promise<void>
 
   constructor(logger: Logger, agent: Agent) {
     this.#logger = logger
@@ -38,15 +38,15 @@ export class InterruptHandler {
   #onSigterm = () => this.#shutdown('Received SIGTERM', 0)
 
   async #shutdown(reason: string, exitCode: number): Promise<void> {
-    if (this.reason) {
+    if (this.shutdown) {
       this.#logger.warn('[Interrupt] Already interrupted, forcing exit')
       process.exit(1)
     }
 
-    this.reason = reason
     this.#logger.info(`\n[Interrupt] ${reason}, shutting down...`)
     try {
-      await this.#agent.stop().finally(() => this.#agent.cleanup())
+      this.shutdown = this.#agent.stop().finally(() => this.#agent.cleanup())
+      await this.shutdown
       this.#logger.info('[Interrupt] Shutdown complete')
       process.exit(exitCode)
     } catch (error) {

@@ -45,6 +45,7 @@ async function writeJson(file: string, data: unknown): Promise<void> {
  */
 export class AgentStateManager {
   #state: AgentState | null = null
+  #pendingSave = Promise.resolve()
   readonly #stateDir: string
   readonly #sessionId: string
 
@@ -62,6 +63,7 @@ export class AgentStateManager {
       taskQueue: [],
       completedTasks: [],
       failedTasks: [],
+      cancelledTasks: [],
       blockedTasks: [],
       metrics: createEmptyMetrics(),
       timestamps: {
@@ -116,10 +118,31 @@ export class AgentStateManager {
     }
   }
 
+  async stop(): Promise<void> {
+    const state = this.#state
+    if (!state) throw new Error('No state loaded')
+    if (state.currentMode === 'stopped') return this.#pendingSave
+
+    const completedAt = Date.now()
+    const cancelledTasks = state.taskQueue
+      .filter((task) => task.status === 'in-progress')
+      .map((task) => ({ ...task, status: 'cancelled' as const, completedAt }))
+    await this.updateState({
+      currentMode: 'stopped',
+      taskQueue: state.taskQueue.filter((task) => task.status !== 'in-progress'),
+      cancelledTasks,
+    })
+  }
+
   async #saveState(state: AgentState): Promise<AgentState> {
     this.#state = state
-    await fs.mkdir(this.#stateDir, { recursive: true })
-    await writeJson(path.join(this.#stateDir, 'agent-state.json'), state)
+    const save = async () => {
+      await fs.mkdir(this.#stateDir, { recursive: true })
+      await writeJson(path.join(this.#stateDir, 'agent-state.json'), state)
+    }
+    // Each caller observes its own write failure. Later snapshots can still be saved.
+    this.#pendingSave = this.#pendingSave.then(save, save)
+    await this.#pendingSave
     return state
   }
 

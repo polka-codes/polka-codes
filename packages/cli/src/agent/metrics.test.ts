@@ -57,3 +57,28 @@ test('independent sessions can publish complete state snapshots in the same dire
     await rm(directory, { recursive: true, force: true })
   }
 })
+
+test('overlapping updates publish the latest snapshot with all prior changes', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'agent-updates-'))
+  try {
+    const manager = new AgentStateManager(directory, 'test')
+    await manager.initialize(resolveAgentConfig({}))
+    await Promise.all([
+      manager.updateState({ currentGoal: 'Inspect the project' }),
+      manager.updateState({ taskQueue: [createTask({ id: 'active' }), createTask({ id: 'pending' })] }),
+      manager.setTaskStatus('active', 'in-progress'),
+      manager.stop(),
+      manager.stop(),
+    ])
+    const saved = await Bun.file(join(directory, 'agent-state.json')).json()
+    expect(saved).toEqual(manager.getState())
+    expect(saved).toMatchObject({
+      currentMode: 'stopped',
+      currentGoal: 'Inspect the project',
+      taskQueue: [{ id: 'pending', status: 'pending' }],
+      cancelledTasks: [{ id: 'active', status: 'cancelled' }],
+    })
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})

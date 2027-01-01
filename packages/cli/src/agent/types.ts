@@ -50,7 +50,7 @@ export type TaskType = keyof typeof WORKFLOW_MAPPING
 /**
  * Task execution status
  */
-export type TaskStatus = 'pending' | 'in-progress' | 'completed' | 'failed' | 'blocked' | 'skipped'
+export type TaskStatus = 'pending' | 'in-progress' | 'completed' | 'failed' | 'blocked' | 'cancelled' | 'skipped'
 
 /**
  * Workflow names (mapped to existing workflows)
@@ -107,6 +107,9 @@ export interface AgentState {
 
   /** Failed tasks */
   failedTasks: Task[]
+
+  /** Tasks interrupted during execution */
+  cancelledTasks: Task[]
 
   /** Blocked tasks */
   blockedTasks: Task[]

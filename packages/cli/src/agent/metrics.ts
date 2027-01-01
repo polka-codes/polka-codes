@@ -53,7 +53,7 @@ export function summarizeTasks(state: AgentState, now: number): AgentMetrics {
     ...state.metrics,
     tasksCompleted: completedTasks.length,
     tasksFailed: failedTasks.length,
-    totalTasks: finished + taskQueue.filter((task) => task.status === 'in-progress').length,
+    totalTasks: finished + state.cancelledTasks.length + taskQueue.filter((task) => task.status === 'in-progress').length,
     totalExecutionTime: now - state.timestamps.startTime,
     averageTaskTime: finished ? elapsed / 60_000 / finished : 0,
     successRate: finished ? (completedTasks.length / finished) * 100 : 0,

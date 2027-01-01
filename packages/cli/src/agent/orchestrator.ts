@@ -80,7 +80,10 @@ export class AutonomousAgent {
 
     this.#logger.info(`[Init] Acquiring session: ${this.#context.sessionId}`)
     const lock = await acquireSession(this.#context.sessionId)
-    this.#session = { lock, interrupts: new InterruptHandler(this.#logger, this) }
+    this.#session = {
+      lock,
+      interrupts: new InterruptHandler(this.#logger, { stop: () => this.stop(), cleanup: () => this.#releaseSession() }),
+    }
     try {
       this.#logger.info('[Init] ✅ Session acquired')
 
@@ -124,6 +127,10 @@ export class AutonomousAgent {
     }
   }
 
+  get #stopped(): boolean {
+    return this.#stateManager.getState()?.currentMode === 'stopped'
+  }
+
   #activeState(): AgentState {
     const state = this.#stateManager.getState()
     if (!this.#session || !state) throw new Error('Agent not initialized')
@@ -156,6 +163,7 @@ export class AutonomousAgent {
   async run(): Promise<void> {
     const state = this.#activeState()
 
+    if (this.#stopped) return
     if (!state.currentGoal) {
       throw new Error('No goal set')
     }
@@ -169,6 +177,7 @@ export class AutonomousAgent {
       this.#logger.info('[Run] Phase 1: Decomposing goal...')
 
       const decomposition = await this.#goalDecomposer.decompose(state.currentGoal)
+      if (this.#stopped) return
 
       this.#logger.info(`[Run] ✅ Generated ${decomposition.tasks.length} task(s)`)
 
@@ -182,6 +191,7 @@ export class AutonomousAgent {
       this.#logger.info('[Run] Phase 2: Checking safety...')
 
       const safetyResult = await checkTasks(decomposition.tasks, this.#context.tools.executeCommand)
+      if (this.#stopped) return
       for (const warning of safetyResult.warnings) this.#logger.debug('[Run]', warning.message)
 
       if (!safetyResult.safe) {
@@ -210,6 +220,7 @@ export class AutonomousAgent {
       this.#logger.info('[Run] Phase 4: Requesting approval...')
 
       const decision = await this.#approvalManager.requestPlanApproval(plan)
+      if (this.#stopped) return
 
       if (!decision.approved) {
         this.#logger.info(`[Run] ❌ Plan not approved: ${decision.reason || 'No reason provided'}`)
@@ -223,6 +234,7 @@ export class AutonomousAgent {
       if (this.#workingSpace) {
         this.#logger.info('[Run] Saving plan to working space...')
         await this.#workingSpace.savePlan(plan)
+        if (this.#stopped) return
       }
 
       // 6. Execute plan
@@ -230,6 +242,7 @@ export class AutonomousAgent {
       this.#logger.info('')
 
       await this.#executePlan(plan)
+      if (this.#stopped) return
 
       // 6. Complete
       this.#logger.info('')
@@ -238,6 +251,7 @@ export class AutonomousAgent {
 
       await this.#stateManager.updateState({ currentMode: 'idle' })
     } catch (error) {
+      if (this.#stopped) return
       this.#logger.error('[Run] Execution failed', error)
 
       await this.#stateManager.updateState({ currentMode: 'error-recovery' })
@@ -260,11 +274,9 @@ export class AutonomousAgent {
     this.#logger.info('🔄 Starting continuous improvement mode...')
     this.#logger.info('')
 
-    await this.#stateManager.updateState({
-      currentMode: 'executing',
-    })
+    await this.#stateManager.updateState({ currentMode: 'executing' })
+    if (this.#stopped) return
 
-    // Create and start continuous loop
     this.#improvementLoop = createContinuousImprovementLoop(
       this.#context,
       this.#stateManager,
@@ -274,11 +286,8 @@ export class AutonomousAgent {
 
     try {
       await this.#improvementLoop.start()
-    } catch (error) {
-      this.#logger.error('[Continuous] Loop failed', error)
-      throw error
     } finally {
-      await this.#stateManager.updateState({ currentMode: 'idle' })
+      if (!this.#stopped) await this.#stateManager.updateState({ currentMode: 'idle' })
     }
   }
 
@@ -288,22 +297,19 @@ export class AutonomousAgent {
   async stop(): Promise<void> {
     this.#logger.info('[Stop] Stopping agent...')
 
-    // The continuous run owns its final state update.
-    const continuous = this.#improvementLoop?.isRunning()
-    if (continuous) this.#improvementLoop?.stop()
-
-    // Cancel executing tasks
+    this.#improvementLoop?.stop()
     this.#taskExecutor.cancelAll()
-
-    if (!continuous) await this.#stateManager.updateState({ currentMode: 'idle' })
+    await this.#stateManager.stop()
 
     this.#logger.info('[Stop] ✅ Agent stopped')
   }
 
-  /**
-   * Cleanup and release resources
-   */
-  async cleanup(): Promise<void> {
+  // The command's finally block must join an interrupt already saving its final snapshot.
+  cleanup(): Promise<void> {
+    return this.#session?.interrupts.shutdown ?? this.#releaseSession()
+  }
+
+  async #releaseSession(): Promise<void> {
     const session = this.#session
     if (!session) return
     this.#session = undefined
@@ -323,7 +329,8 @@ export class AutonomousAgent {
    * Execute a plan phase by phase
    */
   async #executePlan(plan: Plan): Promise<void> {
-    await this.#stateManager.updateState({ taskQueue: plan.tasks })
+    await this.#stateManager.updateState({ currentMode: 'executing', taskQueue: plan.tasks })
+    if (this.#stopped) return
     const tasks = new Map(plan.tasks.map((task) => [task.id, task]))
     let completedTasks = 0
     for (const [i, phase] of plan.executionOrder.entries()) {
@@ -336,19 +343,10 @@ export class AutonomousAgent {
           continue
         }
 
-        // Check for interrupts
-        if (!this.#session) return
-        const reason = this.#session.interrupts.reason
-        if (reason) {
-          this.#logger.info(`[Run] ⚠️  Interrupted: ${reason}`)
-          return
-        }
-
         const success = await this.#executeTask(task)
+        if (this.#stopped) return
         if (!success) {
-          const error = new Error(`Task "${task.title}" failed, stopping execution to prevent cascading errors`)
-          this.#logger.error('[Run]', error)
-          throw error
+          throw new Error(`Task "${task.title}" failed, stopping execution to prevent cascading errors`)
         }
         completedTasks++
       }
@@ -365,6 +363,7 @@ export class AutonomousAgent {
 
     try {
       const decision = await this.#approvalManager.requestApproval(task)
+      if (this.#stopped) return false
       if (!decision.approved) {
         this.#logger.info(`[Run] ⏭️  Task skipped (not approved): ${decision.reason || 'No reason provided'}`)
         await this.#stateManager.setTaskStatus(task.id, 'blocked')
@@ -373,15 +372,18 @@ export class AutonomousAgent {
 
       const taskStartTime = Date.now()
       await this.#stateManager.setTaskStatus(task.id, 'in-progress', taskStartTime)
+      if (this.#stopped) return false
       const result = await this.#taskExecutor.execute(task)
+      if (this.#stopped) return false
       const timestamp = Date.now()
       const duration = timestamp - taskStartTime
 
       if (!result.success) throw new Error(`Task failed: ${result.error}`, { cause: result.error })
 
-      this.#logger.info('[Run] ✅ Task completed')
       await this.#workingSpace?.documentCompletedTask(task, result.output)
+      if (this.#stopped) return false
       await this.#stateManager.setTaskStatus(task.id, 'completed', timestamp)
+      this.#logger.info('[Run] ✅ Task completed')
 
       await this.#stateManager
         .appendHistory({
@@ -396,6 +398,7 @@ export class AutonomousAgent {
         .catch((error) => this.#logger.warn('Task completed, but its history record could not be saved.', error))
       return true
     } catch (error) {
+      if (this.#stopped) return false
       this.#logger.error('[Run]', error)
 
       // Move task from queue to failed

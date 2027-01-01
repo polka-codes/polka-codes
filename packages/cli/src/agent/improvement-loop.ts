@@ -49,7 +49,9 @@ export function createContinuousImprovementLoop<TTools extends ToolRegistry = Cl
         if (hasExecuted) await wait(sleepTimeBetweenTasks, signal)
         if (signal.aborted) return
         hasExecuted = true
-        if (await executeTask(task)) {
+        const success = await executeTask(task)
+        if (signal.aborted) return
+        if (success) {
           prioritizer.recordSuccess(task)
           completedTasks++
         }
