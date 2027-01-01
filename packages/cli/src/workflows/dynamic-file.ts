@@ -7,7 +7,7 @@ import type { CliOptions } from '../options'
 import { runWorkflow } from '../runWorkflow'
 import type { CliToolRegistry } from '../workflow-tools'
 import type { BaseWorkflowInput } from './workflow.utils'
-import { compileExpression } from './workflow-expression'
+import { compileExpressions } from './workflow-expression'
 import { catalog, executeWorkflow } from './workflow-host'
 
 async function readProgram(path: string) {
@@ -36,17 +36,7 @@ export async function loadWorkflowFile(path: string) {
     catalog,
   )
   if (!linked.success) throw new Error(linked.error)
-  const expressions = new Map<string, ReturnType<typeof compileExpression>>()
-  for (const program of Object.values(linked.data.programs)) {
-    for (const source of Object.keys(program.bindings)) {
-      try {
-        expressions.set(source, compileExpression(source))
-      } catch (cause) {
-        throw new Error(`${program.name}: ${source}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause })
-      }
-    }
-  }
-  return { bundle: linked.data, expressions }
+  return { bundle: linked.data, expressions: compileExpressions(linked.data) }
 }
 
 export async function runWorkflowFile(

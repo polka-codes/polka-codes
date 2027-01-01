@@ -1,16 +1,15 @@
 import { expect, test } from 'bun:test'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { makeStepFn } from '@polka-codes/core'
 import { z } from 'zod'
+import { withWorkflowCli } from '../test/workflow-cli'
 import { createWorkflowTestContext } from '../test/workflow-fixtures'
 import { loadWorkflowFile } from '../workflows/dynamic-file'
 import { executeWorkflow } from '../workflows/workflow-host'
 
 const root = fileURLToPath(new URL('../../../../', import.meta.url))
-const cli = join(root, 'packages/cli/src/bin.ts')
 const files = [
   'task-discovery.yml',
   'continuous-improvement.yml',
@@ -124,71 +123,35 @@ test('agent examples handle issue-free passes, completed plans, and unsuccessful
 })
 
 test('every documented example command runs through the real CLI with controlled model responses', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'workflow-examples-'))
   let activeFile = ''
   let steps: string[] = []
-  const requestSchema = z.object({ messages: z.array(z.object({ role: z.string(), content: z.string() })) })
-  const server = Bun.serve({
-    hostname: '127.0.0.1',
-    port: 0,
-    async fetch(request) {
-      const body = requestSchema.parse(await request.json())
-      const message = body.messages.find((message) => message.role === 'user')
-      if (!message) throw new Error('Expected a workflow step request')
+  await withWorkflowCli(
+    async ({ dir, run }) => {
+      await mkdir(join(dir, 'examples'))
+      let commands = 0
+      for (const file of files) {
+        const content = await readFile(join(root, 'examples', file), 'utf8')
+        await writeFile(join(dir, 'examples', file), content)
+        for (const command of content.matchAll(/^# Usage: polka (.+)$/gm)) {
+          const args = [...command[1].matchAll(/"([^"]*)"|(\S+)/g)].map((match) => match[1] ?? match[2])
+          activeFile = file
+          steps = []
+          const { code, output } = await run(args)
+          expect(code, output).toBe(0)
+          expect(output).not.toContain('Workflow failed')
+          expect(steps.at(-1)).toBe('Summary')
+          commands++
+        }
+      }
+      expect(commands).toBe(7)
+    },
+    ({ messages }) => {
+      const message = messages.find((message) => message.role === 'user')
+      if (typeof message?.content !== 'string') throw new Error('Expected a workflow step request')
       const payload = payloadSchema.parse(JSON.parse(message.content))
       steps.push(payload.label)
       if (steps.length > 60) throw new Error('Example failed to terminate')
-      const chunk = {
-        id: 'test',
-        object: 'chat.completion.chunk',
-        created: 1,
-        model: 'test',
-        choices: [{ index: 0, delta: { role: 'assistant', content: JSON.stringify(reply(activeFile, payload)) }, finish_reason: null }],
-      }
-      const end = { ...chunk, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }
-      return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: ${JSON.stringify(end)}\n\ndata: [DONE]\n\n`, {
-        headers: { 'content-type': 'text/event-stream' },
-      })
+      return JSON.stringify(reply(activeFile, payload))
     },
-  })
-  try {
-    await mkdir(join(dir, '.config/polkacodes'), { recursive: true })
-    await mkdir(join(dir, 'examples'))
-    await writeFile(
-      join(dir, '.config/polkacodes/config.yml'),
-      'prices:\n  OpenAI Compatible:\n    test: { inputPrice: 0, outputPrice: 0 }\nmemory:\n  enabled: false\n',
-    )
-    await writeFile(
-      join(dir, '.polkacodes.yml'),
-      `defaultProvider: openai-compatible\ndefaultModel: test\nretryCount: 0\nproviders:\n  openai-compatible:\n    apiKey: test\n    baseUrl: http://127.0.0.1:${server.port}/v1\n`,
-    )
-    let commands = 0
-    for (const file of files) {
-      const content = await readFile(join(root, 'examples', file), 'utf8')
-      await writeFile(join(dir, 'examples', file), content)
-      for (const command of content.matchAll(/^# Usage: polka (.+)$/gm)) {
-        const args = [...command[1].matchAll(/"([^"]*)"|(\S+)/g)].map((match) => match[1] ?? match[2])
-        activeFile = file
-        steps = []
-        const child = Bun.spawn([process.execPath, cli, ...args, '--yes'], {
-          cwd: dir,
-          env: { ...process.env, HOME: dir },
-          stdout: 'pipe',
-          stderr: 'pipe',
-        })
-        const [code, stdout, stderr] = await Promise.all([
-          child.exited,
-          new Response(child.stdout).text(),
-          new Response(child.stderr).text(),
-        ])
-        expect({ file, code, failed: (stdout + stderr).includes('Workflow failed') }).toEqual({ file, code: 0, failed: false })
-        expect(steps.at(-1)).toBe('Summary')
-        commands++
-      }
-    }
-    expect(commands).toBe(7)
-  } finally {
-    server.stop(true)
-    await rm(dir, { recursive: true, force: true })
-  }
+  )
 }, 30000)

@@ -3,7 +3,7 @@ import { makeStepFn } from '@polka-codes/core'
 import { compileWorkflow, linkWorkflows } from '@polka-codes/workflow'
 import { UserCancelledError } from '../errors'
 import { createWorkflowTestContext } from '../test/workflow-fixtures'
-import { compileExpression } from './workflow-expression'
+import { compileExpressions } from './workflow-expression'
 import { catalog, executeWorkflow } from './workflow-host'
 
 function setup(steps: string, interactive = false) {
@@ -13,7 +13,7 @@ function setup(steps: string, interactive = false) {
   if (!result.success) throw new Error(result.error)
   const { context, tools } = createWorkflowTestContext()
   context.step = makeStepFn()
-  const expressions = new Map(Object.keys(source.data.bindings).map((key) => [key, compileExpression(key)]))
+  const expressions = compileExpressions(result.data)
   const execute = () => executeWorkflow({ bundle: result.data, expressions }, {}, { interactive, additionalTools: {} }, context)
   return { execute, tools, context }
 }
@@ -44,4 +44,10 @@ test('a missing optional label does not prevent a step from running', async () =
   const { execute, tools } = setup('[{label: "$input.missing + 1", tool: readFile, input: {path: a}}]')
   tools.invokeTool.mockResolvedValue({ success: true, message: { type: 'text', value: 'data' } })
   expect(await execute()).toBe('data')
+})
+
+test('native workflow inputs cannot override the CLI interaction mode', async () => {
+  const { execute, tools } = setup('[{system/commit: {interactive: true}}]')
+  await expect(execute()).rejects.toThrow('interactive')
+  expect(tools.printChangeFile).not.toHaveBeenCalled()
 })
