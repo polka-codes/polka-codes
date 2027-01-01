@@ -390,7 +390,7 @@ export async function runWorkflow<TInput, TOutput, TTools extends ToolRegistry>(
     workflowContext = {
       cwd,
       signal: controller.signal,
-      step: makeStepFn(),
+      step: makeStepFn(controller.signal),
       logger,
       tools,
     }

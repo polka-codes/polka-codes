@@ -1,6 +1,8 @@
-import type { AgentMetrics, AgentState, Task } from './types'
+import type { AgentState, Task } from './types'
 
-export function createEmptyMetrics(): AgentMetrics {
+export type AgentMetrics = ReturnType<typeof createEmptyMetrics>
+
+export function createEmptyMetrics() {
   return {
     tasksCompleted: 0,
     tasksFailed: 0,
@@ -8,6 +10,12 @@ export function createEmptyMetrics(): AgentMetrics {
     totalExecutionTime: 0,
     averageTaskTime: 0,
     successRate: 0,
+    resources: {
+      peakMemoryMB: 0,
+      averageCpuPercent: 0,
+      totalApiCalls: 0,
+      totalTokensUsed: 0,
+    },
     git: {
       totalCommits: 0,
       totalFilesChanged: 0,
@@ -32,14 +40,15 @@ export function createEmptyMetrics(): AgentMetrics {
   }
 }
 
-function duration(total: number, task: Task) {
-  return task.startedAt === undefined || task.completedAt === undefined ? total : total + task.completedAt - task.startedAt
+function addDuration(total: number, task: Task) {
+  if (task.startedAt === undefined || task.completedAt === undefined) return total
+  return total + (task.completedAt - task.startedAt)
 }
 
 export function summarizeTasks(state: AgentState, now: number): AgentMetrics {
   const { completedTasks, failedTasks, taskQueue } = state
   const finished = completedTasks.length + failedTasks.length
-  const elapsed = completedTasks.reduce(duration, 0) + failedTasks.reduce(duration, 0)
+  const elapsed = completedTasks.reduce(addDuration, 0) + failedTasks.reduce(addDuration, 0)
   return {
     ...state.metrics,
     tasksCompleted: completedTasks.length,

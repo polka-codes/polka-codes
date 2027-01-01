@@ -53,20 +53,9 @@ export class AgentStateManager {
     this.#stateDir = stateDir
   }
 
-  /**
-   * Initialize a new agent state
-   */
   async initialize(config: AgentConfig): Promise<AgentState> {
-    const metrics = {
-      ...createEmptyMetrics(),
-      resources: {
-        peakMemoryMB: 0,
-        averageCpuPercent: 0,
-        totalApiCalls: 0,
-        totalTokensUsed: 0,
-      },
-    }
-    this.#state = {
+    const now = Date.now()
+    return this.#saveState({
       sessionId: this.#sessionId,
       currentMode: 'idle',
       config,
@@ -74,12 +63,12 @@ export class AgentStateManager {
       completedTasks: [],
       failedTasks: [],
       blockedTasks: [],
-      metrics,
+      metrics: createEmptyMetrics(),
       timestamps: {
-        startTime: Date.now(),
-        lastActivity: Date.now(),
-        lastSaveTime: 0,
-        lastMetricsUpdate: 0,
+        startTime: now,
+        lastActivity: now,
+        lastSaveTime: now,
+        lastMetricsUpdate: now,
         modeTransitions: [],
       },
       session: {
@@ -88,39 +77,23 @@ export class AgentStateManager {
         parentPid: process.ppid,
         pid: process.pid,
       },
-    }
-
-    await this.#saveState()
-    return this.#state
+    })
   }
 
-  /**
-   * Get current state (readonly)
-   */
   getState(): AgentState | null {
     return this.#state
   }
 
-  /**
-   * Update state with immutable merge
-   */
-  async updateState(updates: Partial<AgentState>): Promise<void> {
-    if (!this.#state) {
-      throw new Error('No state loaded. Call initialize() first.')
-    }
+  async updateState(updates: Partial<Omit<AgentState, 'metrics' | 'timestamps'>>): Promise<void> {
+    if (!this.#state) throw new Error('No state loaded. Call initialize() first.')
 
-    // Create new state with updates (immutable)
-    this.#state = {
-      ...this.#state,
-      ...updates,
-      timestamps: {
-        ...this.#state.timestamps,
-        lastActivity: Date.now(),
-      },
-    }
-
-    // Automatically persist
-    await this.#saveState()
+    const now = Date.now()
+    const state = { ...this.#state, ...updates }
+    await this.#saveState({
+      ...state,
+      metrics: summarizeTasks(state, now),
+      timestamps: { ...state.timestamps, lastActivity: now, lastSaveTime: now, lastMetricsUpdate: now },
+    })
   }
 
   async setTaskStatus(taskId: string, status: 'in-progress' | 'completed' | 'failed' | 'blocked', at = Date.now()): Promise<void> {
@@ -143,21 +116,11 @@ export class AgentStateManager {
     }
   }
 
-  /**
-   * Save state to disk
-   */
-  async #saveState(): Promise<void> {
-    if (!this.#state) {
-      throw new Error('No state to save')
-    }
-
-    const now = Date.now()
-    this.#state.metrics = summarizeTasks(this.#state, now)
-    this.#state.timestamps.lastMetricsUpdate = now
-    this.#state.timestamps.lastSaveTime = now
-
+  async #saveState(state: AgentState): Promise<AgentState> {
+    this.#state = state
     await fs.mkdir(this.#stateDir, { recursive: true })
-    await writeJson(path.join(this.#stateDir, 'agent-state.json'), this.#state)
+    await writeJson(path.join(this.#stateDir, 'agent-state.json'), state)
+    return state
   }
 
   async appendHistory(record: ExecutionRecord): Promise<void> {

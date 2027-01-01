@@ -55,7 +55,7 @@ export class TaskExecutor {
     const timer = setTimeout(() => controller.abort(new TaskExecutionError(task.id, `Task timed out after ${timeoutMs}ms`)), timeoutMs)
     try {
       const result = await Promise.race([
-        invokeWorkflow(task.workflow, task.workflowInput, { ...this.#context, step: makeStepFn(), signal }),
+        invokeWorkflow(task.workflow, task.workflowInput, { ...this.#context, step: makeStepFn(signal), signal }),
         cancelled.promise,
       ])
       signal.throwIfAborted()

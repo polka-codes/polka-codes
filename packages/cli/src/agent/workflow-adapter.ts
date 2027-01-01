@@ -1,4 +1,3 @@
-import type { StepFn, StepOptions } from '@polka-codes/core'
 import type { BaseWorkflowInput } from '../workflows'
 import type { CodeWorkflowInput } from '../workflows/code.workflow'
 import type { CommitWorkflowInput } from '../workflows/commit.workflow'
@@ -8,20 +7,10 @@ import type { ReviewWorkflowInput } from '../workflows/review.workflow'
 import { WorkflowInvocationError } from './errors'
 import type { CliWorkflowContext, WorkflowExecutionResult, WorkflowInput } from './types'
 
-function withCancellation(context: CliWorkflowContext, signal: AbortSignal): CliWorkflowContext {
-  const step: StepFn = async <T>(name: string, ...args: [() => Promise<T>] | [StepOptions, () => Promise<T>]) => {
-    signal.throwIfAborted()
-    const run = args.length === 1 ? args[0] : args[1]
-    const checked = async () => {
-      signal.throwIfAborted()
-      const result = await run()
-      signal.throwIfAborted()
-      return result
-    }
-    const result = args.length === 1 ? await context.step(name, checked) : await context.step(name, args[0], checked)
-    signal.throwIfAborted()
-    return result
-  }
+function withCancellableTools(context: CliWorkflowContext): CliWorkflowContext {
+  const { signal } = context
+  if (!signal) return context
+  signal.throwIfAborted()
   const tools = new Proxy(context.tools, {
     get(target, name, receiver) {
       const tool: unknown = Reflect.get(target, name, receiver)
@@ -36,7 +25,7 @@ function withCancellation(context: CliWorkflowContext, signal: AbortSignal): Cli
       }
     },
   })
-  return { ...context, step, tools }
+  return { ...context, tools }
 }
 
 export async function invokeWorkflow(
@@ -44,8 +33,7 @@ export async function invokeWorkflow(
   input: WorkflowInput,
   context: CliWorkflowContext,
 ): Promise<WorkflowExecutionResult> {
-  context.signal?.throwIfAborted()
-  const cliContext = context.signal ? withCancellation(context, context.signal) : context
+  const cliContext = withCancellableTools(context)
   const workflowInput = { ...context.workflowInput, ...input }
 
   try {
