@@ -29,7 +29,7 @@
   },
   "private": true,
   "scripts": {
-    "build": "bun run --filter @polka-codes/core build && bun run --filter @polka-codes/cli-shared build && bun run --filter @polka-codes/github build && bun run --filter @polka-codes/runner build && bun run --filter @polka-codes/cli build",
+    "build": "bun run --filter @polka-codes/workflow build && bun run --filter @polka-codes/core build && bun run --filter @polka-codes/cli-shared build && bun run --filter @polka-codes/github build && bun run --filter @polka-codes/runner build && bun run --filter @polka-codes/cli build",
     "lint": "biome check .",
     "fix": "biome check --write --unsafe",
     "check": "tsc --noEmit && biome check",
