@@ -175,10 +175,8 @@ function* resolveBundle(entry: string, catalog: Catalog, policies: readonly stri
           const override = bound ? applySelection(active, step) : step
           const target = catalog.native?.get(step.call)
           if (target !== undefined) {
-            if (target) {
-              checkModel(override)
-              specialists.set(step.call, target)
-            }
+            if (target || override.model !== undefined || override.effort !== undefined) checkModel(override)
+            if (target) specialists.set(step.call, target)
             yield* visitOperation(step.call)
           } else {
             yield* visit(step.call, scope, { event, inherited: access, override, bound })

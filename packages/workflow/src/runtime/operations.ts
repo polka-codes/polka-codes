@@ -56,7 +56,10 @@ export function activeSelection(frame: Frame): Selection {
 }
 
 export function* defaults(context: StepContext): Effects<Selection> {
-  return applySelection(yield* selection(context, context.program), context.frame.selection ?? {})
+  const { program, frame } = context
+  // Only a matching tier can contribute default effort to a pinned choice.
+  if (frame.selection?.modelRef && frame.selection.model !== program.model) return frame.selection
+  return applySelection(yield* selection(context, program), frame.selection ?? {})
 }
 
 export function* launch(invocation: Invocation, tolerate: boolean): Effects<string> {

@@ -285,14 +285,15 @@ it('links only literal, supported model tiers and checks nested calls in their e
   }
   const definitions = [
     `name: main
-model: advanced
+model: standard
 steps:
   - tool: write
   - repo/child
   - each: { models: advanced, limit: 3 }
-    do: [repo/child]
+    do: [repo/child, system/review]
   - prompt: Summarize`,
-    'name: child\nsteps: [repo/leaf]',
+    // The child uses the same tier both times, but only the bound visit passes it on.
+    'name: child\nmodel: advanced\nsteps: [repo/leaf]',
     'name: leaf\nmodel: lite\nprompt: Inspect',
   ].map((source) => ({ source: 'repo' as const, program: parse(source) }))
   const tools = new Set(['write'])
@@ -301,6 +302,7 @@ steps:
   unwrap(
     linkWorkflows('repo/main', definitions, {
       tools,
+      native: new Map([['system/review', null]]),
       modelTiers: new Set(['advanced']),
       checkModel: ({ model }) => {
         models.push(model)
@@ -308,5 +310,5 @@ steps:
       },
     }),
   )
-  expect(models).toEqual(['lite', 'advanced', 'advanced'])
+  expect(models).toEqual(['lite', 'advanced', 'advanced', 'standard'])
 })

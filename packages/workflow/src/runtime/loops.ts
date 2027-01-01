@@ -73,9 +73,9 @@ function* now(): Effects<number> {
   return value
 }
 
-function* startItem(context: StepContext, step: LoopInstruction, loop: Loop, items: Value[]): Effects<void> {
+function* startItem(context: StepContext, step: LoopInstruction, loop: Loop & EachItems): Effects<void> {
   const { frame, program } = context
-  loop.scope.names = { $item: { value: loop.tier ? loop.index : items[loop.index] }, $index: { value: loop.index } }
+  loop.scope.names = { $item: { value: loop.tier ? loop.index : loop.items[loop.index] }, $index: { value: loop.index } }
   if (step.label) {
     const child = { ...frame, loops: [...frame.loops, loop] }
     loop.label = yield* label(program, child, step.label)
@@ -108,7 +108,7 @@ export function* enterLoop(context: StepContext, step: LoopInstruction): Effects
     loop = { ...loop, ...source }
     if (step.async) loop.handles = []
     else loop.results = []
-    yield* startItem(context, step, loop, source.items)
+    yield* startItem(context, step, loop)
   } else if (step.op === 'while' && !(yield* condition(program, frame, step.while))) {
     return yield* finishLoop(frame, step, last)
   } else if (step.op === 'waitUntil') {
@@ -123,7 +123,7 @@ export function* enterLoop(context: StepContext, step: LoopInstruction): Effects
   frame.pc = loop.handles ? step.end - 1 : frame.pc + 1
 }
 
-function* nextItem(context: StepContext, step: LoopInstruction, loop: Loop, items: Value[], parent: Frame): Effects<void> {
+function* nextItem(context: StepContext, step: LoopInstruction, loop: Loop & EachItems, parent: Frame): Effects<void> {
   const { frame } = context
   const next: Loop = { ...loop, index: loop.index + 1, scope: { last: currentScope(parent).last, names: {} }, failure: undefined }
   const tolerate = step.onError === 'continue'
@@ -138,12 +138,12 @@ function* nextItem(context: StepContext, step: LoopInstruction, loop: Loop, item
     const item = !tolerate ? value : loop.failure === undefined ? { ok: true, value } : { ok: false, error: loop.failure }
     next.results = [...(loop.results ?? []), item]
   }
-  if (next.index === items.length) {
+  if (next.index === loop.items.length) {
     frame.loops.pop()
     const slot = next.handles ? { handles: next.handles, list: true, tolerate } : { value: next.results ?? [] }
     return finish(frame, step.id, slot, step.end)
   }
-  yield* startItem({ ...context, frame: parent }, step, next, items)
+  yield* startItem({ ...context, frame: parent }, step, next)
   frame.loops[frame.loops.length - 1] = next
   frame.pc = loop.handles ? step.end - 1 : loop.start + 1
 }
@@ -232,7 +232,7 @@ export function* nextIteration(context: StepContext, step: LoopInstruction, code
   const loop = frame.loops.at(-1)
   if (!loop) throw new Error('Missing loop')
   const parent = { ...frame, loops: frame.loops.slice(0, -1) }
-  if (loop.items) return yield* nextItem(context, step, loop, loop.items, parent)
+  if (loop.items) return yield* nextItem(context, step, loop, parent)
 
   const last = loop.scope.last
   const attempts = loop.index + 1

@@ -260,8 +260,10 @@ steps:
         model: advanced
       - prompt: Restore
         effort: high
-  - repo/child`,
-      'name: child\nmodel: lite\nsteps: [repo/leaf]',
+      - repo/leaf: {}
+        model: advanced
+  - repo/child: { preferred: lite }`,
+      'name: child\nmodel: $input.preferred\nsteps: [repo/leaf]',
       'name: leaf\nmodel: vision\nprompt: Inspect',
     ),
     'run',
@@ -289,6 +291,7 @@ steps:
       { model: 'lite', modelRef: 'inner' },
       { model: 'advanced' },
       { model: 'advanced', modelRef, effort: 'high' },
+      { model: 'advanced' },
     ]),
     { model: 'vision' },
   ])
