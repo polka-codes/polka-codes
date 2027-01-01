@@ -57,12 +57,14 @@ async function createPlan(input: CreatePlanInput, context: BaseWorkflowContext<C
   }
 
   const { plan, reason, question, files: filePaths }: z.output<typeof PlanSchema> = result.object
-  if (reason) {
+  if (reason?.trim()) {
     return { reason, messages: result.messages }
   }
   if (question) {
     return { question, messages: result.messages }
   }
+
+  if (!plan?.trim()) return { reason: 'Planning produced no implementation plan.', messages: result.messages }
 
   const outputFiles: PlanWorkflowOutput['files'] = []
   for (const path of filePaths ?? []) {
@@ -72,7 +74,7 @@ async function createPlan(input: CreatePlanInput, context: BaseWorkflowContext<C
     }
   }
 
-  if (plan && !stateless) {
+  if (!stateless) {
     const taskSummary = task.split('\n')[0].substring(0, 100)
     const topic = `plan:${taskSummary.replace(/[^a-zA-Z0-9_-]+/g, '-').toLowerCase()}`
     try {
@@ -83,7 +85,7 @@ async function createPlan(input: CreatePlanInput, context: BaseWorkflowContext<C
     }
   }
 
-  return { plan: plan ?? '', files: outputFiles, messages: result.messages }
+  return { plan, files: outputFiles, messages: result.messages }
 }
 
 export type PlanWorkflowInput = {
@@ -195,7 +197,7 @@ export const planWorkflow: WorkflowFn<PlanWorkflowInput & BaseWorkflowInput, Pla
       ),
     )
     messages = result.messages
-    if (result.reason) {
+    if (result.reason !== undefined) {
       logger.info(result.reason)
       return { ...draft, reason: result.reason }
     }
@@ -206,7 +208,7 @@ export const planWorkflow: WorkflowFn<PlanWorkflowInput & BaseWorkflowInput, Pla
       continue
     }
 
-    draft = { plan: result.plan ?? '', files: result.files ?? [] }
+    draft = { plan: result.plan, files: result.files }
     logger.info('\nGenerated Plan:\n')
     logger.info(draft.plan)
     if (draft.files.length > 0) {

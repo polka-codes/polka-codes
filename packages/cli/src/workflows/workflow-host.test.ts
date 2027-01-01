@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { makeStepFn } from '@polka-codes/core'
 import { compileWorkflow, linkWorkflows } from '@polka-codes/workflow'
 import { UserCancelledError } from '../errors'
-import { createWorkflowTestContext } from '../test/workflow-fixtures'
+import { createWorkflowTestContext, jsonModelRound } from '../test/workflow-fixtures'
 import { compileExpressions } from './workflow-expression'
 import { catalog, executeWorkflow } from './workflow-host'
 
@@ -86,4 +86,13 @@ test('a missing parent cannot authorize a write through a nested comparison', as
   const optional = setup('[{tool: readFile, input: {path: a}, if: $input.enabled !== false}]')
   optional.tools.invokeTool.mockResolvedValue({ success: true, message: { type: 'text', value: 'ready' } })
   expect(await optional.execute()).toBe('ready')
+})
+
+test('an empty native plan stops before reading files, saving memory or running later tools', async () => {
+  const { execute, tools } = setup('[{system/plan: {task: Inspect}}, {tool: writeToFile, input: {path: out, content: done}}]')
+  tools.generateText.mockResolvedValue(jsonModelRound({ plan: '   ', files: ['src/example.ts'] }))
+  await expect(execute()).rejects.toThrow('Planning produced no implementation plan')
+  expect(tools.updateMemory).not.toHaveBeenCalled()
+  expect(tools.readFile).not.toHaveBeenCalledWith({ path: 'src/example.ts' })
+  expect(tools.invokeTool).not.toHaveBeenCalled()
 })
