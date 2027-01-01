@@ -82,11 +82,14 @@ export class WorkflowRun {
   next(capacity = 1): Visit[] | Result<Value> {
     if (!Number.isSafeInteger(capacity) || capacity < 1) throw new Error('Expected positive workflow capacity')
     const outstanding: Visit[] = []
-    for (const { delivery, pending } of activeCheckpoints(this.#root)) {
+    // A simultaneous parent failure can unwind a child before the scheduler visits it.
+    let stop: string | undefined
+    for (const { delivery, pending, stop: reason } of activeCheckpoints(this.#root)) {
+      stop ??= reason
       if (delivery && pending) outstanding.push({ status: delivery, request: pending })
     }
     if (outstanding.length) return structuredClone(outstanding)
-    const batch = nextVisits(this.#runtime, this.#root, capacity)
+    const batch = stop === undefined ? nextVisits(this.#runtime, this.#root, capacity) : err(stop)
     if (!Array.isArray(batch)) {
       this.#finish(batch)
       return structuredClone(batch)
@@ -123,6 +126,7 @@ export class WorkflowRun {
     // A fatal decision in a child can leave its parent suspended at a join.
     this.#root.result = result
     this.#root.frames = []
+    delete this.#root.stop
     delete this.#root.pending
     delete this.#root.delivery
   }

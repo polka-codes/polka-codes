@@ -143,6 +143,8 @@ export type Checkpoint = {
   frames: Frame[]
   pending?: Request
   delivery?: 'reconcile' | 'paused'
+  // A host stop ends the entire run. A child result can be caught by its caller.
+  stop?: string
   result?: Result<Value>
   observation?: Observation
 }

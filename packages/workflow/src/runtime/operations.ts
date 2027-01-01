@@ -138,7 +138,6 @@ export function* operation(context: StepContext, step: Action): Effects<Slot> {
     case 'pause': {
       const text = step.op === 'ask' ? step.ask : step.op === 'pause' ? step.pause : step.confirm
       const result = yield* perform({ op: step.op, message: yield* message(program, frame, text) })
-      if (step.op === 'confirm' && result.value !== true) throw new Error('Confirmation declined')
       return step.op === 'pause' ? currentScope(frame).last : result
     }
     case 'approve':

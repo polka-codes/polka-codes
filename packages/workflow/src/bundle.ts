@@ -36,7 +36,7 @@ export function agentTools(requested: string[] | undefined, catalog: Catalog) {
   return tools
 }
 
-function promptAgentTools(step: Extract<Instruction, { op: 'prompt' }>, allowed: ReadonlySet<string>, catalog: Catalog) {
+export function promptAgentTools(step: Extract<Instruction, { op: 'prompt' }>, allowed: ReadonlySet<string>, catalog: Catalog) {
   if (!step.tools) return allowed
   const tools = agentTools(step.tools, catalog)
   for (const tool of tools) {
@@ -45,7 +45,7 @@ function promptAgentTools(step: Extract<Instruction, { op: 'prompt' }>, allowed:
   return tools
 }
 
-function validateWorkflowOutput(program: Program, contracts: NamedContracts) {
+export function validateWorkflowOutput(program: Program, contracts: NamedContracts) {
   if (program.output === undefined) return
   const schema = workflowContract(program.output, contracts, true)
   if (program.return !== undefined && !schema.safeParse(program.return).success)

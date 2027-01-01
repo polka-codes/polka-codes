@@ -112,6 +112,31 @@ it('keeps loop budgets and terminal failures across recovery', () => {
   }
 })
 
+it('honors a declined child retry after reconciling an outstanding sibling', () => {
+  const runtime = setup(
+    `name: main
+steps:
+  - repo/job: null
+    async: true
+    onError: continue
+    id: job
+  - system/task: null
+    async: true
+    id: other
+  - await: [$job, $other]
+  - tool: write`,
+    'name: job\nsteps: [{repeat: [{set: {done: false}}], until: false, maxIterations: 1}]\nstate: {done: false}',
+  )
+  let run = WorkflowRun.start(runtime, 'run', null)
+  const [limit, sibling] = visits(run, 2)
+  expect(limit.request.operation.op).toBe('limit')
+  run.settle(limit.request.id, ok(false))
+  run = restart(run)
+  expect(visits(run)).toEqual([{ status: 'reconcile', request: sibling.request }])
+  run.settle(sibling.request.id, ok('receipt'))
+  expect(restart(run).next()).toEqual(err('Retry declined'))
+})
+
 it('rejects incompatible state before returning an effect', () => {
   const run = WorkflowRun.start(setup('name: main\nsteps: [{tool: write}]'), 'run', null)
   expect(() => run.next(0)).toThrow('capacity')
@@ -123,10 +148,16 @@ it('rejects incompatible state before returning an effect', () => {
   expect(visits(run)[0].status).toBe('reconcile')
 })
 
-it('keeps a failed mandatory child decision terminal across snapshots', () => {
-  const runtime = setup('name: main\nsteps: [{repo/job: null, async: true, onError: continue}]', 'name: job\nsteps: [{confirm: Proceed}]')
+it('keeps a declined child decision terminal when a concurrent failure unwinds its parent', () => {
+  const runtime = setup(
+    'name: main\nsteps: [{repo/group: null, onError: continue}, {tool: write}]',
+    'name: group\nsteps: [{repo/job: null, async: true}, {tool: read}]',
+    'name: job\nsteps: [{confirm: Proceed}]',
+  )
   const run = WorkflowRun.start(runtime, 'run', null)
-  run.settle(visits(run)[0].request.id, ok(false))
+  const [decision, read] = visits(run, 2)
+  run.settle(decision.request.id, ok(false))
+  run.settle(read.request.id, err('read failed'))
   const failure = run.next()
   expect(failure).toMatchObject({ success: false, error: expect.stringContaining('Confirmation declined') })
   expect(restart(run).next()).toEqual(failure)

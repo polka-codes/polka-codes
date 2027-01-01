@@ -70,19 +70,23 @@ export function settle(checkpoint: Checkpoint, id: string, response: Result<Valu
   if (!frame || frame.id !== pending.frame) throw new Error('Mismatched invocation')
   delete checkpoint.pending
   const action = pending.operation
+  if (isDecision(action.op) && (!response.success || (action.op === 'confirm' && response.data !== true))) {
+    checkpoint.stop = `${pending.workflow} line ${pending.line}: ${response.success ? 'Confirmation declined' : response.error}`
+    return true
+  }
   if (action.op === 'check') {
     checkpoint.ticks = 0
-    if (!response.success) checkpoint.result = response
+    if (!response.success) checkpoint.stop = response.error
     return true
   }
   if (action.op === 'limit') {
     if (!response.success) {
-      checkpoint.result = response
+      checkpoint.stop = response.error
       return true
     }
     const choice = response.data
     const retry = choice && typeof choice === 'object' && !Array.isArray(choice) && choice.action === 'retry'
-    if (choice !== true && !retry) checkpoint.result = err('Retry declined')
+    if (choice !== true && !retry) checkpoint.stop = 'Retry declined'
     else {
       const retryInstruction = retry && action.canGuide && typeof choice.instruction === 'string' ? choice.instruction : undefined
       frame.history.push(ok({ value: true, retryInstruction }))
@@ -94,7 +98,7 @@ export function settle(checkpoint: Checkpoint, id: string, response: Result<Valu
     completeChild(child, response)
     if (action.unobserved) {
       if (!response.success && !child.tolerate) {
-        if (frame.hook) checkpoint.result = response
+        if (frame.hook) checkpoint.stop = response.error
         else complete(checkpoint, response)
       }
       return true
@@ -177,8 +181,8 @@ function errorHandler(frame: Frame, code: Instruction[], step: Instruction | und
   }
 }
 
-function required(frame: Frame, step: Instruction | undefined) {
-  return frame.hook || step?.op === 'approve' || step?.op === 'confirm' || step?.op === 'ask' || step?.op === 'pause'
+function isDecision(op: string | undefined) {
+  return op === 'approve' || op === 'confirm' || op === 'ask' || op === 'pause'
 }
 
 function recover(frame: Frame, code: Instruction[], step: Instruction | undefined, error: string) {
@@ -313,6 +317,7 @@ const CHECK_INTERVAL = 64
  * call keeps its own history so a child can suspend without restarting its caller.
  */
 export function advance(runtime: Runtime, checkpoint: Checkpoint, budget: Pick<Checkpoint, 'ticks'> = checkpoint): Request | Result<Value> {
+  if (checkpoint.stop !== undefined) return err(checkpoint.stop)
   if (checkpoint.pending) return checkpoint.pending
   while (!checkpoint.result) {
     const frame = checkpoint.frames.at(-1)
@@ -373,7 +378,7 @@ export function advance(runtime: Runtime, checkpoint: Checkpoint, budget: Pick<C
       const reason = error instanceof Error ? error.message : String(error)
       // Failure to resolve a required user decision cannot turn into a
       // successful continuation in this step, a surrounding loop or a parent.
-      if (!(error instanceof OperationFailure) || required(frame, step)) {
+      if (!(error instanceof OperationFailure) || frame.hook || isDecision(step?.op)) {
         return err(`${frame.name} line ${step?.line ?? 1}: ${reason}`)
       }
       if (!recover(frame, code, step, reason)) complete(checkpoint, err(reason))
