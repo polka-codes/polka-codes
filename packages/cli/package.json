@@ -29,7 +29,7 @@
     "build:copy-wasm": "mkdir -p dist && cp ../cli-shared/node_modules/sql.js/dist/sql-wasm.wasm dist/"
   },
   "dependencies": {
-    "@ai-sdk/anthropic": "^4.0.125",
+    "@ai-sdk/anthropic": "^4.0.129",
     "@ai-sdk/deepseek": "^3.0.102",
     "@ai-sdk/google": "^4.0.146",
     "@ai-sdk/google-vertex": "^5.0.169",
