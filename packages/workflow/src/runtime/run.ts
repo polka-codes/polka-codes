@@ -1,6 +1,6 @@
 import type { Value } from '../program.js'
 import { err, type Result } from '../result.js'
-import { activeCheckpoints, type Checkpoint, type Request, type Runtime } from './execution.js'
+import { activeCheckpoints, type Checkpoint, type Invocation, type Request, type Runtime } from './execution.js'
 import { settle, startWorkflow } from './interpreter.js'
 import { nextVisits } from './scheduler.js'
 
@@ -50,13 +50,19 @@ export class WorkflowRun {
     this.#root = root
   }
 
-  static start(runtime: Runtime, run: string, input: Value): WorkflowRun {
+  static start(
+    runtime: Runtime,
+    run: string,
+    input: Value,
+    options: Partial<Pick<Invocation, 'readonly' | 'selection'>> = {},
+  ): WorkflowRun {
     const pinned = {
       ...runtime,
       bundle: structuredClone(runtime.bundle),
       catalog: { ...runtime.catalog, groups: structuredClone(new Map(runtime.catalog?.groups)) },
     }
-    return new WorkflowRun(pinned, startWorkflow(pinned, run, structuredClone(input)))
+    const { readonly = false, selection } = options
+    return new WorkflowRun(pinned, startWorkflow(pinned, run, structuredClone(input), { readonly, selection: structuredClone(selection) }))
   }
 
   static resume(snapshot: WorkflowSnapshot, host: Host = {}): WorkflowRun {
@@ -79,7 +85,7 @@ export class WorkflowRun {
 
   // Save a snapshot before dispatch. Any issued request without a recorded
   // outcome must be reconciled, even when a sibling has already failed.
-  next(capacity = 1): Visit[] | Result<Value> {
+  next(capacity = 1, options?: { allReady?: boolean }): Visit[] | Result<Value> {
     if (!Number.isSafeInteger(capacity) || capacity < 1) throw new Error('Expected positive workflow capacity')
     const outstanding: Visit[] = []
     // A simultaneous parent failure can unwind a child before the scheduler visits it.
@@ -94,7 +100,9 @@ export class WorkflowRun {
       this.#finish(batch)
       return structuredClone(batch)
     }
-    return batch.slice(0, capacity).map(({ checkpoint, request }) => {
+    // A parent can have work ready alongside a full set of sleeping children.
+    const issued = options?.allReady ? batch : batch.slice(0, capacity)
+    return issued.map(({ checkpoint, request }) => {
       checkpoint.delivery = 'reconcile'
       return { status: 'ready', request: structuredClone(request) }
     })

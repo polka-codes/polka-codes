@@ -105,7 +105,7 @@ export type Operation =
       extra: Value
       context: Value
       tools: string[]
-      skills: string[]
+      skills?: string[]
       selection: Selection
       output?: Value
     }
@@ -124,6 +124,8 @@ export type Operation =
   | { op: 'join'; handle: string; group?: string[]; unobserved?: boolean }
 
 export type Request = {
+  /** The current call or step handles ordinary failures. A later await may have its own handler. */
+  tolerate?: boolean
   id: string
   frame: string
   workflow: string

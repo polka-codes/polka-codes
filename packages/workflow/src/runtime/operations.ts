@@ -85,7 +85,7 @@ export function* operation(context: StepContext, step: Action): Effects<Slot> {
           extraContext === null ? (frame.context ?? null) : frame.context === undefined ? extraContext : [frame.context, extraContext],
         selection: applySelection(activeSelection(frame), yield* selection(context, step)),
         tools,
-        skills: step.skills ?? program.skills ?? [],
+        skills: step.skills ?? program.skills,
         output: promptOutput(step, frame.hook ? undefined : program),
       })
       return { value: validate(context, step.output, result.value, 'prompt result') }

@@ -1,7 +1,7 @@
 import type { Value } from '../program.js'
 import { ok, type Result } from '../result.js'
 import type { Checkpoint, Child, Invocation, Request, Runtime } from './execution.js'
-import { advance, settle, startWorkflow, stopFailedGroup } from './interpreter.js'
+import { advance, handlesFailure, settle, startWorkflow, stopFailedGroup } from './interpreter.js'
 
 export type Visit = { checkpoint: Checkpoint; request: Request }
 
@@ -28,7 +28,7 @@ export function nextVisits(runtime: Runtime, root: Checkpoint, capacity: number)
   scheduling: for (;;) {
     const pending: Visit[] = []
     const children = new Map<string, Child>()
-    function visit(checkpoint: Checkpoint): Result<Value> | undefined {
+    function visit(checkpoint: Checkpoint, tolerate = false): Result<Value> | undefined {
       const request = advance(runtime, checkpoint, budget)
       if ('success' in request) {
         // Invalid decisions and hook failures cannot become tolerated results.
@@ -38,10 +38,14 @@ export function nextVisits(runtime: Runtime, root: Checkpoint, capacity: number)
         for (const [id, child] of Object.entries(frame.children)) {
           children.set(id, child)
           if (!child.checkpoint || child.checkpoint.result) continue
-          const fatal = visit(child.checkpoint)
+          // A sibling launched earlier cannot inherit the handler of a later step.
+          const fatal = visit(child.checkpoint, child.tolerate || (!frame.hook && tolerate))
           if (fatal) return fatal
         }
+        tolerate = handlesFailure(runtime, frame, tolerate)
       }
+      // A native child copies its launch request but has its own failure boundary.
+      request.tolerate = tolerate && request.operation.op !== 'check' && request.operation.op !== 'limit'
       pending.push({ checkpoint, request })
     }
     const result = visit(root)

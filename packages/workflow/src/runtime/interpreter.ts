@@ -43,9 +43,9 @@ function createFrame(runtime: Runtime, id: string, invocation: Invocation): Fram
   }
 }
 
-export function startWorkflow(runtime: Runtime, run: string, input: Value, child?: Invocation): Checkpoint {
+export function startWorkflow(runtime: Runtime, run: string, input: Value, options: Partial<Invocation> = {}): Checkpoint {
   const { entry, policies } = runtime.bundle
-  const frame = createFrame(runtime, run, child ?? { name: entry, input, policies, readonly: false, polling: false })
+  const frame = createFrame(runtime, run, { name: entry, input, policies, readonly: false, polling: false, ...options })
   return { run, sequence: 0, ticks: 0, frames: [frame] }
 }
 
@@ -184,6 +184,17 @@ function errorHandler(frame: Frame, code: Instruction[], step: Instruction | und
 
 function isDecision(op: string | undefined) {
   return op === 'approve' || op === 'confirm' || op === 'ask' || op === 'pause'
+}
+
+// A mandatory hook or decision interrupts the chain of enclosing error handlers.
+function required(frame: Frame, step: Instruction | undefined) {
+  return frame.hook || isDecision(step?.op)
+}
+
+export function handlesFailure(runtime: Runtime, frame: Frame, inherited: boolean) {
+  const code = codeFor(runtime.bundle.programs[frame.name], frame)
+  const step = frame.pc === frame.end ? undefined : code[frame.pc]
+  return !required(frame, step) && (inherited || !!errorHandler(frame, code, step))
 }
 
 function recover(frame: Frame, code: Instruction[], step: Instruction | undefined, error: string) {
@@ -376,7 +387,7 @@ export function advance(runtime: Runtime, checkpoint: Checkpoint, budget: Pick<C
       const reason = error instanceof Error ? error.message : String(error)
       // Failure to resolve a required user decision cannot turn into a
       // successful continuation in this step, a surrounding loop or a parent.
-      if (!(error instanceof OperationFailure) || frame.hook || isDecision(step?.op)) {
+      if (!(error instanceof OperationFailure) || required(frame, step)) {
         return err(`${frame.name} line ${step?.line ?? 1}: ${reason}`)
       }
       if (!recover(frame, code, step, reason)) complete(checkpoint, err(reason))

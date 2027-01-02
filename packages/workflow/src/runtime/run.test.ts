@@ -135,6 +135,7 @@ steps:
   let run = WorkflowRun.start(runtime, 'run', null)
   const [limit, sibling] = visits(run, 2)
   expect(limit.request.operation.op).toBe('limit')
+  expect(limit.request.tolerate).toBeFalsy()
   run.settle(limit.request.id, ok(false))
   run = restart(run)
   expect(visits(run)).toEqual([{ status: 'reconcile', request: sibling.request }])
@@ -370,4 +371,87 @@ steps:
   expect(hook.request.operation.op).toBe('hook')
   run.settle(hook.request.id, ok(1))
   expect(visits(run)[0].request.operation).toMatchObject({ op: 'prompt', selection: { model: 'lite' } })
+})
+
+it('keeps specialist settings and distinguishes inherited skills from an explicit empty list', () => {
+  const runtime = setup('name: main\nsteps: [{prompt: First}, {prompt: Second, skills: []}]')
+  const selection = { model: 'lite' as const }
+  const run = WorkflowRun.start(runtime, 'specialist', null, { readonly: true, selection })
+  const resumed = restart(run)
+  const [first] = visits(resumed)
+  expect(first.request.operation).toMatchObject({ op: 'prompt', skills: undefined })
+  expect(first.request).toMatchObject({ readonly: true, operation: { selection } })
+  resumed.settle(first.request.id, ok('done'))
+  const [second] = visits(resumed)
+  expect(second.request.operation).toMatchObject({ op: 'prompt', skills: [], selection })
+})
+
+it('retains handled child failures while deferring a sibling that was never dispatched', () => {
+  const runtime = setup(
+    `name: main
+steps:
+  - repo/review: first
+    async: true
+    onError: continue
+    id: a
+  - repo/review: second
+    async: true
+    id: b
+  - await: [$a, $b]`,
+    'name: review\nsteps: [{prompt: Inspect}]',
+  )
+  const run = WorkflowRun.start(runtime, 'reviews', null)
+  const [first, second] = visits(run, 2)
+  expect(first.request.tolerate).toBe(true)
+  expect(second.request.tolerate).toBeFalsy()
+  run.retry(second.request.id)
+  const resumed = restart(run)
+  expect(visits(resumed, 2)).toEqual([{ status: 'reconcile', request: first.request }])
+  resumed.settle(first.request.id, err('invalid answer'))
+  expect(visits(resumed, 2)).toEqual([second])
+  resumed.settle(second.request.id, ok('accepted'))
+  expect(resumed.next()).toEqual(ok([{ ok: false, error: expect.stringContaining('invalid answer') }, 'accepted']))
+})
+
+it('lets a host prioritize a ready parent over sleeping children without issuing deferred waits on resume', () => {
+  const runtime = setup(
+    `name: main
+steps:
+  - repo/long: null
+    async: true
+  - repo/short: null
+    async: true
+  - prompt: Work`,
+    'name: long\nsteps: [{sleep: 1h}]',
+    'name: short\nsteps: [{sleep: 10s}]',
+  )
+  const run = WorkflowRun.start(runtime, 'run', null)
+  const batch = run.next(2, { allReady: true })
+  if (!Array.isArray(batch)) throw new Error('Expected runnable work')
+  expect(batch.map(({ request }) => request.operation.op)).toEqual(['sleep', 'sleep', 'prompt'])
+  const [long, short, work] = batch
+  run.retry(long.request.id)
+  run.retry(short.request.id)
+  const resumed = restart(run)
+  expect(visits(resumed, 2)).toEqual([{ status: 'reconcile', request: work.request }])
+  resumed.settle(work.request.id, ok('done'))
+  expect(visits(resumed, 2)).toEqual([long, short])
+})
+
+it('does not let a loop handle an unobserved native child failure after launch', () => {
+  const runtime = setup(`name: main
+steps:
+  - each: [a]
+    onError: continue
+    do:
+      - system/task: null
+        async: true
+      - prompt: Work`)
+  const run = WorkflowRun.start(runtime, 'run', null)
+  const [child, work] = visits(run, 2)
+  expect(work.request.tolerate).toBe(true)
+  expect(child.request.tolerate).toBeFalsy()
+  run.settle(child.request.id, err('unavailable'))
+  run.settle(work.request.id, ok('done'))
+  expect(run.next()).toEqual(err('unavailable'))
 })
